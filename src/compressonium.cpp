@@ -11,6 +11,8 @@
 //   8: context-mix goal winner (full codec)
 //   9: logistic-mixer goal winner (full codec)
 //  10: BWT -> MTF-RLE goal winner -> adaptive range coder
+//  11: MCM 0.84 context-mixing backend (-m9)
+//  12: MCM 0.84 context-mixing backend (-h9)
 #include "bwt_codec.hpp"
 #include "filters.hpp"
 #include "libbsc_backend.hpp"
@@ -22,6 +24,7 @@
 #include "ctxmix_codec.hpp"
 #include "logmix_codec.hpp"
 #include "mtf_rle_filter.hpp"
+#include "mcm_backend.hpp"
 
 static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, bool auto_mode) {
     uint8_t mode = req_mode;
@@ -83,6 +86,8 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
         rc_encode_stream(trans, rcs);
         put_i32(payload, primary);
         payload.insert(payload.end(), rcs.begin(), rcs.end());
+    } else if (mode == 11 || mode == 12) {
+        mcm_codec(in, payload, false, mode == 11 ? "-m9" : "-h9");
     } else {
         cerr << "unsupported encode mode\n";
         exit(1);
@@ -146,6 +151,8 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
             if (rr != 0) { cerr << "libsais_unbwt failed\n"; exit(1); }
         }
         out = std::move(T);
+    } else if (mode == 11 || mode == 12) {
+        mcm_codec(payload, out, true, "");
     } else {
         cerr << "unsupported mode\n";
         exit(1);
@@ -155,7 +162,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
 
 int main(int argc, char **argv) {
     if (argc != 4) {
-        cerr << "usage: compressonium c|cbwt|clzp|cdedup|cword|cppm|ccm|clogmix|cmtf|d in out\n";
+        cerr << "usage: compressonium c|cbwt|clzp|cdedup|cword|cppm|ccm|clogmix|cmtf|cmcm|cmcmh|d in out\n";
         return 2;
     }
     string mode = argv[1];
@@ -169,6 +176,8 @@ int main(int argc, char **argv) {
     else if (mode == "ccm") encode(in, out, 8, false);
     else if (mode == "clogmix") encode(in, out, 9, false);
     else if (mode == "cmtf") encode(in, out, 10, false);
+    else if (mode == "cmcm") encode(in, out, 11, false);
+    else if (mode == "cmcmh") encode(in, out, 12, false);
     else if (mode == "d") decode(in, out);
     else return 2;
     write_all(argv[3], out);
