@@ -7,7 +7,7 @@ using namespace std;
 // The block wrapper is Compressonium's own: each block is either a libbsc
 // compressed block or a stored raw block when libbsc reports it incompressible.
 
-static const uint32_t CMP_BSC_BLOCK = 64u * 1024u * 1024u;
+static const uint32_t CMP_BSC_BLOCK = 1u << 30; // 1 GiB block (matches LTCB bsc -b1000)
 
 static inline void lb_put_u32(vector<uint8_t> &o, uint32_t v) {
     for (int i = 0; i < 4; ++i) o.push_back((uint8_t)(v >> (8 * i)));
