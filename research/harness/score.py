@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Score a compression candidate: compressed size + compress/decompress timing.
+"""Score a compression candidate: compressed size + median timings.
 
 Modes:
   full    - candidate archive is the final compressed file
-  backend - candidate output is a transformed stream; a fixed reference BWT
-            backend (harness/ref_bsc) compresses that stream. compressed_bytes
-            is the backend output size; compress_ms is the candidate transform.
+  backend - candidate output is a transformed stream; a fixed reference
+            backend compresses that stream. compressed_bytes is the backend
+            output size; compress_ms/decompress_ms are candidate transform
+            timings. Exact round-trip is checked on every trial.
 """
 from __future__ import annotations
-import hashlib, json, os, statistics, subprocess, sys, time
+import hashlib, json, statistics, subprocess, sys, time
 from pathlib import Path
 
 def digest(p: Path) -> str:
@@ -37,6 +38,7 @@ def main() -> int:
     timeout = float(cfg.get("run_timeout_s", 15))
     backend = cfg.get("backend")
     bargs = list(cfg.get("backend_args") or [])
+    backend_cmd = cfg.get("backend_cmd")
     sizes, ctimes, dtimes = [], [], []
     for t in range(trials):
         cpath = workdir / f"score_{t}.c"
@@ -56,13 +58,22 @@ def main() -> int:
         if not cpath.exists():
             return fail("compress produced no output")
         if mode == "backend":
-            if not backend:
-                return fail("backend mode without backend binary")
-            bexe = pdir / backend
-            if not bexe.exists():
-                return fail(f"missing backend binary {bexec}")
+            if backend_cmd:
+                cmd = []
+                for x in backend_cmd:
+                    s = str(x).replace("{in}", str(cpath)).replace("{out}", str(bpath))
+                    if s.startswith("harness/"):
+                        s = str(pdir / s)
+                    cmd.append(s)
+            else:
+                if not backend:
+                    return fail("backend mode without backend binary")
+                bexe = pdir / backend
+                if not bexe.exists():
+                    return fail(f"missing backend binary {backend}")
+                cmd = [str(bexe), "e", str(cpath), str(bpath), *bargs]
             try:
-                rb = subprocess.run([str(bexe), "e", str(cpath), str(bpath), *bargs], timeout=timeout, capture_output=True, text=True)
+                rb = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
             except subprocess.TimeoutExpired:
                 return fail(f"backend timed out after {timeout:g}s")
             if rb.returncode != 0 or not bpath.exists():
@@ -90,6 +101,7 @@ def main() -> int:
     print(f"compressed_bytes={cbytes}")
     print(f"compress_ms={cms:.3f}")
     print(f"decompress_ms={dms:.3f}")
+    print(f"codec_ms={cms + dms:.3f}")
     print(f"input_bytes={inp.stat().st_size}")
     return 0
 

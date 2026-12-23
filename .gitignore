@@ -13,6 +13,13 @@ research/tmp/
 *.bsc
 *.c.tmp
 *.r.tmp
+__pycache__/
+*.pyc
 
 # reference binaries (built from third_party or shipped to KAISEN harnesses)
 research/harness/ref_bsc
+research/harness/ref_rc
+
+# derived test slices / temporary fixtures
+research/data/
+research/edge.bin
