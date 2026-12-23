@@ -2,14 +2,18 @@
 #include <bits/stdc++.h>
 #include <unistd.h>
 #include "third_party/fx2wrt/preprocessor.h"
+#include "libbsc_backend.hpp"
 
 // Reversible WRT/dictionary preprocessing adapted from fx2-cmix-transformer
 // (GPLv3, vendored under src/third_party/fx2wrt). The dictionary is stored as
-// a decompressor-side asset (src/third_party/fx2wrt/english.dic).
+// a decompressor-side asset (src/third_party/fx2wrt/english.dic.bsc).
 static inline string wrt_dict_path() {
     const char* env = getenv("COMPRESSONIUM_FX2_DICT");
     if (env && *env) return string(env);
     const char* cands[] = {
+        "src/third_party/fx2wrt/english.dic.bsc",
+        "../src/third_party/fx2wrt/english.dic.bsc",
+        "/home/raz/compressonium/compressonium/src/third_party/fx2wrt/english.dic.bsc",
         "src/third_party/fx2wrt/english.dic",
         "../src/third_party/fx2wrt/english.dic",
         "/home/raz/compressonium/compressonium/src/third_party/fx2wrt/english.dic"
@@ -22,6 +26,18 @@ static inline string wrt_dict_path() {
 }
 static inline FILE* wrt_open_dict() {
     string p = wrt_dict_path();
+    if (p.size() >= 4 && p.substr(p.size() - 4) == ".bsc") {
+        ifstream f(p, ios::binary);
+        if (!f) { cerr << "cannot open compressed fx2 dictionary: " << p << "\n"; exit(1); }
+        vector<uint8_t> comp((istreambuf_iterator<char>(f)), {});
+        vector<uint8_t> raw;
+        bsc_decode(comp, raw);
+        FILE* tf = tmpfile();
+        if (!tf) { cerr << "wrt dictionary tmpfile failed\n"; exit(1); }
+        if (!raw.empty()) fwrite(raw.data(), 1, raw.size(), tf);
+        rewind(tf);
+        return tf;
+    }
     FILE* f = fopen(p.c_str(), "rb");
     if (!f) { cerr << "cannot open fx2 dictionary: " << p << "\n"; exit(1); }
     return f;
