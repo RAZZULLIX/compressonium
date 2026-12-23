@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Same-machine full-enwik9 benchmark for Compressonium modes.
+
+Reports elapsed time, throughput, peak RSS, exact SHA-256 round-trip, archive
+size, and total size including decompressor-side assets. Uses /usr/bin/time -v
+so peak RSS covers the whole process. Full-enwik9 runs are intended only for
+integrated milestones, not per-feature screening.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def parse_time_v(text: str) -> dict:
+    elapsed = None
+    rss_kb = None
+    m = re.search(r"Elapsed \(wall clock\) time.*?:\s*([0-9:.]+)", text)
+    if m:
+        parts = [float(x) for x in m.group(1).split(":")]
+        elapsed = 0.0
+        for p in parts:
+            elapsed = elapsed * 60.0 + p
+    m = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", text)
+    if m:
+        rss_kb = int(m.group(1))
+    return {"elapsed_s": elapsed, "peak_rss_kb": rss_kb}
+
+
+def run_timed(cmd: list[str]) -> tuple[int, str, str, dict, float]:
+    start = time.perf_counter()
+    p = subprocess.run(["/usr/bin/time", "-v", *cmd], capture_output=True, text=True)
+    wall = time.perf_counter() - start
+    return p.returncode, p.stdout, p.stderr, parse_time_v(p.stderr), wall
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(8 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", default="c")
+    ap.add_argument("--binary", default=str(Path(__file__).resolve().parent.parent / "build" / "compressonium"))
+    ap.add_argument("--dict", default=str(Path(__file__).resolve().parent.parent / "src" / "third_party" / "fx2wrt" / "english.dic"))
+    ap.add_argument("--archive", default="/tmp/compressonium_full_enwik9.cmp")
+    ap.add_argument("--restored", default="/tmp/compressonium_full_enwik9.out")
+    ap.add_argument("input")
+    ap.add_argument("--skip-decompress", action="store_true")
+    args = ap.parse_args()
+
+    inp = Path(args.input)
+    arc = Path(args.archive)
+    out = Path(args.restored)
+    if not inp.is_file():
+        print(f"missing input {inp}", file=sys.stderr)
+        return 2
+    for p in (arc, out):
+        if p.exists():
+            p.unlink()
+
+    c_rc, _, c_err, c_t, c_wall = run_timed([args.binary, args.mode, str(inp), str(arc)])
+    if c_rc != 0 or not arc.exists():
+        print(f"compression failed rc={c_rc}\n{c_err[-2000:]}", file=sys.stderr)
+        return 1
+
+    input_bytes = inp.stat().st_size
+    archive_bytes = arc.stat().st_size
+    result = {
+        "mode": args.mode,
+        "input_bytes": input_bytes,
+        "archive_bytes": archive_bytes,
+        "ratio": archive_bytes / input_bytes if input_bytes else None,
+        "compress_wall_s": c_wall,
+        "compress_elapsed_s": c_t["elapsed_s"],
+        "compress_MBps": (input_bytes / 1e6) / c_t["elapsed_s"] if c_t["elapsed_s"] else None,
+        "compress_peak_rss_kb": c_t["peak_rss_kb"],
+        "restore_exact": None,
+        "decompress_wall_s": None,
+        "decompress_elapsed_s": None,
+        "decompress_MBps": None,
+        "decompress_peak_rss_kb": None,
+    }
+    if not args.skip_decompress:
+        d_rc, _, d_err, d_t, d_wall = run_timed([args.binary, "d", str(arc), str(out)])
+        if d_rc != 0 or not out.exists():
+            print(f"decompression failed rc={d_rc}\n{d_err[-2000:]}", file=sys.stderr)
+            return 1
+        result.update({
+            "decompress_wall_s": d_wall,
+            "decompress_elapsed_s": d_t["elapsed_s"],
+            "decompress_MBps": (input_bytes / 1e6) / d_t["elapsed_s"] if d_t["elapsed_s"] else None,
+            "decompress_peak_rss_kb": d_t["peak_rss_kb"],
+        })
+        result["sha256_input"] = sha256_file(inp)
+        result["sha256_restored"] = sha256_file(out)
+        result["restore_exact"] = result["sha256_input"] == result["sha256_restored"]
+        if not result["restore_exact"]:
+            print("ROUNDTRIP MISMATCH", file=sys.stderr)
+            return 1
+
+    decomp_files = []
+    for p in (Path(args.binary), Path(args.dict)):
+        if p.is_file():
+            decomp_files.append({"path": str(p), "bytes": p.stat().st_size})
+    result["decompressor_files"] = decomp_files
+    result["decompressor_overhead_bytes"] = sum(f["bytes"] for f in decomp_files)
+    result["total_bytes_with_decompressor"] = archive_bytes + result["decompressor_overhead_bytes"]
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
