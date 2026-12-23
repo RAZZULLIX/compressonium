@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Build a KAISEN compression candidate: g++ [extra C/C++ sources] -> artifact."""
+from __future__ import annotations
+import json, subprocess, sys
+from pathlib import Path
+
+def main() -> int:
+    if len(sys.argv) < 5:
+        print("usage: build.py <candidate> <artifact> <project_dir> <workdir>", file=sys.stderr)
+        return 2
+    cand, artifact, pdir, workdir = (Path(x) for x in sys.argv[1:5])
+    workdir.mkdir(parents=True, exist_ok=True)
+    cfg = {}
+    hp = pdir / "harness" / "harness.json"
+    if hp.exists():
+        cfg = json.loads(hp.read_text(encoding="utf-8"))
+    cxxflags = cfg.get("cxxflags") or ["-O3", "-march=native", "-std=c++17", "-pipe"]
+    includes = ["-I", str(pdir / "harness"), "-I", str(pdir / "harness" / "include")]
+    objs = []
+    def compile_one(src: Path, compiler: str, extra: list[str], suffix: str) -> bool:
+        obj = workdir / (src.stem + suffix + ".o")
+        cmd = [compiler, *extra, *includes, "-c", str(src), "-o", str(obj)]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            print(r.stderr[-6000:], file=sys.stderr)
+            print(f"BUILD FAIL: extra source {src.name}", file=sys.stderr)
+            return False
+        objs.append(str(obj))
+        return True
+    for rel in cfg.get("extra_c_sources") or []:
+        src = pdir / rel
+        if not src.exists() or not compile_one(src, "gcc", ["-O3", "-march=native", "-std=c11", "-pipe"], "_c"):
+            return 1
+    for rel in cfg.get("extra_cpp_sources") or []:
+        src = pdir / rel
+        if not src.exists() or not compile_one(src, "g++", [*cxxflags], "_cpp"):
+            return 1
+    cmd = ["g++", *cxxflags, *includes, str(cand), *objs, "-o", str(artifact)]
+    cmd.extend(cfg.get("link_flags") or [])
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stderr[-6000:], file=sys.stderr)
+        print("BUILD FAIL: candidate", file=sys.stderr)
+        return 1
+    if not artifact.exists():
+        print("BUILD FAIL: artifact not produced", file=sys.stderr)
+        return 1
+    print("BUILD OK")
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())

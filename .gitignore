@@ -1,0 +1,18 @@
+# build artifacts
+build/
+*.o
+*.a
+*.so
+*.out
+a.out
+compressonium
+
+# local benchmark outputs / scratch
+research/tmp/
+*.bin.gz
+*.bsc
+*.c.tmp
+*.r.tmp
+
+# reference binaries (built from third_party or shipped to KAISEN harnesses)
+research/harness/ref_bsc
