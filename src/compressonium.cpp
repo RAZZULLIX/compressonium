@@ -20,6 +20,7 @@
 // 17: wiki title+link echo -> fx2 WRT -> libbsc QLFC/BWT
 // 27: wiki title+link echo -> numeric/url tokenizer -> fx2 WRT -> libbsc
 // 29: census number rules -> wiki echo -> numeric -> fx2 WRT -> libbsc
+// 30: revision-field predictor -> census rules -> wiki echo -> numeric -> WRT -> libbsc
 #include "bwt_codec.hpp"
 #include "filters.hpp"
 #include "libbsc_backend.hpp"
@@ -36,6 +37,7 @@
 #include "wiki_link_echo.hpp"
 #include "numeric_url_filter.hpp"
 #include "census_filter.hpp"
+#include "identity_fields_filter.hpp"
 #include "wrt_preproc.hpp"
 
 static bool has_pat(const vector<uint8_t> &in, const char *pat, size_t limit) {
@@ -162,6 +164,17 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
    wrt_encode(num, pre);
    bool all_stored = bsc_encode(pre, payload);
    (void)all_stored;
+ } else if (mode == 30) {
+   vector<uint8_t> ident;
+   if (!idfields::encode(in, ident)) { cerr << "identity encode failed\n"; exit(1); }
+   vector<uint8_t> cen;
+   if (!census_transform_mem(ident, cen, true)) { cerr << "census encode failed\n"; exit(1); }
+   wiki_echo_encode(cen, work);
+   vector<uint8_t> num, pre;
+   if (!numeric_encode(work, num)) { cerr << "numeric encode failed\n"; exit(1); }
+   wrt_encode(num, pre);
+   bool all_stored = bsc_encode(pre, payload);
+   (void)all_stored;
  } else {
         cerr << "unsupported encode mode\n";
         exit(1);
@@ -252,6 +265,14 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
    wiki_echo_decode(num, wik);
    if (!census_transform_mem(wik, raw, false)) { cerr << "census decode failed\n"; exit(1); }
    out = std::move(raw);
+ } else if (mode == 30) {
+   bsc_decode(payload, work);
+   vector<uint8_t> pre, num, wik, cen, ident;
+   wrt_decode(work, pre);
+   if (!numeric_decode(pre, num)) { cerr << "numeric decode failed\n"; exit(1); }
+   wiki_echo_decode(num, wik);
+   if (!census_transform_mem(wik, cen, false)) { cerr << "census decode failed\n"; exit(1); }
+   if (!idfields::decode(cen, out)) { cerr << "identity decode failed\n"; exit(1); }
  } else {
         cerr << "unsupported mode\n";
         exit(1);
@@ -284,6 +305,7 @@ int main(int argc, char **argv) {
  else if (mode == "cwrtwiki") encode(in, out, 17, false);
  else if (mode == "cwrtwikinumeric") encode(in, out, 27, false);
  else if (mode == "cwrtwikinumericcensus") encode(in, out, 29, false);
+ else if (mode == "cwrtwikinumericcensusrev") encode(in, out, 30, false);
  else if (mode == "d") decode(in, out);
     else return 2;
     write_all(argv[3], out);
