@@ -47,14 +47,23 @@ static bool wiki_like(const vector<uint8_t> &in) {
     if (has_pat(in, "<mediawiki", lim)) return true;
     return has_pat(in, "<page>", lim) && has_pat(in, "<title>", lim);
 }
+static thread_local vector<uint8_t> g_wiki_tmp;
 static void wiki_echo_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
-    vector<uint8_t> tmp;
+    auto &tmp = g_wiki_tmp;
+    tmp.clear();
+    tmp.reserve(in.size() + (in.size() >> 3) + 512);
     wiki_title_echo::encode(in, tmp);
+    out.clear();
+    out.reserve(tmp.size() + (tmp.size() >> 3) + 512);
     wiki_link_echo::encode(tmp, out);
 }
 static void wiki_echo_decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
-    vector<uint8_t> tmp;
+    auto &tmp = g_wiki_tmp;
+    tmp.clear();
+    tmp.reserve(in.size() + (in.size() >> 3) + 512);
     wiki_link_echo::decode(in, tmp);
+    out.clear();
+    out.reserve(tmp.size() + (tmp.size() >> 3) + 512);
     wiki_title_echo::decode(tmp, out);
 }
 

@@ -1,5 +1,9 @@
 #pragma once
 #include <bits/stdc++.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include "libsais.h"
 using namespace std;
 
@@ -116,14 +120,41 @@ struct RangeDecoder {
 };
 
 static vector<uint8_t> read_all(const string &path) {
-    ifstream f(path, ios::binary);
-    if (!f) { cerr << "cannot open " << path << "\n"; exit(1); }
-    return vector<uint8_t>((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
+    int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) { cerr << "cannot open " << path << "\n"; exit(1); }
+    struct stat st;
+    if (fstat(fd, &st) != 0) { ::close(fd); cerr << "cannot stat " << path << "\n"; exit(1); }
+    size_t sz = (size_t)st.st_size;
+    vector<uint8_t> buf(sz);
+    if (sz > 0) {
+        void *p = ::mmap(nullptr, sz, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (p != MAP_FAILED) {
+            memcpy(buf.data(), p, sz);
+            ::munmap(p, sz);
+        } else {
+            size_t off = 0;
+            while (off < sz) {
+                ssize_t n = ::read(fd, buf.data() + off, sz - off);
+                if (n <= 0) break;
+                off += (size_t)n;
+            }
+            if (off != sz) { ::close(fd); cerr << "short read " << path << "\n"; exit(1); }
+        }
+    }
+    ::close(fd);
+    return buf;
 }
 static void write_all(const string &path, const vector<uint8_t> &v) {
-    ofstream f(path, ios::binary);
-    if (!f) { cerr << "cannot write " << path << "\n"; exit(1); }
-    f.write(reinterpret_cast<const char*>(v.data()), (streamsize)v.size());
+    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) { cerr << "cannot write " << path << "\n"; exit(1); }
+    const uint8_t *p = v.data();
+    size_t remaining = v.size();
+    while (remaining > 0) {
+        ssize_t n = ::write(fd, p, remaining);
+        if (n <= 0) { ::close(fd); cerr << "write failed " << path << "\n"; exit(1); }
+        p += n; remaining -= (size_t)n;
+    }
+    ::close(fd);
 }
 static void put_u64(vector<uint8_t> &o, uint64_t v) {
     for (int i = 0; i < 8; ++i) o.push_back((uint8_t)(v >> (8 * i)));
