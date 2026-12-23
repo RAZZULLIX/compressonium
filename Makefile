@@ -7,6 +7,7 @@ BIN := $(BUILD)/compressonium
 LIBBSC := src/third_party/libbsc
 LIBSAIS := $(LIBBSC)/bwt/libsais
 MCM := src/third_party/mcm
+FX2WRT := src/third_party/fx2wrt
 
 LIBBSC_CXX_SRCS := \
 	$(LIBBSC)/adler32/adler32.cpp \
@@ -27,6 +28,8 @@ LIBBSC_OBJS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIBBSC_CXX_SRCS)) \
 MCM_SRCS := Archive Huffman MCM Memory Util Compressor File LZ Tests
 MCM_OBJS := $(patsubst %,$(BUILD)/obj/mcm/%.o,$(MCM_SRCS))
 MCM_CXXFLAGS := -O3 -march=native -std=c++11 -msse2 -DNDEBUG -D_FILE_OFFSET_BITS=64 -fpermissive -w -I$(MCM)
+FX2WRT_SRCS := $(FX2WRT)/preprocessor.cpp $(FX2WRT)/dictionary.cpp
+FX2WRT_OBJS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(FX2WRT_SRCS))
 
 CPPFLAGS_LIBBSC := -I$(LIBBSC) -I$(LIBSAIS) -fopenmp -DLIBBSC_OPENMP_SUPPORT -DLIBSAIS_OPENMP
 CFLAGS_LIBBSC := -I$(LIBBSC)/platform -I$(LIBSAIS) -fopenmp -DLIBSAIS_OPENMP
@@ -35,8 +38,8 @@ CFLAGS_LIBBSC := -I$(LIBBSC)/platform -I$(LIBSAIS) -fopenmp -DLIBSAIS_OPENMP
 
 all: $(BIN)
 
-$(BIN): src/compressonium.cpp src/bwt_codec.hpp src/filters.hpp src/libbsc_backend.hpp src/range_codec.hpp src/lzp_filter.hpp src/dedup_filter.hpp src/word_transform.hpp src/ppmd_codec.hpp src/ctxmix_codec.hpp src/logmix_codec.hpp src/mtf_rle_filter.hpp src/mcm_backend.hpp src/wiki_title_echo.hpp src/wiki_link_echo.hpp $(LIBBSC_OBJS) $(MCM_OBJS) | $(BUILD)
-	$(CXX) $(CXXFLAGS) -I$(LIBBSC) -I$(LIBSAIS) -fopenmp src/compressonium.cpp $(LIBBSC_OBJS) $(MCM_OBJS) -o $@ -lpthread
+$(BIN): src/compressonium.cpp src/bwt_codec.hpp src/filters.hpp src/libbsc_backend.hpp src/range_codec.hpp src/lzp_filter.hpp src/dedup_filter.hpp src/word_transform.hpp src/ppmd_codec.hpp src/ctxmix_codec.hpp src/logmix_codec.hpp src/mtf_rle_filter.hpp src/mcm_backend.hpp src/wiki_title_echo.hpp src/wiki_link_echo.hpp src/wrt_preproc.hpp $(FX2WRT_OBJS) $(LIBBSC_OBJS) $(MCM_OBJS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS_LIBBSC) -fopenmp src/compressonium.cpp $(FX2WRT_OBJS) $(LIBBSC_OBJS) $(MCM_OBJS) -o $@ -lpthread -fopenmp
 
 $(BUILD)/obj/%.o: %.cpp | $(BUILD)
 	@mkdir -p $(dir $@)

@@ -15,6 +15,7 @@ def main() -> int:
     if hp.exists():
         cfg = json.loads(hp.read_text(encoding="utf-8"))
     cxxflags = cfg.get("cxxflags") or ["-O3", "-march=native", "-std=c++17", "-pipe"]
+    defines = [f"-D{x}" for x in (cfg.get("defines") or [])]
     includes = ["-I", str(pdir / "harness"), "-I", str(pdir / "harness" / "include")]
     objs = []
     def compile_one(src: Path, compiler: str, extra: list[str], suffix: str) -> bool:
@@ -35,7 +36,7 @@ def main() -> int:
         src = pdir / rel
         if not src.exists() or not compile_one(src, "g++", [*cxxflags], "_cpp"):
             return 1
-    cmd = ["g++", *cxxflags, *includes, str(cand), *objs, "-o", str(artifact)]
+    cmd = ["g++", *cxxflags, *defines, *includes, str(cand), *objs, "-o", str(artifact)]
     cmd.extend(cfg.get("link_flags") or [])
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
