@@ -21,6 +21,7 @@
 // 27: wiki title+link echo -> numeric/url tokenizer -> fx2 WRT -> libbsc
 // 29: census number rules -> wiki echo -> numeric -> fx2 WRT -> libbsc
 // 30: revision-field predictor -> census rules -> wiki echo -> numeric -> WRT -> libbsc
+// 31: pinned top-44 MCM 0.83 text backend (-x11)
 #include "bwt_codec.hpp"
 #include "filters.hpp"
 #include "libbsc_backend.hpp"
@@ -39,6 +40,43 @@
 #include "census_filter.hpp"
 #include "identity_fields_filter.hpp"
 #include "wrt_preproc.hpp"
+static string mcm083_path() {
+    const char* env = getenv("COMPRESSONIUM_MCM083");
+    if (env && *env) return string(env);
+    const char* cands[] = {
+        "src/third_party/mcm083/mcm-text",
+        "../src/third_party/mcm083/mcm-text",
+        "/home/raz/compressonium/compressonium/src/third_party/mcm083/mcm-text"
+    };
+    for (const char* c : cands) if (access(c, X_OK) == 0) return string(c);
+    return cands[0];
+}
+static bool mcm083_run(const vector<uint8_t> &in, vector<uint8_t> &out, bool decompress) {
+    static atomic_uint64_t seq{0};
+    string base = "/tmp/cmpmcm083_" + to_string((long)getpid()) + "_" + to_string(seq.fetch_add(1));
+    string ip = base + ".in", op = base + ".out";
+    {
+        ofstream f(ip, ios::binary);
+        if (!f) { cerr << "mcm083: cannot write temp input\n"; return false; }
+        f.write(reinterpret_cast<const char*>(in.data()), (streamsize)in.size());
+    }
+    string cmd = "\"" + mcm083_path() + "\" ";
+    if (!decompress) cmd += "-x11 ";
+    else cmd += "d ";
+    cmd += "\"" + ip + "\" \"" + op + "\" >/dev/null 2>&1";
+    int rc = system(cmd.c_str());
+    if (rc != 0) {
+        cerr << "mcm083: helper failed rc=" << rc << "\n";
+        ::unlink(ip.c_str()); ::unlink(op.c_str());
+        return false;
+    }
+    ifstream f(op, ios::binary);
+    if (!f) { ::unlink(ip.c_str()); ::unlink(op.c_str()); return false; }
+    out.assign((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
+    f.close();
+    ::unlink(ip.c_str()); ::unlink(op.c_str());
+    return true;
+}
 
 static bool has_pat(const vector<uint8_t> &in, const char *pat, size_t limit) {
     size_t n = strlen(pat);
@@ -175,6 +213,8 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
    wrt_encode(num, pre);
    bool all_stored = bsc_encode(pre, payload);
    (void)all_stored;
+ } else if (mode == 31) {
+   if (!mcm083_run(in, payload, false)) { cerr << "mcm083 encode failed\n"; exit(1); }
  } else {
         cerr << "unsupported encode mode\n";
         exit(1);
@@ -273,6 +313,8 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
    wiki_echo_decode(num, wik);
    if (!census_transform_mem(wik, cen, false)) { cerr << "census decode failed\n"; exit(1); }
    if (!idfields::decode(cen, out)) { cerr << "identity decode failed\n"; exit(1); }
+ } else if (mode == 31) {
+   if (!mcm083_run(payload, out, true)) { cerr << "mcm083 decode failed\n"; exit(1); }
  } else {
         cerr << "unsupported mode\n";
         exit(1);
@@ -306,6 +348,7 @@ int main(int argc, char **argv) {
  else if (mode == "cwrtwikinumeric") encode(in, out, 27, false);
  else if (mode == "cwrtwikinumericcensus") encode(in, out, 29, false);
  else if (mode == "cwrtwikinumericcensusrev") encode(in, out, 30, false);
+ else if (mode == "cmcm083") encode(in, out, 31, false);
  else if (mode == "d") decode(in, out);
     else return 2;
     write_all(argv[3], out);

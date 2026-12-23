@@ -114,6 +114,10 @@ def main() -> int:
     for p in (Path(args.binary), Path(args.dict)):
         if p.is_file():
             decomp_files.append({"path": str(p), "bytes": p.stat().st_size})
+    if args.mode == "cmcm083":
+        helper = Path("/home/raz/compressonium/compressonium/src/third_party/mcm083/mcm-text")
+        if helper.is_file():
+            decomp_files.append({"path": str(helper), "bytes": helper.stat().st_size})
     result["decompressor_files"] = decomp_files
     result["decompressor_overhead_bytes"] = sum(f["bytes"] for f in decomp_files)
     result["total_bytes_with_decompressor"] = archive_bytes + result["decompressor_overhead_bytes"]

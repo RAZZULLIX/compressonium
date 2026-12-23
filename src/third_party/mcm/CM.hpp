@@ -446,7 +446,7 @@ namespace cm {
     }
 
     virtual bool setOpts(size_t* opts) OVERRIDE {
-      opts_ = opts;
+      if (opts != nullptr) opts_ = opts;
       special_char_model_.SetOpts(opts);
       bracket_.SetOpts(opts);
       word_model_.SetOpts(opts);
