@@ -42,29 +42,77 @@ struct RangeDecoder {
     }
 };
 
-// Order-2 + order-1 PPM model with escape and exclusion.
-// Order-2 context: (prev2, prev1) -> 256 symbols, stored sparsely via small
-// hash table on (prev2<<8|prev1). Order-1 fallback: prev1 -> 256 symbols.
-// Escape weight grows with distinct symbols seen (PPMD-like).
-// Exclusion: symbols seen in order-2 are excluded from order-1 distribution.
-
 static const uint32_t SCALE = 16;
 static const uint32_t ESC_BASE = 1;
 static const uint32_t RESCALE_LIMIT = 16384;
+
+// SIMD-friendly 256-bit masks using 4x uint64_t
+struct Mask256 {
+    uint64_t w[4];
+    inline void clear() { w[0]=w[1]=w[2]=w[3]=0; }
+    inline void set(int i) { w[i>>6] |= (1ULL << (i & 63)); }
+    inline bool test(int i) const { return (w[i>>6] >> (i & 63)) & 1; }
+    inline void reset(int i) { w[i>>6] &= ~(1ULL << (i & 63)); }
+};
+
+// 32-bit words with popcount/set iteration helpers
+static inline int popcnt_256(const Mask256 &m) {
+    return __builtin_popcountll(m.w[0]) + __builtin_popcountll(m.w[1])
+         + __builtin_popcountll(m.w[2]) + __builtin_popcountll(m.w[3]);
+}
+static inline int popcnt_below(const Mask256 &m, int b) {
+    int full = b >> 6;
+    int cnt = 0;
+    for (int i = 0; i < full; ++i) cnt += __builtin_popcountll(m.w[i]);
+    int rem = b & 63;
+    if (rem) cnt += __builtin_popcountll(m.w[full] & ((1ULL << rem) - 1));
+    return cnt;
+}
+// find nth set bit (0-based) in mask
+static inline int select_256(const Mask256 &m, int idx) {
+    uint64_t w0 = m.w[0], w1 = m.w[1], w2 = m.w[2], w3 = m.w[3];
+    int c0 = __builtin_popcountll(w0);
+    if (idx < c0) {
+        uint64_t t = w0;
+        for (int i = 0; i < idx; ++i) t &= t - 1;
+        return __builtin_ctzll(t);
+    }
+    idx -= c0;
+    int c1 = __builtin_popcountll(w1);
+    if (idx < c1) {
+        uint64_t t = w1;
+        for (int i = 0; i < idx; ++i) t &= t - 1;
+        return 64 + __builtin_ctzll(t);
+    }
+    idx -= c1;
+    int c2 = __builtin_popcountll(w2);
+    if (idx < c2) {
+        uint64_t t = w2;
+        for (int i = 0; i < idx; ++i) t &= t - 1;
+        return 128 + __builtin_ctzll(t);
+    }
+    idx -= c2;
+    uint64_t t = w3;
+    for (int i = 0; i < idx; ++i) t &= t - 1;
+    return 192 + __builtin_ctzll(t);
+}
 
 struct Order1Model {
     uint16_t count[256][256];
     uint32_t total[256];
     uint32_t seen_total[256];
     uint32_t nseen[256];
-    uint8_t seen[256][256];
+    Mask256 seen[256];
+    uint8_t symlist[256][256];
+    uint32_t symlist_len[256];
     Order1Model() {
         memset(count, 0, sizeof(count));
-        memset(seen, 0, sizeof(seen));
         for (int c = 0; c < 256; ++c) {
+            seen[c].clear();
             total[c] = ESC_BASE;
             seen_total[c] = 0;
             nseen[c] = 0;
+            symlist_len[c] = 0;
         }
     }
     inline uint32_t freq_of(int c, int s) const {
@@ -74,13 +122,13 @@ struct Order1Model {
         return ESC_BASE + nseen[c];
     }
     inline void add(int c, int s) {
-        if (!seen[c][s]) {
-            seen[c][s] = 1;
+        if (!seen[c].test(s)) {
+            seen[c].set(s);
+            symlist[c][symlist_len[c]++] = (uint8_t)s;
             ++nseen[c];
             uint32_t f = freq_of(c, s);
             seen_total[c] += f;
-            total[c] += f;
-            total[c] += 1;
+            total[c] += f + 1;
         } else {
             uint32_t old = freq_of(c, s);
             ++count[c][s];
@@ -92,36 +140,37 @@ struct Order1Model {
     }
     void rescale(int c) {
         uint32_t st = 0;
-        for (int s = 0; s < 256; ++s) {
-            if (seen[c][s]) {
-                count[c][s] = (uint16_t)((count[c][s] + 1) >> 1);
-                uint32_t f = freq_of(c, s);
-                st += f;
-            }
+        for (uint32_t i = 0; i < symlist_len[c]; ++i) {
+            int s = symlist[c][i];
+            count[c][s] = (uint16_t)((count[c][s] + 1) >> 1);
+            st += freq_of(c, s);
         }
         seen_total[c] = st;
         total[c] = st + esc_freq(c);
     }
 };
 
-// Order-2 model: sparse contexts keyed by (prev2, prev1).
-// Each context has counts for symbols seen after that pair.
 struct Order2Ctx {
     uint16_t count[256];
     uint32_t seen_total;
     uint32_t nseen;
-    uint8_t seen[256];
+    Mask256 seen;
     uint32_t total;
+    uint8_t symlist[256];
+    uint32_t symlist_len;
     Order2Ctx() {
         memset(count, 0, sizeof(count));
-        memset(seen, 0, sizeof(seen));
+        seen.clear();
         seen_total = 0; nseen = 0; total = ESC_BASE;
+        symlist_len = 0;
     }
     inline uint32_t freq_of(int s) const { return (uint32_t)count[s] * SCALE + 1; }
     inline uint32_t esc_freq() const { return ESC_BASE + nseen; }
     inline void add(int s) {
-        if (!seen[s]) {
-            seen[s] = 1; ++nseen;
+        if (!seen.test(s)) {
+            seen.set(s);
+            symlist[symlist_len++] = (uint8_t)s;
+            ++nseen;
             uint32_t f = freq_of(s);
             seen_total += f; total += f + 1;
         } else {
@@ -134,61 +183,60 @@ struct Order2Ctx {
     }
     void rescale() {
         uint32_t st = 0;
-        for (int s = 0; s < 256; ++s) {
-            if (seen[s]) {
-                count[s] = (uint16_t)((count[s] + 1) >> 1);
-                st += freq_of(s);
-            }
+        for (uint32_t i = 0; i < symlist_len; ++i) {
+            int s = symlist[i];
+            count[s] = (uint16_t)((count[s] + 1) >> 1);
+            st += freq_of(s);
         }
         seen_total = st;
         total = st + esc_freq();
     }
 };
 
-// Hash table of order-2 contexts. Key = (prev2<<8)|prev1.
+static const uint32_t HASHBITS = 16;
+static const uint32_t HASHSIZE = 1u << HASHBITS;
+static const uint32_t HASHMASK = HASHSIZE - 1;
+
 struct Order2Table {
-    static const uint32_t BITS = 16;
-    static const uint32_t SIZE = 1u << BITS;
-    static const uint32_t MASK = SIZE - 1;
-    vector<uint16_t> key;      // 0xFFFF = empty
+    vector<uint16_t> key;
     vector<Order2Ctx> ctx;
-    Order2Table() : key(SIZE, 0xFFFF), ctx(SIZE) {}
-    inline uint32_t hash(uint32_t k) const {
-        k *= 2654435761u;
-        return (k >> (32 - BITS)) & MASK;
-    }
-    inline Order2Ctx* find(uint32_t k) {
-        uint32_t h = hash(k);
-        for (uint32_t i = 0; i < 8; ++i) {
-            uint32_t idx = (h + i) & MASK;
-            if (key[idx] == 0xFFFF) return nullptr;
-            if (key[idx] == k) return &ctx[idx];
-        }
-        return nullptr;
-    }
+    Order2Table() : key(HASHSIZE, 0xFFFF), ctx(HASHSIZE) {}
     inline Order2Ctx* find_or_create(uint32_t k) {
-        uint32_t h = hash(k);
+        uint32_t h = ((k * 2654435761u) >> (32 - HASHBITS)) & HASHMASK;
         for (uint32_t i = 0; i < 8; ++i) {
-            uint32_t idx = (h + i) & MASK;
-            if (key[idx] == 0xFFFF) {
+            uint32_t idx = (h + i) & HASHMASK;
+            uint16_t kk = key[idx];
+            if (kk == 0xFFFF) {
                 key[idx] = (uint16_t)k;
-                ctx[idx] = Order2Ctx();
-                return &ctx[idx];
+                Order2Ctx &c = ctx[idx];
+                memset(c.count, 0, sizeof(c.count));
+                c.seen.clear();
+                c.seen_total = 0; c.nseen = 0; c.total = ESC_BASE;
+                c.symlist_len = 0;
+                return &c;
             }
-            if (key[idx] == k) return &ctx[idx];
+            if (kk == k) return &ctx[idx];
         }
-        // table full in probe window: overwrite first slot
-        uint32_t idx = h & MASK;
+        uint32_t idx = h & HASHMASK;
         key[idx] = (uint16_t)k;
-        ctx[idx] = Order2Ctx();
-        return &ctx[idx];
+        Order2Ctx &c = ctx[idx];
+        memset(c.count, 0, sizeof(c.count));
+        c.seen.clear();
+        c.seen_total = 0; c.nseen = 0; c.total = ESC_BASE;
+        c.symlist_len = 0;
+        return &c;
     }
 };
 
 static vector<uint8_t> read_all(const string &path) {
     ifstream f(path, ios::binary);
     if (!f) { cerr << "cannot open " << path << "\n"; exit(1); }
-    return vector<uint8_t>((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
+    f.seekg(0, ios::end);
+    streamoff sz = f.tellg();
+    f.seekg(0, ios::beg);
+    vector<uint8_t> v((size_t)sz);
+    if (sz > 0) f.read(reinterpret_cast<char*>(v.data()), sz);
+    return v;
 }
 static void write_all(const string &path, const vector<uint8_t> &v) {
     ofstream f(path, ios::binary);
@@ -200,113 +248,149 @@ static uint64_t get_u64(const vector<uint8_t> &b, size_t &p) {
     uint64_t v = 0; for (int i = 0; i < 8; ++i) { if (p >= b.size()) exit(1); v |= ((uint64_t)b[p++] << (8 * i)); } return v;
 }
 
-// Encode one symbol with the PPM order-2 -> order-1 cascade, with exclusion.
-static void encode_symbol(RangeEncoder &rc, Order1Model &o1, Order2Table &o2,
-                          int prev2, int prev1, int b) {
-    uint32_t key = ((uint32_t)prev2 << 8) | (uint32_t)prev1;
-    Order2Ctx *c2 = o2.find(key);
-    bool in2 = c2 && c2->seen[b];
+static inline void encode_symbol(RangeEncoder &rc, Order1Model &o1, Order2Ctx *c2,
+                          int prev1, int b) {
+    bool has_c2 = c2 && c2->nseen > 0;
 
-    // Try order-2 first if it has any seen symbols.
-    if (c2 && c2->nseen > 0) {
-        if (in2) {
-            uint32_t start = 0;
-            for (int s = 0; s < b; ++s) if (c2->seen[s]) start += c2->freq_of(s);
+    if (has_c2) {
+        if (c2->seen.test(b)) {
             uint32_t esc = c2->esc_freq();
             uint32_t total = c2->seen_total + esc;
-            rc.encode(start, c2->freq_of(b), total);
-            return;
+            uint32_t start = 0;
+            uint32_t len = c2->symlist_len;
+            const uint8_t *sl = c2->symlist;
+            const uint16_t *cnt = c2->count;
+            for (uint32_t i = 0; i < len; ++i) {
+                int s = sl[i];
+                uint32_t f = (uint32_t)cnt[s] * SCALE + 1;
+                if (s == b) {
+                    rc.encode(start, f, total);
+                    return;
+                }
+                start += f;
+            }
         } else {
-            // Escape from order-2.
             uint32_t esc = c2->esc_freq();
             uint32_t total = c2->seen_total + esc;
             rc.encode(c2->seen_total, esc, total);
-            // Fall through to order-1 with exclusion of c2's seen symbols.
         }
     }
 
-    // Order-1 with exclusion of symbols seen in order-2.
+    const Mask256 &o1seen = o1.seen[prev1];
+    const uint16_t *o1cnt_p = o1.count[prev1];
+    const Mask256 &c2seen = c2 ? c2->seen : *(new Mask256());
+
+    bool b_in_o1 = o1seen.test(b);
+
+    // compute exclusion via masks
+    // excluded = o1seen & c2seen, but only if has_c2
+    Mask256 excl;
     uint32_t excl_total = 0;
     uint32_t excl_nseen = 0;
-    if (c2) {
-        for (int s = 0; s < 256; ++s) {
-            if (c2->seen[s] && o1.seen[prev1][s]) {
-                excl_total += o1.freq_of(prev1, s);
+    if (has_c2) {
+        // iterate set bits of intersection
+        for (int w = 0; w < 4; ++w) {
+            uint64_t x = o1seen.w[w] & c2seen.w[w];
+            excl.w[w] = x;
+            while (x) {
+                int bit = __builtin_ctzll(x);
+                int s = (w << 6) | bit;
+                excl_total += (uint32_t)o1cnt_p[s] * SCALE + 1;
                 ++excl_nseen;
+                x &= x - 1;
             }
         }
+    } else {
+        excl.clear();
     }
     uint32_t eff_seen_total = o1.seen_total[prev1] - excl_total;
     uint32_t eff_nseen = o1.nseen[prev1] - excl_nseen;
     uint32_t esc1 = ESC_BASE + eff_nseen;
 
-    if (o1.seen[prev1][b] && !(c2 && c2->seen[b])) {
-        // b is in order-1 (and not excluded).
+    if (b_in_o1 && !excl.test(b)) {
         uint32_t start = 0;
-        for (int s = 0; s < b; ++s) {
-            if (o1.seen[prev1][s] && !(c2 && c2->seen[s])) start += o1.freq_of(prev1, s);
-        }
         uint32_t total = eff_seen_total + esc1;
-        rc.encode(start, o1.freq_of(prev1, b), total);
-        return;
+        // iterate set bits of (o1seen & ~excl) in symbol order (0..255)
+        for (int w = 0; w < 4; ++w) {
+            uint64_t bits = o1seen.w[w] & ~excl.w[w];
+            while (bits) {
+                int bit = __builtin_ctzll(bits);
+                int s = (w << 6) | bit;
+                uint32_t f = (uint32_t)o1cnt_p[s] * SCALE + 1;
+                if (s == b) {
+                    rc.encode(start, f, total);
+                    return;
+                }
+                start += f;
+                bits &= bits - 1;
+            }
+        }
     }
 
-    // Escape from order-1 (either b unseen in o1, or excluded by order-2).
     if (eff_seen_total > 0) {
         uint32_t total = eff_seen_total + esc1;
         rc.encode(eff_seen_total, esc1, total);
     } else {
-        // No symbols available in order-1 after exclusion: encode escape
-        // with esc1 as total (still need to signal escape).
         rc.encode(0, esc1, esc1);
     }
 
-    // Order-0: uniform over symbols not seen in order-1 (and not in order-2).
-    uint32_t nunseen = 0;
-    for (int s = 0; s < 256; ++s) {
-        if (!o1.seen[prev1][s] && !(c2 && c2->seen[s])) ++nunseen;
+    // nunseen: symbols not in o1seen and not in c2seen (if has_c2)
+    Mask256 unseen;
+    for (int w = 0; w < 4; ++w) {
+        uint64_t m = ~(o1seen.w[w] | (has_c2 ? c2seen.w[w] : 0ULL));
+        unseen.w[w] = m;
     }
-    uint32_t idx = 0;
-    for (int s = 0; s < b; ++s) {
-        if (!o1.seen[prev1][s] && !(c2 && c2->seen[s])) ++idx;
-    }
+    uint32_t nunseen = popcnt_256(unseen);
+    uint32_t idx = popcnt_below(unseen, b);
     rc.encode(idx, 1, nunseen);
 }
 
-static int decode_symbol(RangeDecoder &rc, Order1Model &o1, Order2Table &o2,
-                         int prev2, int prev1) {
-    uint32_t key = ((uint32_t)prev2 << 8) | (uint32_t)prev1;
-    Order2Ctx *c2 = o2.find(key);
+static inline int decode_symbol(RangeDecoder &rc, Order1Model &o1, Order2Ctx *c2,
+                         int prev1) {
+    bool has_c2 = c2 && c2->nseen > 0;
 
-    if (c2 && c2->nseen > 0) {
+    if (has_c2) {
         uint32_t esc = c2->esc_freq();
         uint32_t total = c2->seen_total + esc;
         uint32_t target = rc.get_freq(total);
         if (target < c2->seen_total) {
             uint32_t cum = 0;
-            for (int s = 0; s < 256; ++s) {
-                if (c2->seen[s]) {
-                    uint32_t f = c2->freq_of(s);
-                    if (target < cum + f) { rc.decode(cum, f); return s; }
-                    cum += f;
-                }
+            uint32_t len = c2->symlist_len;
+            const uint8_t *sl = c2->symlist;
+            const uint16_t *cnt = c2->count;
+            for (uint32_t i = 0; i < len; ++i) {
+                int s = sl[i];
+                uint32_t f = (uint32_t)cnt[s] * SCALE + 1;
+                if (target < cum + f) { rc.decode(cum, f); return s; }
+                cum += f;
             }
             exit(1);
         } else {
             rc.decode(c2->seen_total, esc);
-            // fall through to order-1
         }
     }
 
-    // Order-1 with exclusion.
+    const Mask256 &o1seen = o1.seen[prev1];
+    const uint16_t *o1cnt_p = o1.count[prev1];
+    Mask256 c2seen_dummy;
+    const Mask256 &c2seen = has_c2 ? c2->seen : c2seen_dummy;
+
+    Mask256 excl;
     uint32_t excl_total = 0, excl_nseen = 0;
-    if (c2) {
-        for (int s = 0; s < 256; ++s) {
-            if (c2->seen[s] && o1.seen[prev1][s]) {
-                excl_total += o1.freq_of(prev1, s);
+    if (has_c2) {
+        for (int w = 0; w < 4; ++w) {
+            uint64_t x = o1seen.w[w] & c2seen.w[w];
+            excl.w[w] = x;
+            while (x) {
+                int bit = __builtin_ctzll(x);
+                int s = (w << 6) | bit;
+                excl_total += (uint32_t)o1cnt_p[s] * SCALE + 1;
                 ++excl_nseen;
+                x &= x - 1;
             }
         }
+    } else {
+        excl.clear();
     }
     uint32_t eff_seen_total = o1.seen_total[prev1] - excl_total;
     uint32_t eff_nseen = o1.nseen[prev1] - excl_nseen;
@@ -317,11 +401,15 @@ static int decode_symbol(RangeDecoder &rc, Order1Model &o1, Order2Table &o2,
         uint32_t target = rc.get_freq(total);
         if (target < eff_seen_total) {
             uint32_t cum = 0;
-            for (int s = 0; s < 256; ++s) {
-                if (o1.seen[prev1][s] && !(c2 && c2->seen[s])) {
-                    uint32_t f = o1.freq_of(prev1, s);
+            for (int w = 0; w < 4; ++w) {
+                uint64_t bits = o1seen.w[w] & ~excl.w[w];
+                while (bits) {
+                    int bit = __builtin_ctzll(bits);
+                    int s = (w << 6) | bit;
+                    uint32_t f = (uint32_t)o1cnt_p[s] * SCALE + 1;
                     if (target < cum + f) { rc.decode(cum, f); return s; }
                     cum += f;
+                    bits &= bits - 1;
                 }
             }
             exit(1);
@@ -329,27 +417,19 @@ static int decode_symbol(RangeDecoder &rc, Order1Model &o1, Order2Table &o2,
             rc.decode(eff_seen_total, esc1);
         }
     } else {
-        // Consume the escape we encoded with total=esc1.
-        uint32_t target = rc.get_freq(esc1);
-        (void)target;
+        rc.get_freq(esc1);
         rc.decode(0, esc1);
     }
 
-    // Order-0 uniform over unseen (in o1 and not in c2).
-    uint32_t nunseen = 0;
-    for (int s = 0; s < 256; ++s) {
-        if (!o1.seen[prev1][s] && !(c2 && c2->seen[s])) ++nunseen;
+    Mask256 unseen;
+    for (int w = 0; w < 4; ++w) {
+        uint64_t m = ~(o1seen.w[w] | (has_c2 ? c2seen.w[w] : 0ULL));
+        unseen.w[w] = m;
     }
+    uint32_t nunseen = popcnt_256(unseen);
     uint32_t idx = rc.get_freq(nunseen);
     rc.decode(idx, 1);
-    uint32_t cnt = 0;
-    for (int s = 0; s < 256; ++s) {
-        if (!o1.seen[prev1][s] && !(c2 && c2->seen[s])) {
-            if (cnt == idx) return s;
-            ++cnt;
-        }
-    }
-    exit(1);
+    return select_256(unseen, (int)idx);
 }
 
 static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
@@ -358,11 +438,12 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     Order1Model o1;
     Order2Table o2;
     RangeEncoder rc;
+    rc.out.reserve(in.size() / 2 + 1024);
     int prev2 = 0, prev1 = 0;
     for (uint8_t b : in) {
-        encode_symbol(rc, o1, o2, prev2, prev1, b);
         uint32_t key = ((uint32_t)prev2 << 8) | (uint32_t)prev1;
         Order2Ctx *c2 = o2.find_or_create(key);
+        encode_symbol(rc, o1, c2, prev1, b);
         c2->add(b);
         o1.add(prev1, b);
         prev2 = prev1;
@@ -377,18 +458,18 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     size_t p = 4;
     uint64_t n = get_u64(in, p);
     if (n > (uint64_t)1 << 30) exit(1);
-    out.reserve((size_t)n);
+    out.resize((size_t)n);
     Order1Model o1;
     Order2Table o2;
     RangeDecoder rc(in, 12);
     int prev2 = 0, prev1 = 0;
     for (uint64_t i = 0; i < n; ++i) {
-        int sym = decode_symbol(rc, o1, o2, prev2, prev1);
         uint32_t key = ((uint32_t)prev2 << 8) | (uint32_t)prev1;
         Order2Ctx *c2 = o2.find_or_create(key);
+        int sym = decode_symbol(rc, o1, c2, prev1);
         c2->add(sym);
         o1.add(prev1, sym);
-        out.push_back((uint8_t)sym);
+        out[(size_t)i] = (uint8_t)sym;
         prev2 = prev1;
         prev1 = sym;
     }
