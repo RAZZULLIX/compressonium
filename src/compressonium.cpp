@@ -1,39 +1,54 @@
 // Compressonium - hybrid BWT compressor.
-// Container v2: CMP2 | mode(1) | orig_size(8) | inner BWT stream.
-//   mode 0: raw bytes -> BWT codec
-//   mode 1: 64-byte record filter -> BWT codec
+// Container v3: CMP3 | mode(1) | orig_size(8) | payload
+//   0: own BWT context codec (raw)
+//   1: record filter -> own BWT context codec
+//   2: libbsc QLFC/BWT backend (raw)
+//   3: record filter -> libbsc QLFC/BWT backend
+// Default encoding uses the libbsc QLFC/BWT backend; `cbwt` selects the
+// KAISEN-evolved own BWT context codec. Decoding follows the mode byte.
 #include "bwt_codec.hpp"
 #include "filters.hpp"
+#include "libbsc_backend.hpp"
 
-static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
-    out.insert(out.end(), {'C', 'M', 'P', '2'});
-    uint8_t mode = 0;
-    vector<uint8_t> work = in;
-    if (record_filter_like(in)) {
-        mode = 1;
-        work.clear();
-        record_filter_encode(in, work);
-    }
+static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, bool force_bwt) {
+    bool rec = record_filter_like(in);
+    uint8_t mode;
+    if (force_bwt) mode = rec ? 1 : 0;
+    else mode = rec ? 3 : 2;
+    out.insert(out.end(), {'C', 'M', 'P', '3'});
     out.push_back(mode);
     put_u64(out, (uint64_t)in.size());
-    vector<uint8_t> inner;
-    bwt_encode(work, inner);
-    out.insert(out.end(), inner.begin(), inner.end());
+
+    vector<uint8_t> work;
+    if (rec) {
+        record_filter_encode(in, work);
+    } else {
+        work = in;
+    }
+    vector<uint8_t> payload;
+    if (mode <= 1) bwt_encode(work, payload);
+    else bsc_encode(work, payload);
+    out.insert(out.end(), payload.begin(), payload.end());
 }
 
 static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
-    if (in.size() < 13 || memcmp(in.data(), "CMP2", 4) != 0) { cerr << "bad container magic\n"; exit(1); }
+    if (in.size() < 13 || memcmp(in.data(), "CMP3", 4) != 0) {
+        cerr << "bad magic\n";
+        exit(1);
+    }
     uint8_t mode = in[4];
     size_t p = 5;
-    uint64_t orig = 0;
-    for (int i = 0; i < 8; ++i) orig |= ((uint64_t)in[p++]) << (8 * i);
-    vector<uint8_t> inner(in.begin() + (long)p, in.end());
+    uint64_t orig = get_u64(in, p);
+    vector<uint8_t> payload(in.begin() + (ptrdiff_t)p, in.end());
     vector<uint8_t> work;
-    bwt_decode(inner, work);
-    if (mode == 0) {
-        out = std::move(work);
-    } else if (mode == 1) {
-        record_filter_decode(work, out);
+    if (mode <= 1) {
+        bwt_decode(payload, work);
+        if (mode == 1) record_filter_decode(work, out);
+        else out = std::move(work);
+    } else if (mode <= 3) {
+        bsc_decode(payload, work);
+        if (mode == 3) record_filter_decode(work, out);
+        else out = std::move(work);
     } else {
         cerr << "unsupported mode\n";
         exit(1);
@@ -42,10 +57,11 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) { cerr << "usage: compressonium c|d in out\n"; return 2; }
+    if (argc != 4) { cerr << "usage: compressonium c|cbwt|d in out\n"; return 2; }
     string mode = argv[1];
     vector<uint8_t> in = read_all(argv[2]), out;
-    if (mode == "c") encode(in, out);
+    if (mode == "c") encode(in, out, false);
+    else if (mode == "cbwt") encode(in, out, true);
     else if (mode == "d") decode(in, out);
     else return 2;
     write_all(argv[3], out);
