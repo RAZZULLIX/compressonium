@@ -13,6 +13,9 @@
 //  10: BWT -> MTF-RLE goal winner -> adaptive range coder
 //  11: MCM 0.84 context-mixing backend (-m9)
 //  12: MCM 0.84 context-mixing backend (-h9)
+//  13: wiki title+link echo -> libbsc QLFC/BWT (auto for wiki-like inputs)
+//  14: wiki title echo -> libbsc QLFC/BWT
+//  15: wiki link echo -> libbsc QLFC/BWT
 #include "bwt_codec.hpp"
 #include "filters.hpp"
 #include "libbsc_backend.hpp"
@@ -25,12 +28,39 @@
 #include "logmix_codec.hpp"
 #include "mtf_rle_filter.hpp"
 #include "mcm_backend.hpp"
+#include "wiki_title_echo.hpp"
+#include "wiki_link_echo.hpp"
+
+static bool has_pat(const vector<uint8_t> &in, const char *pat, size_t limit) {
+    size_t n = strlen(pat);
+    if (!n || in.size() < n) return false;
+    size_t end = min(in.size(), limit);
+    for (size_t i = 0; i + n <= end; ++i)
+        if (memcmp(in.data() + i, pat, n) == 0) return true;
+    return false;
+}
+static bool wiki_like(const vector<uint8_t> &in) {
+    const size_t lim = min<size_t>(in.size(), 1u << 20);
+    if (has_pat(in, "<mediawiki", lim)) return true;
+    return has_pat(in, "<page>", lim) && has_pat(in, "<title>", lim);
+}
+static void wiki_echo_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
+    vector<uint8_t> tmp;
+    wiki_title_echo::encode(in, tmp);
+    wiki_link_echo::encode(tmp, out);
+}
+static void wiki_echo_decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
+    vector<uint8_t> tmp;
+    wiki_link_echo::decode(in, tmp);
+    wiki_title_echo::decode(tmp, out);
+}
 
 static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, bool auto_mode) {
     uint8_t mode = req_mode;
     if (auto_mode) {
-        bool rec = record_filter_like(in);
-        mode = rec ? 3 : 2;
+        if (record_filter_like(in)) mode = 3;
+        else if (wiki_like(in)) mode = 13;
+        else mode = 2;
     }
 
     vector<uint8_t> work, payload;
@@ -88,6 +118,12 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
         payload.insert(payload.end(), rcs.begin(), rcs.end());
     } else if (mode == 11 || mode == 12) {
         mcm_codec(in, payload, false, mode == 11 ? "-m9" : "-h9");
+    } else if (mode >= 13 && mode <= 15) {
+        if (mode == 13) wiki_echo_encode(in, work);
+        else if (mode == 14) wiki_title_echo::encode(in, work);
+        else wiki_link_echo::encode(in, work);
+        bool all_stored = bsc_encode(work, payload);
+        (void)all_stored;
     } else {
         cerr << "unsupported encode mode\n";
         exit(1);
@@ -153,6 +189,11 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         out = std::move(T);
     } else if (mode == 11 || mode == 12) {
         mcm_codec(payload, out, true, "");
+    } else if (mode >= 13 && mode <= 15) {
+        bsc_decode(payload, work);
+        if (mode == 13) wiki_echo_decode(work, out);
+        else if (mode == 14) wiki_title_echo::decode(work, out);
+        else wiki_link_echo::decode(work, out);
     } else {
         cerr << "unsupported mode\n";
         exit(1);
@@ -162,7 +203,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
 
 int main(int argc, char **argv) {
     if (argc != 4) {
-        cerr << "usage: compressonium c|cbwt|clzp|cdedup|cword|cppm|ccm|clogmix|cmtf|cmcm|cmcmh|d in out\n";
+        cerr << "usage: compressonium c|cbwt|clzp|cdedup|cword|cppm|ccm|clogmix|cmtf|cmcm|cmcmh|cwiki|cwiki-title|cwiki-link|d in out\n";
         return 2;
     }
     string mode = argv[1];
@@ -178,6 +219,9 @@ int main(int argc, char **argv) {
     else if (mode == "cmtf") encode(in, out, 10, false);
     else if (mode == "cmcm") encode(in, out, 11, false);
     else if (mode == "cmcmh") encode(in, out, 12, false);
+    else if (mode == "cwiki") encode(in, out, 13, false);
+    else if (mode == "cwiki-title") encode(in, out, 14, false);
+    else if (mode == "cwiki-link") encode(in, out, 15, false);
     else if (mode == "d") decode(in, out);
     else return 2;
     write_all(argv[3], out);
