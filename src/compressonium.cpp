@@ -18,6 +18,7 @@
 #include "word_transform.hpp"
 #include "ppmd_codec.hpp"
 #include "ctxmix_codec.hpp"
+#include "logmix_codec.hpp"
 
 static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, bool auto_mode) {
     uint8_t mode = req_mode;
@@ -61,6 +62,8 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
         ppmd_codec::encode(in, payload);
     } else if (mode == 8) {
         ctxmix_codec::encode(in, payload);
+    } else if (mode == 9) {
+        logmix_codec::encode(in, payload);
     } else {
         cerr << "unsupported encode mode\n";
         exit(1);
@@ -103,6 +106,8 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         ppmd_codec::decode(payload, out);
     } else if (mode == 8) {
         ctxmix_codec::decode(payload, out);
+    } else if (mode == 9) {
+        logmix_codec::decode(payload, out);
     } else {
         cerr << "unsupported mode\n";
         exit(1);
@@ -112,7 +117,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
 
 int main(int argc, char **argv) {
     if (argc != 4) {
-        cerr << "usage: compressonium c|cbwt|clzp|cdedup|cword|cppm|ccm|d in out\n";
+        cerr << "usage: compressonium c|cbwt|clzp|cdedup|cword|cppm|ccm|clogmix|d in out\n";
         return 2;
     }
     string mode = argv[1];
@@ -124,6 +129,7 @@ int main(int argc, char **argv) {
     else if (mode == "cword") encode(in, out, 6, false);
     else if (mode == "cppm") encode(in, out, 7, false);
     else if (mode == "ccm") encode(in, out, 8, false);
+    else if (mode == "clogmix") encode(in, out, 9, false);
     else if (mode == "d") decode(in, out);
     else return 2;
     write_all(argv[3], out);
