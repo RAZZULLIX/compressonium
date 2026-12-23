@@ -47,9 +47,7 @@ static inline void wrt_encode(const vector<uint8_t>& in, vector<uint8_t>& out) {
     // 5-byte storage header expected by preprocessor::Decode (skipped on restore)
     fputc(0x80, fout); fputc(0, fout); fputc(0, fout); fputc(0, fout); fputc(0, fout);
     FILE* dict = wrt_open_dict();
-    static atomic_uint64_t seq{0};
-    string tmp = "/tmp/cmpwrt_" + to_string((long)getpid()) + "_" + to_string(seq.fetch_add(1));
-    preprocessor::Encode(fin, fout, (unsigned long long)in.size(), tmp, dict);
+    preprocessor::Encode(fin, fout, (unsigned long long)in.size(), dict);
     fclose(dict);
     out = wrt_read_stream(fout);
     fclose(fin);

@@ -6,6 +6,8 @@
 
 #include "preprocessor.h"
 #include "dictionary.h"
+#include "vocab_frozen.h"
+#include "isbn_check.h"
 
 namespace preprocessor {
 
@@ -70,17 +72,16 @@ int decode_default(FILE* in) {
   return getc(in);
 }
 
-void encode_text(FILE* in, FILE* out, int len, std::string temp_path,
-    FILE* dictionary) {
+void encode_text(FILE* in, FILE* out, int len, FILE* dictionary) {
   if (dictionary == NULL) {
-    putc(0, out);
+    putc(vocab_frozen::kWrtOff, out);
     for (int i = 0; i < len; ++i) {
       putc(getc(in), out);
     }
     return;
   }
-  std::string path = temp_path + "2";
-  FILE* temp_output = fopen(path.c_str(), "wb+");
+  // the WRT form goes to an anonymous temporary file first
+  FILE* temp_output = tmpfile();
   if (!temp_output) abort();
   int orig_pos = ftell(in);
 
@@ -89,14 +90,14 @@ void encode_text(FILE* in, FILE* out, int len, std::string temp_path,
 
   int size = ftell(temp_output);
   if (size > len - 50) {
-    putc(0, out);
+    putc(vocab_frozen::kWrtOff, out);
     fseek(in, orig_pos, SEEK_SET);
     for (int i = 0; i < len; ++i) {
       putc(getc(in), out);
     }
   } else {
-    putc(7, out); // set to value allready used to keeb vocab size small
-    rewind(temp_output);
+    putc(vocab_frozen::kWrtOn, out);
+    fseek(temp_output, 0, SEEK_SET);
     for (int i = 0; i < size; ++i) {
       int c = getc(temp_output);
       if (c>='{' && c<127) c+='P'-'{';
@@ -108,7 +109,6 @@ void encode_text(FILE* in, FILE* out, int len, std::string temp_path,
   }
 
   fclose(temp_output);
-  remove(path.c_str());
 }
 
 Dictionary* dict = NULL;
@@ -116,7 +116,7 @@ bool wrt_enabled = true;
 
 void reset_text_decoder(FILE* in, FILE* dictionary) {
   int c = getc(in);
-  if (c) {
+  if (c == vocab_frozen::kWrtOn) {
     wrt_enabled = true;
     if (dict == NULL) dict = new Dictionary(dictionary, false, true);
   } else {
@@ -129,9 +129,9 @@ int decode_text(FILE* in) {
   return dict->Decode(in);
 }
 
-
-void EncodeSegment(FILE* in, FILE* out, int n, const std::string& temp_path,
-    FILE* dictionary, std::vector<double>* block_stats) {
+// block_stats[0]: bytes of text, [1]: other bytes
+void EncodeSegment(FILE* in, FILE* out, int n, FILE* dictionary,
+    double* block_stats) {
   Filetype type=DEFAULT;
   long begin=ftell(in);
 
@@ -142,9 +142,9 @@ void EncodeSegment(FILE* in, FILE* out, int n, const std::string& temp_path,
     long end=ftell(in);
     int len=int(end-begin);
     switch (type) {
-      case TEXT: (*block_stats)[0] += len; break;
+      case TEXT: block_stats[0] += len; break;
       case DEFAULT:
-      default: (*block_stats)[1] += len; break;
+      default: block_stats[1] += len; break;
     }
     remainder-=len;
     type=nextType;
@@ -154,11 +154,9 @@ void EncodeSegment(FILE* in, FILE* out, int n, const std::string& temp_path,
   type = DEFAULT;
   begin = start;
 
-  if ((*block_stats)[0] / n > 0.95) {
-    (*block_stats)[0] = n;
-    for (unsigned int i = 1; i < block_stats->size(); ++i) (*block_stats)[i] = 0;
-    fprintf(out, "%c%c%c%c%c", TEXT, n>>24, n>>16, n>>8, n);
-    encode_text(in, out, n, temp_path, dictionary);
+  if (block_stats[0] / n > 0.95) {
+    vocab_frozen::PutHeader(out, TEXT, (unsigned int)n);
+    encode_text(in, out, n, dictionary);
     return;
   }
 
@@ -168,7 +166,7 @@ void EncodeSegment(FILE* in, FILE* out, int n, const std::string& temp_path,
     fseek(in, begin, SEEK_SET);
     int len=int(end-begin);
     if (len>0) {
-      fprintf(out, "%c%c%c%c%c", type, len>>24, len>>16, len>>8, len);
+      vocab_frozen::PutHeader(out, type, (unsigned int)len);
       switch(type) {
         default: {
           encode_default(in, out, len); break;
@@ -183,26 +181,21 @@ void EncodeSegment(FILE* in, FILE* out, int n, const std::string& temp_path,
 
 const unsigned long long kMaxSegment = 0x80000000 - 1;
 
-void Encode(FILE* in, FILE* out, unsigned long long n, const std::string&
-    temp_path, FILE* dictionary) {
-
-  unsigned long long size = n;
+void Encode(FILE* in, FILE* out, unsigned long long n, FILE* dictionary) {
   while(n > 0) {
     int segment = n;
     if (n > kMaxSegment) segment = kMaxSegment;
-    std::vector<double> segment_stats(2);
-    EncodeSegment(in, out, segment, temp_path, dictionary, &segment_stats);
+    double segment_stats[2] = {0, 0};
+    EncodeSegment(in, out, segment, dictionary, segment_stats);
     n -= segment;
   }
-  printf("\n");
 }
 
 void NoPreprocess(FILE* in, FILE* out, unsigned long long n) {
   while(n > 0) {
     int segment = n;
     if (n > kMaxSegment) segment = kMaxSegment;
-    fprintf(out, "%c%c%c%c%c", DEFAULT, segment>>24, segment>>16, segment>>8,
-        segment);
+    vocab_frozen::PutHeader(out, DEFAULT, (unsigned int)segment);
     encode_default(in, out, segment);
     n -= segment;
   }
@@ -215,12 +208,8 @@ int DecodeByte(FILE* in, FILE* dictionary) {
     int c = getc(in);
     if (c == EOF) return -1;
     reset=1;
-    type=(Filetype)c;
-    len=getc(in)<<24;
-    len|=getc(in)<<16;
-    len|=getc(in)<<8;
-    len|=getc(in);
-    if (len<0) len=1;
+    type=(Filetype)(c == TEXT ? TEXT : DEFAULT);
+    len=vocab_frozen::GetLen(in);
     if (type == TEXT) reset_text_decoder(in, dictionary);
   }
   --len;
@@ -239,7 +228,7 @@ void Decode(FILE* in, FILE* out, FILE* dictionary) {
       if (dict != NULL) delete dict;
       return;
     }
-    putc(result, out);
+    isbn_check::after_at.Put(result, out);
   }
 }
 
