@@ -53,7 +53,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", default="c")
     ap.add_argument("--binary", default=str(Path(__file__).resolve().parent.parent / "build" / "compressonium"))
-    ap.add_argument("--dict", default=str(Path(__file__).resolve().parent.parent / "src" / "third_party" / "fx2wrt" / "english.dic.bsc"))
+    ap.add_argument("--dict", default=str(Path(__file__).resolve().parent.parent / "src" / "third_party" / "fx2wrt" / "english.dic.libbsc"))
     ap.add_argument("--archive", default="/tmp/compressonium_full_enwik9.cmp")
     ap.add_argument("--restored", default="/tmp/compressonium_full_enwik9.out")
     ap.add_argument("input")

@@ -6,14 +6,14 @@
 
 // Reversible WRT/dictionary preprocessing adapted from fx2-cmix-transformer
 // (GPLv3, vendored under src/third_party/fx2wrt). The dictionary is stored as
-// a decompressor-side asset (src/third_party/fx2wrt/english.dic.bsc).
+// a decompressor-side asset (src/third_party/fx2wrt/english.dic.libbsc).
 static inline string wrt_dict_path() {
     const char* env = getenv("COMPRESSONIUM_FX2_DICT");
     if (env && *env) return string(env);
     const char* cands[] = {
-        "src/third_party/fx2wrt/english.dic.bsc",
-        "../src/third_party/fx2wrt/english.dic.bsc",
-        "/home/raz/compressonium/compressonium/src/third_party/fx2wrt/english.dic.bsc",
+        "src/third_party/fx2wrt/english.dic.libbsc",
+        "../src/third_party/fx2wrt/english.dic.libbsc",
+        "/home/raz/compressonium/compressonium/src/third_party/fx2wrt/english.dic.libbsc",
         "src/third_party/fx2wrt/english.dic",
         "../src/third_party/fx2wrt/english.dic",
         "/home/raz/compressonium/compressonium/src/third_party/fx2wrt/english.dic"
@@ -26,7 +26,7 @@ static inline string wrt_dict_path() {
 }
 static inline FILE* wrt_open_dict() {
     string p = wrt_dict_path();
-    if (p.size() >= 4 && p.substr(p.size() - 4) == ".bsc") {
+    if (p.size() >= 7 && p.substr(p.size() - 7) == ".libbsc") {
         ifstream f(p, ios::binary);
         if (!f) { cerr << "cannot open compressed fx2 dictionary: " << p << "\n"; exit(1); }
         vector<uint8_t> comp((istreambuf_iterator<char>(f)), {});
