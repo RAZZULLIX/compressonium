@@ -16,8 +16,9 @@
 //  13: wiki title+link echo -> libbsc QLFC/BWT (auto for wiki-like inputs)
 //  14: wiki title echo -> libbsc QLFC/BWT
 //  15: wiki link echo -> libbsc QLFC/BWT
-//  16: fx2 WRT/dictionary preprocessing -> libbsc QLFC/BWT
-//  17: wiki title+link echo -> fx2 WRT -> libbsc QLFC/BWT
+// 16: fx2 WRT/dictionary preprocessing -> libbsc QLFC/BWT
+// 17: wiki title+link echo -> fx2 WRT -> libbsc QLFC/BWT
+// 27: wiki title+link echo -> numeric/url tokenizer -> fx2 WRT -> libbsc
 #include "bwt_codec.hpp"
 #include "filters.hpp"
 #include "libbsc_backend.hpp"
@@ -32,6 +33,7 @@
 #include "mcm_backend.hpp"
 #include "wiki_title_echo.hpp"
 #include "wiki_link_echo.hpp"
+#include "numeric_url_filter.hpp"
 #include "wrt_preproc.hpp"
 
 static bool has_pat(const vector<uint8_t> &in, const char *pat, size_t limit) {
@@ -136,13 +138,20 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
         else wiki_link_echo::encode(in, work);
         bool all_stored = bsc_encode(work, payload);
         (void)all_stored;
-    } else if (mode == 16 || mode == 17) {
-        if (mode == 17) wiki_echo_encode(in, work); else work = in;
-        vector<uint8_t> pre;
-        wrt_encode(work, pre);
-        bool all_stored = bsc_encode(pre, payload);
-        (void)all_stored;
-    } else {
+ } else if (mode == 16 || mode == 17) {
+   if (mode == 17) wiki_echo_encode(in, work); else work = in;
+   vector<uint8_t> pre;
+   wrt_encode(work, pre);
+   bool all_stored = bsc_encode(pre, payload);
+   (void)all_stored;
+ } else if (mode == 27) {
+   wiki_echo_encode(in, work);
+   vector<uint8_t> num, pre;
+   if (!numeric_encode(work, num)) { cerr << "numeric encode failed\n"; exit(1); }
+   wrt_encode(num, pre);
+   bool all_stored = bsc_encode(pre, payload);
+   (void)all_stored;
+ } else {
         cerr << "unsupported encode mode\n";
         exit(1);
     }
@@ -212,13 +221,19 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         if (mode == 13) wiki_echo_decode(work, out);
         else if (mode == 14) wiki_title_echo::decode(work, out);
         else wiki_link_echo::decode(work, out);
-    } else if (mode == 16 || mode == 17) {
-        bsc_decode(payload, work);
-        vector<uint8_t> raw;
-        wrt_decode(work, raw);
-        if (mode == 17) wiki_echo_decode(raw, out);
-        else out = std::move(raw);
-    } else {
+ } else if (mode == 16 || mode == 17) {
+   bsc_decode(payload, work);
+   vector<uint8_t> raw;
+   wrt_decode(work, raw);
+   if (mode == 17) wiki_echo_decode(raw, out);
+   else out = std::move(raw);
+ } else if (mode == 27) {
+   bsc_decode(payload, work);
+   vector<uint8_t> pre, num;
+   wrt_decode(work, pre);
+   if (!numeric_decode(pre, num)) { cerr << "numeric decode failed\n"; exit(1); }
+   wiki_echo_decode(num, out);
+ } else {
         cerr << "unsupported mode\n";
         exit(1);
     }
@@ -247,8 +262,9 @@ int main(int argc, char **argv) {
     else if (mode == "cwiki-title") encode(in, out, 14, false);
     else if (mode == "cwiki-link") encode(in, out, 15, false);
     else if (mode == "cwrt") encode(in, out, 16, false);
-    else if (mode == "cwrtwiki") encode(in, out, 17, false);
-    else if (mode == "d") decode(in, out);
+ else if (mode == "cwrtwiki") encode(in, out, 17, false);
+ else if (mode == "cwrtwikinumeric") encode(in, out, 27, false);
+ else if (mode == "d") decode(in, out);
     else return 2;
     write_all(argv[3], out);
     return 0;

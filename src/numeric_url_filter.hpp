@@ -1,0 +1,393 @@
+#pragma once
+#include <bits/stdc++.h>
+using namespace std;
+// Numeric / URL tokenizer v2: reversible, speed-tuned.
+static inline void push_varint(vector<uint8_t> &out, uint32_t v) {
+    while (v >= 0x80) { out.push_back(uint8_t((v & 0x7F) | 0x80)); v >>= 7; }
+    out.push_back(uint8_t(v));
+}
+static inline bool read_varint(const vector<uint8_t> &in, size_t &p, uint32_t &v) {
+    v = 0; int shift = 0;
+    while (p < in.size()) {
+        uint8_t b = in[p++];
+        v |= uint32_t(b & 0x7F) << shift;
+        if (!(b & 0x80)) return true;
+        shift += 7;
+        if (shift > 28) return false;
+    }
+    return false;
+}
+static inline uint32_t zigzag(int64_t v) {
+    return uint32_t((uint64_t(v) << 1) ^ uint64_t(v >> 63));
+}
+static inline int64_t unzigzag(uint32_t v) {
+    return int64_t(v >> 1) ^ -int64_t(v & 1);
+}
+
+static const uint8_t PREFIX      = 0x1E;
+static const uint8_t T_LITERAL   = 0x00;
+static const uint8_t T_DIGITS    = 0x01;
+static const uint8_t T_DELTA     = 0x02;
+static const uint8_t T_HTTP      = 0x03;
+static const uint8_t T_HTTPS     = 0x04;
+static const uint8_t T_WWW       = 0x05;
+static const uint8_t T_COM       = 0x06;
+static const uint8_t T_ORG       = 0x07;
+static const uint8_t T_NET       = 0x08;
+static const uint8_t T_HEX       = 0x09;
+static const uint8_t T_DATE      = 0x0A;
+static const uint8_t T_REPEAT    = 0x0B;
+static const uint8_t T_COMMON    = 0x0C;
+static const uint8_t T_BIGINT    = 0x0D;
+static const uint8_t T_PREFIX_MO = 0x0E;
+static const uint8_t T_PCT       = 0x0F;
+static const uint8_t T_AMP       = 0x10;
+static const uint8_t T_EQ        = 0x11;
+static const uint8_t T_SLASH     = 0x12;
+static const uint8_t T_DOT       = 0x13;
+static const uint8_t T_COLON     = 0x14;
+static const uint8_t T_DASH      = 0x15;
+static const uint8_t T_UNDER     = 0x16;
+static const uint8_t T_ZERO      = 0x17;
+
+static inline void emit_digits(vector<uint8_t> &out, uint64_t v, int width) {
+    char tmp[24]; int n = 0;
+    if (v == 0) tmp[n++] = '0';
+    else while (v) { tmp[n++] = char('0' + (v % 10)); v /= 10; }
+    for (int k = n; k < width; ++k) out.push_back('0');
+    for (int k = n - 1; k >= 0; --k) out.push_back(uint8_t(tmp[k]));
+}
+
+static inline bool prefix_at(const vector<uint8_t> &in, size_t i,
+                             const char *lit, size_t len) {
+    if (i + len > in.size()) return false;
+    for (size_t k = 0; k < len; ++k)
+        if (in[i + k] != uint8_t(lit[k])) return false;
+    return true;
+}
+
+static inline int hexval(uint8_t c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// Fixed-width fast path for small numbers: single byte token for 0..15
+static bool numeric_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
+    out.clear();
+    out.reserve(in.size() + in.size() / 48 + 32);
+    const size_t n = in.size();
+    size_t i = 0;
+    bool have_prev = false;
+    uint64_t prev_val = 0;
+    uint32_t prev_len = 0;
+    // Track a small "recent token" dictionary for identifiers (last 8 seen numeric strings)
+    static const int RD = 8;
+    uint64_t recent[RD]; uint32_t recent_len[RD]; int recent_n = 0; int recent_head = 0;
+
+    auto find_recent = [&](uint64_t v, uint32_t len) -> int {
+        for (int k = 0; k < recent_n; ++k) {
+            int idx = (recent_head - 1 - k + RD * 4) % RD;
+            if (recent[idx] == v && recent_len[idx] == len) return k;
+        }
+        return -1;
+    };
+    auto push_recent = [&](uint64_t v, uint32_t len) {
+        recent[recent_head] = v;
+        recent_len[recent_head] = len;
+        recent_head = (recent_head + 1) % RD;
+        if (recent_n < RD) recent_n++;
+    };
+
+    while (i < n) {
+        uint8_t c = in[i];
+
+        // URL prefixes
+        if (c == 'h') {
+            if (prefix_at(in, i, "https://", 8)) {
+                out.push_back(PREFIX); out.push_back(T_HTTPS);
+                i += 8; continue;
+            }
+            if (prefix_at(in, i, "http://", 7)) {
+                out.push_back(PREFIX); out.push_back(T_HTTP);
+                i += 7; continue;
+            }
+        }
+        if (c == 'w' && prefix_at(in, i, "www.", 4)) {
+            out.push_back(PREFIX); out.push_back(T_WWW);
+            i += 4; continue;
+        }
+        if (c == '.' && prefix_at(in, i, ".com", 4)) {
+            out.push_back(PREFIX); out.push_back(T_COM);
+            i += 4; continue;
+        }
+        if (c == '.' && prefix_at(in, i, ".org", 4)) {
+            out.push_back(PREFIX); out.push_back(T_ORG);
+            i += 4; continue;
+        }
+        if (c == '.' && prefix_at(in, i, ".net", 4)) {
+            out.push_back(PREFIX); out.push_back(T_NET);
+            i += 4; continue;
+        }
+        if (c == PREFIX) {
+            out.push_back(PREFIX); out.push_back(T_LITERAL); i++;
+            continue;
+        }
+
+        // Hex 0x... token (disabled: stored nibbles lose digit case)
+        if (false && c == '0' && i + 2 < n && (in[i+1] == 'x' || in[i+1] == 'X')) {
+            size_t j = i + 2;
+            while (j < n && hexval(in[j]) >= 0) j++;
+            size_t hlen = j - (i + 2);
+            if (hlen >= 4 && hlen <= 64) {
+                out.push_back(PREFIX);
+                out.push_back(T_HEX);
+                out.push_back(uint8_t(in[i+1]));
+                push_varint(out, uint32_t(hlen));
+                size_t k = i + 2;
+                while (k < j) {
+                    int hi = hexval(in[k]);
+                    if (k + 1 < j) {
+                        int lo = hexval(in[k+1]);
+                        out.push_back(uint8_t((hi << 4) | lo));
+                        k += 2;
+                    } else {
+                        out.push_back(uint8_t(hi << 4));
+                        k += 1;
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+
+        // Date YYYY-MM-DD or YYYY/MM/DD
+        if (c >= '0' && c <= '9' && i + 10 <= n) {
+            bool date_like = false;
+            uint8_t sep = 0;
+            if (in[i+4] == '-' && in[i+7] == '-') { date_like = true; sep = '-'; }
+            else if (in[i+4] == '/' && in[i+7] == '/') { date_like = true; sep = '/'; }
+            if (date_like) {
+                bool ok = true;
+                for (int k = 0; k < 4; ++k) if (in[i+k] < '0' || in[i+k] > '9') { ok = false; break; }
+                if (ok) for (int k = 5; k < 7; ++k) if (in[i+k] < '0' || in[i+k] > '9') { ok = false; break; }
+                if (ok) for (int k = 8; k < 10; ++k) if (in[i+k] < '0' || in[i+k] > '9') { ok = false; break; }
+                if (ok && i + 10 < n && in[i+10] >= '0' && in[i+10] <= '9') ok = false;
+                if (ok) {
+                    uint32_t y = (in[i]-'0')*1000 + (in[i+1]-'0')*100 + (in[i+2]-'0')*10 + (in[i+3]-'0');
+                    uint32_t mo = (in[i+5]-'0')*10 + (in[i+6]-'0');
+                    uint32_t dd = (in[i+8]-'0')*10 + (in[i+9]-'0');
+                    out.push_back(PREFIX);
+                    out.push_back(T_DATE);
+                    out.push_back(sep);
+                    push_varint(out, y);
+                    out.push_back(uint8_t(mo));
+                    out.push_back(uint8_t(dd));
+                    i += 10;
+                    continue;
+                }
+            }
+        }
+
+        // Digits run
+        if (c >= '0' && c <= '9') {
+            size_t j = i;
+            while (j < n && in[j] >= '0' && in[j] <= '9') j++;
+            size_t len = j - i;
+            if (len >= 4 && len <= 18) {
+                uint64_t v = 0;
+                bool fits = true;
+                for (size_t k = i; k < j; ++k) {
+                    uint64_t nv = v * 10 + uint64_t(in[k] - '0');
+                    if (nv / 10 != v) { fits = false; break; }
+                    v = nv;
+                }
+                if (fits && v < (uint64_t(1) << 60)) {
+                    // recent dictionary check first
+                    int rk = find_recent(v, uint32_t(len));
+                    if (rk >= 0) {
+                        out.push_back(PREFIX);
+                        out.push_back(T_REPEAT);
+                        out.push_back(uint8_t(rk));
+                        prev_val = v; prev_len = uint32_t(len); have_prev = true;
+                        push_recent(v, uint32_t(len));
+                        i = j;
+                        continue;
+                    }
+                    if (have_prev) {
+                        int64_t d = int64_t(v) - int64_t(prev_val);
+                        uint32_t z = zigzag(d);
+                        if (d >= -32768 && d <= 32767) {
+                            out.push_back(PREFIX);
+                            out.push_back(T_DELTA);
+                            push_varint(out, z);
+                            out.push_back(uint8_t(len));
+                            prev_val = v;
+                            prev_len = uint32_t(len);
+                            push_recent(v, uint32_t(len));
+                            i = j;
+                            continue;
+                        }
+                    }
+                    out.push_back(PREFIX);
+                    out.push_back(T_DIGITS);
+                    push_varint(out, uint32_t(len));
+                    out.insert(out.end(), in.begin() + i, in.begin() + j);
+                    prev_val = v;
+                    prev_len = uint32_t(len);
+                    have_prev = true;
+                    push_recent(v, uint32_t(len));
+                    i = j;
+                    continue;
+                }
+            }
+            out.insert(out.end(), in.begin() + i, in.begin() + j);
+            i = j;
+            continue;
+        }
+        out.push_back(c);
+        i++;
+    }
+    return true;
+}
+
+static bool numeric_decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
+    out.clear();
+    out.reserve(in.size() + in.size() / 8 + 32);
+    const size_t n = in.size();
+    size_t i = 0;
+    bool have_prev = false;
+    uint64_t prev_val = 0;
+    uint32_t prev_len = 0;
+    static const int RD = 8;
+    uint64_t recent[RD]; uint32_t recent_len[RD]; int recent_n = 0; int recent_head = 0;
+    auto push_recent = [&](uint64_t v, uint32_t len) {
+        recent[recent_head] = v;
+        recent_len[recent_head] = len;
+        recent_head = (recent_head + 1) % RD;
+        if (recent_n < RD) recent_n++;
+    };
+    auto get_recent = [&](int k, uint64_t &v, uint32_t &len) -> bool {
+        if (k < 0 || k >= recent_n) return false;
+        int idx = (recent_head - 1 - k + RD * 4) % RD;
+        v = recent[idx]; len = recent_len[idx];
+        return true;
+    };
+
+    while (i < n) {
+        uint8_t c = in[i];
+        if (c != PREFIX) { out.push_back(c); i++; continue; }
+        i++;
+        if (i >= n) return false;
+        uint8_t t = in[i++];
+
+        if (t == T_LITERAL) {
+            out.push_back(PREFIX);
+        } else if (t == T_HTTP) {
+            static const char s[] = "http://";
+            out.insert(out.end(), s, s + 7);
+        } else if (t == T_HTTPS) {
+            static const char s[] = "https://";
+            out.insert(out.end(), s, s + 8);
+        } else if (t == T_WWW) {
+            static const char s[] = "www.";
+            out.insert(out.end(), s, s + 4);
+        } else if (t == T_COM) {
+            static const char s[] = ".com";
+            out.insert(out.end(), s, s + 4);
+        } else if (t == T_ORG) {
+            static const char s[] = ".org";
+            out.insert(out.end(), s, s + 4);
+        } else if (t == T_NET) {
+            static const char s[] = ".net";
+            out.insert(out.end(), s, s + 4);
+        } else if (t == T_DIGITS) {
+            uint32_t len;
+            if (!read_varint(in, i, len)) return false;
+            if (len > 0xFFFF) return false;
+            if (i + len > n) return false;
+            if (len >= 4 && len <= 18) {
+                uint64_t v = 0;
+                bool fits = true;
+                for (uint32_t k = 0; k < len; ++k) {
+                    uint64_t nv = v * 10 + uint64_t(in[i + k] - '0');
+                    if (nv / 10 != v) { fits = false; break; }
+                    v = nv;
+                }
+                if (fits) {
+                    prev_val = v; prev_len = len; have_prev = true;
+                    push_recent(v, len);
+                }
+            }
+            out.insert(out.end(), in.begin() + i, in.begin() + i + len);
+            i += len;
+        } else if (t == T_DELTA) {
+            uint32_t z;
+            if (!read_varint(in, i, z)) return false;
+            if (i >= n) return false;
+            uint8_t width = in[i++];
+            if (!have_prev) return false;
+            int64_t d = unzigzag(z);
+            int64_t v = int64_t(prev_val) + d;
+            if (v < 0) return false;
+            emit_digits(out, uint64_t(v), width);
+            prev_val = uint64_t(v);
+            prev_len = width;
+            push_recent(uint64_t(v), width);
+        } else if (t == T_REPEAT) {
+            if (i >= n) return false;
+            uint8_t k = in[i++];
+            uint64_t v; uint32_t len;
+            if (!get_recent(k, v, len)) return false;
+            emit_digits(out, v, len);
+            prev_val = v; prev_len = len; have_prev = true;
+            push_recent(v, len);
+        } else if (t == T_HEX) {
+            if (i >= n) return false;
+            uint8_t xch = in[i++];
+            uint32_t hlen;
+            if (!read_varint(in, i, hlen)) return false;
+            if (hlen > 128) return false;
+            out.push_back('0'); out.push_back(xch);
+            uint32_t pairs = hlen / 2;
+            for (uint32_t k = 0; k < pairs; ++k) {
+                if (i >= n) return false;
+                uint8_t b = in[i++];
+                static const char hd[] = "0123456789abcdef";
+                out.push_back(uint8_t(hd[b >> 4]));
+                out.push_back(uint8_t(hd[b & 15]));
+            }
+            if (hlen & 1) {
+                if (i >= n) return false;
+                uint8_t b = in[i++];
+                static const char hd[] = "0123456789abcdef";
+                out.push_back(uint8_t(hd[b >> 4]));
+            }
+        } else if (t == T_DATE) {
+            if (i >= n) return false;
+            uint8_t sep = in[i++];
+            uint32_t y;
+            if (!read_varint(in, i, y)) return false;
+            if (i + 1 >= n) return false;
+            uint8_t mo = in[i++];
+            uint8_t dd = in[i++];
+            char buf[10];
+            buf[0] = char('0' + (y / 1000) % 10);
+            buf[1] = char('0' + (y / 100) % 10);
+            buf[2] = char('0' + (y / 10) % 10);
+            buf[3] = char('0' + y % 10);
+            buf[4] = char(sep);
+            buf[5] = char('0' + (mo / 10) % 10);
+            buf[6] = char('0' + mo % 10);
+            buf[7] = char(sep);
+            buf[8] = char('0' + (dd / 10) % 10);
+            buf[9] = char('0' + dd % 10);
+            out.insert(out.end(), buf, buf + 10);
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
