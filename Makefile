@@ -30,7 +30,7 @@ CFLAGS_LIBBSC := -I$(LIBBSC)/platform -I$(LIBSAIS) -fopenmp -DLIBSAIS_OPENMP
 
 all: $(BIN)
 
-$(BIN): src/compressonium.cpp src/bwt_codec.hpp src/filters.hpp src/libbsc_backend.hpp src/range_codec.hpp src/lzp_filter.hpp src/dedup_filter.hpp src/word_transform.hpp src/ppmd_codec.hpp src/ctxmix_codec.hpp src/logmix_codec.hpp $(LIBBSC_OBJS) | $(BUILD)
+$(BIN): src/compressonium.cpp src/bwt_codec.hpp src/filters.hpp src/libbsc_backend.hpp src/range_codec.hpp src/lzp_filter.hpp src/dedup_filter.hpp src/word_transform.hpp src/ppmd_codec.hpp src/ctxmix_codec.hpp src/logmix_codec.hpp src/mtf_rle_filter.hpp $(LIBBSC_OBJS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -I$(LIBBSC) -I$(LIBSAIS) -fopenmp src/compressonium.cpp $(LIBBSC_OBJS) -o $@
 
 $(BUILD)/obj/%.o: %.cpp | $(BUILD)

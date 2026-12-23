@@ -9,6 +9,8 @@
 //   6: word transform goal winner -> adaptive order-0 range coder
 //   7: PPMd order-2 goal winner (full codec)
 //   8: context-mix goal winner (full codec)
+//   9: logistic-mixer goal winner (full codec)
+//  10: BWT -> MTF-RLE goal winner -> adaptive range coder
 #include "bwt_codec.hpp"
 #include "filters.hpp"
 #include "libbsc_backend.hpp"
@@ -19,6 +21,7 @@
 #include "ppmd_codec.hpp"
 #include "ctxmix_codec.hpp"
 #include "logmix_codec.hpp"
+#include "mtf_rle_filter.hpp"
 
 static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, bool auto_mode) {
     uint8_t mode = req_mode;
@@ -64,6 +67,22 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
         ctxmix_codec::encode(in, payload);
     } else if (mode == 9) {
         logmix_codec::encode(in, payload);
+    } else if (mode == 10) {
+        const size_t n = in.size();
+        vector<uint8_t> U(n);
+        vector<int32_t> A(n + 1, 0);
+        int32_t freq[256] = {0};
+        int32_t primary = 0;
+        if (n) {
+            primary = libsais_bwt(in.data(), U.data(), A.data(), (int32_t)n, 0, freq);
+            if (primary < 0) { cerr << "libsais_bwt failed\n"; exit(1); }
+        }
+        vector<uint8_t> trans;
+        mtf_rle_filter::encode(U, trans);
+        vector<uint8_t> rcs;
+        rc_encode_stream(trans, rcs);
+        put_i32(payload, primary);
+        payload.insert(payload.end(), rcs.begin(), rcs.end());
     } else {
         cerr << "unsupported encode mode\n";
         exit(1);
@@ -108,6 +127,25 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         ctxmix_codec::decode(payload, out);
     } else if (mode == 9) {
         logmix_codec::decode(payload, out);
+    } else if (mode == 10) {
+        if (payload.size() < 4) { cerr << "truncated mtf stream\n"; exit(1); }
+        size_t q = 0;
+        int32_t primary = get_i32(payload, q);
+        vector<uint8_t> rcs(payload.begin() + (ptrdiff_t)q, payload.end());
+        vector<uint8_t> trans, U;
+        rc_decode_stream(rcs, trans);
+        mtf_rle_filter::decode(trans, U);
+        const size_t n = (size_t)orig;
+        if (U.size() != n) { cerr << "mtf size mismatch\n"; exit(1); }
+        int32_t freq[256] = {0};
+        for (uint8_t b : U) ++freq[b];
+        vector<uint8_t> T(n);
+        vector<int32_t> A(n + 1, 0);
+        if (n) {
+            int32_t rr = libsais_unbwt(U.data(), T.data(), A.data(), (int32_t)n, freq, primary);
+            if (rr != 0) { cerr << "libsais_unbwt failed\n"; exit(1); }
+        }
+        out = std::move(T);
     } else {
         cerr << "unsupported mode\n";
         exit(1);
@@ -117,7 +155,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
 
 int main(int argc, char **argv) {
     if (argc != 4) {
-        cerr << "usage: compressonium c|cbwt|clzp|cdedup|cword|cppm|ccm|clogmix|d in out\n";
+        cerr << "usage: compressonium c|cbwt|clzp|cdedup|cword|cppm|ccm|clogmix|cmtf|d in out\n";
         return 2;
     }
     string mode = argv[1];
@@ -130,6 +168,7 @@ int main(int argc, char **argv) {
     else if (mode == "cppm") encode(in, out, 7, false);
     else if (mode == "ccm") encode(in, out, 8, false);
     else if (mode == "clogmix") encode(in, out, 9, false);
+    else if (mode == "cmtf") encode(in, out, 10, false);
     else if (mode == "d") decode(in, out);
     else return 2;
     write_all(argv[3], out);
