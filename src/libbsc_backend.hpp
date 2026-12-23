@@ -30,13 +30,14 @@ static inline uint64_t lb_get_u64(const vector<uint8_t> &b, size_t &p) {
 
 static int lb_features = LIBBSC_FEATURE_FASTMODE | LIBBSC_FEATURE_MULTITHREADING;
 
-static void bsc_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
+static bool bsc_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     int initrc = bsc_init(lb_features);
     if (initrc != LIBBSC_NO_ERROR) { cerr << "libbsc init failed: " << initrc << "\n"; exit(1); }
     lb_put_u32(out, CMP_BSC_BLOCK);
     lb_put_u64(out, (uint64_t)in.size());
     const size_t n = in.size();
     size_t off = 0;
+    bool all_stored = true;
     while (off < n) {
         int chunk = (int)min((size_t)CMP_BSC_BLOCK, n - off);
         vector<uint8_t> tmp((size_t)chunk + LIBBSC_HEADER_SIZE);
@@ -44,8 +45,8 @@ static void bsc_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                                LIBBSC_DEFAULT_LZPHASHSIZE, LIBBSC_DEFAULT_LZPMINLEN,
                                LIBBSC_BLOCKSORTER_BWT, LIBBSC_CODER_QLFC_ADAPTIVE,
                                lb_features);
-        if (csz == LIBBSC_NOT_COMPRESSIBLE) {
-            out.push_back(1); // stored raw
+        if (csz == LIBBSC_NOT_COMPRESSIBLE || csz >= chunk) {
+            out.push_back(1); // stored raw (also catches small/incompressible expansion)
             lb_put_u32(out, (uint32_t)chunk);
             out.insert(out.end(), in.begin() + (ptrdiff_t)off, in.begin() + (ptrdiff_t)(off + chunk));
         } else if (csz < LIBBSC_NO_ERROR) {
@@ -55,9 +56,11 @@ static void bsc_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
             out.push_back(0); // libbsc block
             lb_put_u32(out, (uint32_t)csz);
             out.insert(out.end(), tmp.begin(), tmp.begin() + csz);
+            all_stored = false;
         }
         off += (size_t)chunk;
     }
+    return all_stored;
 }
 
 static void bsc_decode(const vector<uint8_t> &in, vector<uint8_t> &out) {

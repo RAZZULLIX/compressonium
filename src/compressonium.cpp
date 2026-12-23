@@ -25,9 +25,6 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
         bool rec = record_filter_like(in);
         mode = rec ? 3 : 2;
     }
-    out.insert(out.end(), {'C', 'M', 'P', '3'});
-    out.push_back(mode);
-    put_u64(out, (uint64_t)in.size());
 
     vector<uint8_t> work, payload;
     if (mode == 0 || mode == 1) {
@@ -35,7 +32,22 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
         bwt_encode(work, payload);
     } else if (mode == 2 || mode == 3) {
         if (mode == 3) record_filter_encode(in, work); else work = in;
-        bsc_encode(work, payload);
+        bool all_stored = bsc_encode(work, payload);
+        if (auto_mode && mode == 2 && all_stored) {
+            vector<uint8_t> alt_payload, alt_work;
+            bwt_encode(in, alt_payload);
+            if (alt_payload.size() < payload.size()) {
+                mode = 0;
+                payload.swap(alt_payload);
+            }
+            lzp_filter::encode(in, alt_work);
+            alt_payload.clear();
+            rc_encode_stream(alt_work, alt_payload);
+            if (alt_payload.size() < payload.size()) {
+                mode = 4;
+                payload.swap(alt_payload);
+            }
+        }
     } else if (mode == 4) {
         lzp_filter::encode(in, work);
         rc_encode_stream(work, payload);
@@ -53,6 +65,10 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
         cerr << "unsupported encode mode\n";
         exit(1);
     }
+
+    out.insert(out.end(), {'C', 'M', 'P', '3'});
+    out.push_back(mode);
+    put_u64(out, (uint64_t)in.size());
     out.insert(out.end(), payload.begin(), payload.end());
 }
 
