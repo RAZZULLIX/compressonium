@@ -22,6 +22,7 @@
 // 29: census number rules -> wiki echo -> numeric -> fx2 WRT -> libbsc
 // 30: revision-field predictor -> census rules -> wiki echo -> numeric -> WRT -> libbsc
 // 31: pinned top-44 MCM 0.83 text backend (-x11)
+// 33: top-44 revision fields + wiki echo -> MCM 0.83 (-x11)
 #include "bwt_codec.hpp"
 #include "filters.hpp"
 #include "libbsc_backend.hpp"
@@ -39,6 +40,7 @@
 #include "numeric_url_filter.hpp"
 #include "census_filter.hpp"
 #include "identity_fields_filter.hpp"
+#include "wiki_echo_ref.hpp"
 #include "wrt_preproc.hpp"
 static string mcm083_path() {
     const char* env = getenv("COMPRESSONIUM_MCM083");
@@ -215,6 +217,11 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
    (void)all_stored;
  } else if (mode == 31) {
    if (!mcm083_run(in, payload, false)) { cerr << "mcm083 encode failed\n"; exit(1); }
+ } else if (mode == 33) {
+   vector<uint8_t> id, we;
+   if (!idfields::encode(in, id)) { cerr << "identity encode failed\n"; exit(1); }
+   if (!wiki_echo_ref::encode(id, we)) { cerr << "wiki echo encode failed\n"; exit(1); }
+   if (!mcm083_run(we, payload, false)) { cerr << "mcm083 fl encode failed\n"; exit(1); }
  } else {
         cerr << "unsupported encode mode\n";
         exit(1);
@@ -315,6 +322,11 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
    if (!idfields::decode(cen, out)) { cerr << "identity decode failed\n"; exit(1); }
  } else if (mode == 31) {
    if (!mcm083_run(payload, out, true)) { cerr << "mcm083 decode failed\n"; exit(1); }
+ } else if (mode == 33) {
+   vector<uint8_t> we, id;
+   if (!mcm083_run(payload, we, true)) { cerr << "mcm083 fl decode failed\n"; exit(1); }
+   if (!wiki_echo_ref::decode(we, id)) { cerr << "wiki echo decode failed\n"; exit(1); }
+   if (!idfields::decode(id, out)) { cerr << "identity decode failed\n"; exit(1); }
  } else {
         cerr << "unsupported mode\n";
         exit(1);
@@ -349,6 +361,7 @@ int main(int argc, char **argv) {
  else if (mode == "cwrtwikinumericcensus") encode(in, out, 29, false);
  else if (mode == "cwrtwikinumericcensusrev") encode(in, out, 30, false);
  else if (mode == "cmcm083") encode(in, out, 31, false);
+ else if (mode == "cmcm083fl") encode(in, out, 33, false);
  else if (mode == "d") decode(in, out);
     else return 2;
     write_all(argv[3], out);

@@ -114,7 +114,7 @@ def main() -> int:
     for p in (Path(args.binary), Path(args.dict)):
         if p.is_file():
             decomp_files.append({"path": str(p), "bytes": p.stat().st_size})
-    if args.mode == "cmcm083":
+    if args.mode in ("cmcm083", "cmcm083fl"):
         helper = Path("/home/raz/compressonium/compressonium/src/third_party/mcm083/mcm-text")
         if helper.is_file():
             decomp_files.append({"path": str(helper), "bytes": helper.stat().st_size})
