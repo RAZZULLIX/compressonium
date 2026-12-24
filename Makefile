@@ -4,6 +4,7 @@ CXXFLAGS ?= -O3 -march=native -std=c++17 -pipe
 CFLAGS ?= -O3 -march=native -std=c11 -pipe
 BUILD := build
 BIN := $(BUILD)/compressonium
+MAXBIN := $(BUILD)/compressonium.max
 LIBBSC := src/third_party/libbsc
 LIBSAIS := $(LIBBSC)/bwt/libsais
 MCM := src/third_party/mcm
@@ -34,7 +35,7 @@ FX2WRT_OBJS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(FX2WRT_SRCS))
 CPPFLAGS_LIBBSC := -I$(LIBBSC) -I$(LIBSAIS) -fopenmp -DLIBBSC_OPENMP_SUPPORT -DLIBSAIS_OPENMP
 CFLAGS_LIBBSC := -I$(LIBBSC)/platform -I$(LIBSAIS) -fopenmp -DLIBSAIS_OPENMP
 
-.PHONY: all clean test
+.PHONY: all max clean test
 
 all: $(BIN)
 
@@ -42,6 +43,12 @@ release: $(BIN)
 	cp $(BIN) $(BUILD)/compressonium.release
 	strip -s $(BUILD)/compressonium.release
 	upx --best -q $(BUILD)/compressonium.release >/dev/null
+
+max: $(MAXBIN)
+
+$(MAXBIN): src/compressonium_max.cpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp | $(BUILD)
+	$(CXX) -O2 -std=c++17 -s src/compressonium_max.cpp -o $@
+	upx --best -q $@ >/dev/null
 
 $(BIN): src/compressonium.cpp src/bwt_codec.hpp src/filters.hpp src/libbsc_backend.hpp src/range_codec.hpp src/lzp_filter.hpp src/dedup_filter.hpp src/word_transform.hpp src/ppmd_codec.hpp src/ctxmix_codec.hpp src/logmix_codec.hpp src/mtf_rle_filter.hpp src/mcm_backend.hpp src/wiki_title_echo.hpp src/wiki_link_echo.hpp src/numeric_url_filter.hpp src/census_filter.hpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/third_party/census/readalike_prepr/census_transform.h src/third_party/census/readalike_prepr/page_stream.h src/wrt_preproc.hpp src/third_party/fx2wrt/vocab_frozen.h src/third_party/fx2wrt/isbn_check.h src/third_party/fx2wrt/attributes.h $(FX2WRT_OBJS) $(LIBBSC_OBJS) $(MCM_OBJS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS_LIBBSC) -fopenmp src/compressonium.cpp $(FX2WRT_OBJS) $(LIBBSC_OBJS) $(MCM_OBJS) -o $@ -lpthread -fopenmp
