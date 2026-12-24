@@ -56,6 +56,7 @@ $(NEIFBIN): src/compressonium_neif.cpp src/mcm084_par.hpp src/third_party/cmixne
 	clang++-17 $(NEIF_FLAGS) -c src/third_party/cmixneif/preprocess/dict_derive.cpp -o $(BUILD)/neif_dictderive.o
 	clang++-17 -O2 -march=x86-64-v3 -mtune=znver2 -ffp-model=precise -ffp-contract=off -fno-math-errno -fno-builtin -std=c++17 -w -c src/third_party/cmixneif/detmath.cpp -o $(BUILD)/neif_detmath.o
 	clang++-17 -fuse-ld=lld-17 -o $@ $(BUILD)/neif_wrap.o $(BUILD)/neif_dictderive.o $(BUILD)/neif_detmath.o
+	upx --best -q $@ >/dev/null
 
 $(MAXBIN): src/compressonium_max.cpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/mcm084_par.hpp | $(BUILD)
 	$(CXX) -O2 -std=c++17 -s src/compressonium_max.cpp -o $@
