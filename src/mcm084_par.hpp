@@ -78,7 +78,10 @@ static inline bool get_u64(const vector<uint8_t>& b, size_t& p, uint64_t& v) {
 
 static inline bool encode_parallel2(const vector<uint8_t>& in, vector<uint8_t>& payload) {
     if (in.size() < 2) return false;
-    size_t mid = in.size() / 2;
+    // 80/20 split: a single MCM stream decodes slower than the 600 s ceiling,
+    // while two equal halves lose ~3 MB to model resets. 80/20 keeps the
+    // larger stream under the limit with much smaller reset loss.
+    size_t mid = in.size() - in.size() / 5;
     vector<uint8_t> a(in.begin(), in.begin() + mid);
     vector<uint8_t> b(in.begin() + mid, in.end());
     vector<uint8_t> oa, ob;
