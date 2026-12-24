@@ -111,13 +111,17 @@ def main() -> int:
             return 1
 
     decomp_files = []
-    for p in (Path(args.binary), Path(args.dict)):
-        if p.is_file():
-            decomp_files.append({"path": str(p), "bytes": p.stat().st_size})
+    # cmcm083/cmcm083fl need no WRT dictionary asset.
+    assets = [Path(args.binary)]
+    if args.mode not in ("cmcm083", "cmcm083fl"):
+        assets.append(Path(args.dict))
     if args.mode in ("cmcm083", "cmcm083fl"):
         helper = Path("/home/raz/compressonium/compressonium/src/third_party/mcm083/mcm-text")
         if helper.is_file():
-            decomp_files.append({"path": str(helper), "bytes": helper.stat().st_size})
+            assets.append(helper)
+    for p in assets:
+        if p.is_file():
+            decomp_files.append({"path": str(p), "bytes": p.stat().st_size})
     result["decompressor_files"] = decomp_files
     result["decompressor_overhead_bytes"] = sum(f["bytes"] for f in decomp_files)
     result["total_bytes_with_decompressor"] = archive_bytes + result["decompressor_overhead_bytes"]
