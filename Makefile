@@ -5,6 +5,7 @@ CFLAGS ?= -O3 -march=native -std=c11 -pipe
 BUILD := build
 BIN := $(BUILD)/compressonium
 MAXBIN := $(BUILD)/compressonium.max
+NEIFBIN := $(BUILD)/compressonium.neif
 LIBBSC := src/third_party/libbsc
 LIBSAIS := $(LIBBSC)/bwt/libsais
 MCM := src/third_party/mcm
@@ -35,7 +36,7 @@ FX2WRT_OBJS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(FX2WRT_SRCS))
 CPPFLAGS_LIBBSC := -I$(LIBBSC) -I$(LIBSAIS) -fopenmp -DLIBBSC_OPENMP_SUPPORT -DLIBSAIS_OPENMP
 CFLAGS_LIBBSC := -I$(LIBBSC)/platform -I$(LIBSAIS) -fopenmp -DLIBSAIS_OPENMP
 
-.PHONY: all max clean test
+.PHONY: all max neif clean test
 
 all: $(BIN)
 
@@ -45,6 +46,16 @@ release: $(BIN)
 	upx --best -q $(BUILD)/compressonium.release >/dev/null
 
 max: $(MAXBIN)
+
+neif: $(NEIFBIN)
+
+NEIF_FLAGS := -Oz -march=x86-64-v3 -mtune=znver2 -ffp-model=fast -mrecip=none -fno-exceptions -fno-rtti -fno-math-errno -fno-builtin -std=c++17 -w -I src -I src/third_party/cmixneif -I src/third_party/cmixneif/readalike_prepr -I src/third_party/cmixneif/preprocess
+
+$(NEIFBIN): src/compressonium_neif.cpp src/mcm084_par.hpp src/third_party/cmixneif/preprocess/dict_derive.cpp src/third_party/cmixneif/detmath.cpp | $(BUILD)
+	clang++-17 $(NEIF_FLAGS) -c src/compressonium_neif.cpp -o $(BUILD)/neif_wrap.o
+	clang++-17 $(NEIF_FLAGS) -c src/third_party/cmixneif/preprocess/dict_derive.cpp -o $(BUILD)/neif_dictderive.o
+	clang++-17 -O2 -march=x86-64-v3 -mtune=znver2 -ffp-model=precise -ffp-contract=off -fno-math-errno -fno-builtin -std=c++17 -w -c src/third_party/cmixneif/detmath.cpp -o $(BUILD)/neif_detmath.o
+	clang++-17 -fuse-ld=lld-17 -o $@ $(BUILD)/neif_wrap.o $(BUILD)/neif_dictderive.o $(BUILD)/neif_detmath.o
 
 $(MAXBIN): src/compressonium_max.cpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/mcm084_par.hpp | $(BUILD)
 	$(CXX) -O2 -std=c++17 -s src/compressonium_max.cpp -o $@

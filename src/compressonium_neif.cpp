@@ -1,0 +1,158 @@
+#include <cstdint>
+#include <bits/stdc++.h>
+#include <unistd.h>
+#include <limits.h>
+using namespace std;
+#include "mcm084_par.hpp"
+#include "readalike_prepr/misc.h"
+#include "readalike_prepr/phda9_preprocess.h"
+#include "readalike_prepr/censblock_seite.h"
+#include "readalike_prepr/komm_transform.h"
+#include "readalike_prepr/article_reorder.h"
+#include "readalike_prepr/census_transform.h"
+#include "isbn_check.h"
+namespace ppmd_page { void dyn_tick() {} }
+static bool copy_isbn_unpack(const char* inpath, const char* outpath) {
+    FILE* in = fopen(inpath, "rb");
+    FILE* out = fopen(outpath, "wb");
+    if (!in || !out) return false;
+    isbn_check::after_at = {1, 5, 0, 0, 0, 0, 0, 0};
+    int c;
+    while ((c = getc(in)) != EOF) isbn_check::after_at.Put(c, out);
+    isbn_check::after_at.Put(-1, out);
+    fclose(in); fclose(out);
+    return true;
+}
+static bool copy_file(const char* a, const char* b) {
+    FILE* in = fopen(a, "rb"); FILE* out = fopen(b, "wb");
+    if (!in || !out) return false;
+    char buf[1<<20]; size_t n;
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0) if (fwrite(buf, 1, n, out) != n) return false;
+    fclose(in); fclose(out); return true;
+}
+static bool cat3(const char* a, const char* b, const char* c, const char* out) {
+    FILE* o = fopen(out, "wb"); if (!o) return false;
+    for (const char* p : {a, b, c}) {
+        FILE* i = fopen(p, "rb"); if (!i) return false;
+        char buf[1<<20]; size_t n;
+        while ((n = fread(buf, 1, sizeof buf, i)) > 0) if (fwrite(buf, 1, n, o) != n) return false;
+        fclose(i);
+    }
+    fclose(o); return true;
+}
+static bool post_process(const char* ready, const char* side, const char* out) {
+    if (!copy_isbn_unpack(ready, ".input_decomp")) return false;
+    split4Decomp();
+    phda9_resto();
+    if (!copy_file(side, ".censblock")) return false;
+    if (!census_block::Setze(".main_decomp_restored", ".censblock")) return false;
+    if (!comment_form::Dekodiere(".main_decomp_restored")) return false;
+    sort();
+    if (!cmtidx_inplace<0>(".main_decomp_restored_sorted", ".cmtidx_resto")) return false;
+    if (!cat3(".intro_decomp", ".main_decomp_restored_sorted", ".coda_decomp", ".census_resto")) return false;
+    if (!census_file<0>(".census_resto", out)) return false;
+    return true;
+}
+static inline void put_u64(vector<uint8_t>& o, uint64_t v) { for (int i=0;i<8;++i) o.push_back((uint8_t)(v>>(8*i))); }
+static inline bool get_u64(const vector<uint8_t>& b, size_t& p, uint64_t& v) {
+    if (p + 8 > b.size()) return false; v = 0;
+    for (int i=0;i<8;++i) v |= (uint64_t)b[p++] << (8*i);
+    return true;
+}
+static bool read_file(const char* path, vector<uint8_t>& out) {
+    ifstream f(path, ios::binary); if (!f) return false;
+    out.assign((istreambuf_iterator<char>(f)), {}); return true;
+}
+static bool write_file(const char* path, const vector<uint8_t>& v) {
+    ofstream f(path, ios::binary); if (!f) return false;
+    f.write((const char*)v.data(), (streamsize)v.size()); return f.good();
+}
+static string abs_path(const string& p) {
+    if (!p.empty() && p[0] == '/') return p;
+    char cwd[PATH_MAX]; if (!getcwd(cwd, sizeof cwd)) return p;
+    return string(cwd) + "/" + p;
+}
+static string pre_dir() {
+    const char* env = getenv("COMPRESSONIUM_CMIX_PRE");
+    if (env && *env) return string(env);
+    const char* cands[] = {
+        "src/third_party/cmixneif/pre",
+        "../src/third_party/cmixneif/pre",
+        "/home/raz/compressonium/compressonium/src/third_party/cmixneif/pre"
+    };
+    for (const char* c : cands) {
+        string d = string(c);
+        if (access((d + "/cmix_stream").c_str(), X_OK) == 0) return abs_path(d);
+    }
+    return abs_path(cands[0]);
+}
+static bool encode_neif(const string& input, const string& output) {
+    string pre = pre_dir();
+    if (access((pre + "/cmix_stream").c_str(), X_OK) != 0) { cerr << "missing cmix_stream preprocessor: " << pre << "\n"; return false; }
+    char tmpl[] = "/tmp/cmpneifXXXXXX";
+    char* td = mkdtemp(tmpl);
+    if (!td) return false;
+    string dir(td);
+    char cwd[PATH_MAX]; if (!getcwd(cwd, sizeof cwd)) return false;
+    if (!copy_file((pre + "/.dict").c_str(), (dir + "/.dict").c_str())) return false;
+    if (!copy_file((pre + "/.new_article_order").c_str(), (dir + "/.new_article_order").c_str())) return false;
+    string cmd = "cd \"" + dir + "\" && \"" + pre + "/cmix_stream\" -e \"" + input + "\" out >/dev/null 2>&1";
+    int rc = system(cmd.c_str());
+    if (rc != 0) { cerr << "cmix_stream preprocessor failed rc=" << rc << "\n"; return false; }
+    vector<uint8_t> ready, side1, side2;
+    if (!read_file((dir + "/.ready4cmix").c_str(), ready)) return false;
+    if (!read_file((dir + "/neif_side_censblockp").c_str(), side1)) return false;
+    if (!read_file((dir + "/neif_side_censblock").c_str(), side2)) return false;
+    vector<uint8_t> comb;
+    comb.reserve(ready.size() + side1.size() + side2.size());
+    comb.insert(comb.end(), ready.begin(), ready.end());
+    comb.insert(comb.end(), side1.begin(), side1.end());
+    comb.insert(comb.end(), side2.begin(), side2.end());
+    uint64_t side_len = (uint64_t)side1.size() + side2.size();
+    vector<uint8_t> payload;
+    if (!mcm084p::encode_parallel2(comb, payload)) return false;
+    vector<uint8_t> arc;
+    arc.reserve(12 + payload.size());
+    arc.insert(arc.end(), {'N','E','I','F'});
+    put_u64(arc, side_len);
+    arc.insert(arc.end(), payload.begin(), payload.end());
+    bool ok = write_file(output.c_str(), arc);
+    system(("rm -rf \"" + dir + "\"").c_str());
+    return ok;
+}
+static bool decode_neif(const string& input, const string& output) {
+    vector<uint8_t> arc;
+    if (!read_file(input.c_str(), arc)) return false;
+    if (arc.size() < 12 || string((char*)arc.data(), 4) != "NEIF") { cerr << "bad NEIF archive\n"; return false; }
+    size_t p = 4; uint64_t side_len = 0;
+    if (!get_u64(arc, p, side_len)) return false;
+    vector<uint8_t> payload(arc.begin() + p, arc.end());
+    vector<uint8_t> comb;
+    if (!mcm084p::decode_parallel2(payload, comb)) { cerr << "MCM decode failed\n"; return false; }
+    if (side_len > comb.size() || comb.size() - side_len < 2) { cerr << "bad side length\n"; return false; }
+    size_t ready_len = comb.size() - (size_t)side_len;
+    char tmpl[] = "/tmp/cmpneifdXXXXXX";
+    char* td = mkdtemp(tmpl);
+    if (!td) return false;
+    string dir(td);
+    char cwd[PATH_MAX]; if (!getcwd(cwd, sizeof cwd)) return false;
+    string out_abs = abs_path(output);
+    vector<uint8_t> ready(comb.begin(), comb.begin() + ready_len);
+    vector<uint8_t> side(comb.begin() + ready_len, comb.end());
+    if (!write_file((dir + "/ready.bin").c_str(), ready)) return false;
+    if (!write_file((dir + "/side.bin").c_str(), side)) return false;
+    if (chdir(dir.c_str()) != 0) return false;
+    bool ok = post_process("ready.bin", "side.bin", out_abs.c_str());
+    if (chdir(cwd) != 0) return false;
+    system(("rm -rf \"" + dir + "\"").c_str());
+    return ok;
+}
+int main(int argc, char** argv) {
+    if (argc != 4) { cerr << "usage: compressonium.neif c|d in out\n"; return 2; }
+    string cmd = argv[1];
+    bool ok = false;
+    if (cmd == "c" || cmd == "neif") ok = encode_neif(abs_path(argv[2]), argv[3]);
+    else if (cmd == "d") ok = decode_neif(abs_path(argv[2]), argv[3]);
+    else { cerr << "unknown command\n"; return 2; }
+    return ok ? 0 : 1;
+}
