@@ -1,0 +1,2 @@
+date	arm	hypothesis	cost_class	strata	baseline	results	spread	decision	notes
+2026-12-24	baseline-5b63cb85	production reference	n/a	full enwik9	archive=131202289;decode=350.10s;rss=6.30GB	archive=131202289;helper=187536;wrapper=112452	total=131502277	keep	current verified exact baseline; target <=120000000
