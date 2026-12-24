@@ -532,98 +532,15 @@ public:
     return std::pair<uint64_t, uint64_t>(0u, 0u);
   }
   void analyze(Stream* stream, size_t file_idx = 0) {
-    Detector detector(stream);
-    detector.setOptVar(opt_var_);
-    detector.init();
-    if (kUseDedupe) {
-      dedupe_.init();
-      dedupe_.resetPos();
+    uint8_t buffer[65536];
+    uint64_t total = 0;
+    size_t size;
+    while ((size = stream->read(buffer, sizeof(buffer))) != 0) {
+      for (size_t i = 0; i < size; ++i) dict_builder_.AddChar(buffer[i]);
+      total += size;
     }
-    for (;;) {
-    next_block:
-      auto block = detector.detectBlock();
-      if (block.profile() == Detector::kProfileEOF) {
-        break;
-      }
-      for (size_t i = 0; i < block.length(); ++i) {
-        auto c = detector.popChar();
-        if (kUseDedupe && c != EOF) {
-          dedupe_.addChar(c);
-        }
-        // If we are EOF, force update at the end of the file.
-        Deduplicator::DedupEntry* f = kUseDedupe ? dedupe_.update(file_idx, c == EOF) : nullptr;
-        // Deduplicator::DedupEntry* f = nullptr;
-        if (f != nullptr) {
-          auto old_pos = dedupe_.getPos();
-          auto p = confirmDedupe(f, stream, file_idx, old_pos);
-          auto dedupe_len = p.second;
-          if (dedupe_len > 0) {
-            auto new_pos = p.first;
-            check(new_pos <= old_pos);
-            uint64_t delta = old_pos - new_pos;
-            if (delta > 0) {
-              delta = delta;
-            }
-            auto orig_delta = delta;
-            // Remove any chars we saw in current block so far.
-            auto sub = std::min(delta, static_cast<uint64_t>(i + 1));
-            check(dedupe_len >= delta);
-            auto future_chars = dedupe_len - delta;
-            delta -= sub;
-            // Remove things from the "blocks" array until we are at the actual start.
-            check(delta <= dedupe_len);
-            while (delta > 0) {
-              check(!blocks_.empty());
-              if (blocks_.back().profile() == Detector::kProfileSkip) break;
-              auto len = blocks_.back().length();
-              auto sub = std::min(len, delta);
-              if (len - sub > 0) {
-                blocks_.back().setLength(len - sub);  // Removed part of the block.
-              } else {
-                blocks_.pop_back();  // Removed whole block.
-              }
-              delta -= sub;
-            }
-            // Add skip block for how many bytes were deduped.
-            blocks_.push_back(Detector::DetectedBlock(Detector::kProfileSkip, dedupe_len));
-            for (uint64_t j = 1; j < future_chars; ++j) {
-              int c = detector.popChar();
-              dedupe_.addChar(c);
-              dedupe_.update(file_idx);
-              check(c != EOF);
-            }
-            goto next_block;
-          }
-        }
-        if (c == EOF) {
-          block.setLength(i);
-          break;
-        }
-        if (block.profile() == Detector::kProfileText) {
-          dict_builder_.AddChar(c);
-        }
-      }
-      const size_t size = blocks_.size();
-      if (size > 0 && blocks_.back().profile() == block.profile()) {
-        // Same type, extend.
-        blocks_.back().extend(block.length());
-      } else {
-        const size_t min_binary_length = 1;
-        // replace <text> <bin> <text> with <text> if |<bin>| < min_binary_length.
-        if (block.profile() == Detector::kProfileText && size >= 2) {
-          auto& b1 = blocks_[size - 1];
-          auto& b2 = blocks_[size - 2];
-          if (b1.profile() == Detector::kProfileBinary &&
-            b2.profile() == Detector::kProfileText &&
-            b1.length() < min_binary_length) {
-            b2.extend(b1.length() + block.length());
-            blocks_.pop_back();
-            continue;
-          }
-        }
-        blocks_.push_back(block);
-      }
-    }
+    if (total == 0 || total > UINT32_MAX) std::abort();
+    blocks_.push_back(Detector::DetectedBlock(Detector::kProfileText, uint32_t(total)));
   }
   void dump() {
     uint64_t blocks[Detector::kProfileCount] = { 0 };

@@ -25,6 +25,7 @@
 #define _BRACKET_MODEL_HPP_
 
 #include <algorithm>
+#include <cstring>
 
 #include "Reorder.hpp"
 #include "UTF8.hpp"
@@ -68,6 +69,12 @@ private:
   size_t* opts_ = 0;
   uint32_t last_notable_ = 0;
   ReorderMap<uint8_t, 256> reorder_;
+  static constexpr size_t kLineBuf = 512;
+  uint8_t cur_line_[kLineBuf] = {};
+  uint8_t prev_line_[kLineBuf] = {};
+  size_t col_ = 0, prev_len_ = 0;
+  uint8_t nl_ = 0, tab_ = 0;
+  bool cur_tab_ = false, prev_tab_ = false;
 
   void Push(uint8_t c) {
     if (stack_pos_ >= kStackSize) {
@@ -120,6 +127,18 @@ public:
       ++len_;
     }
     last_char_ = c;
+    if (c == tab_) cur_tab_ = true;
+    if (c == nl_) {
+      memcpy(prev_line_, cur_line_, std::min(col_, kLineBuf));
+      prev_len_ = std::min(col_, kLineBuf);
+      memset(cur_line_, 0, std::min(col_, kLineBuf));
+      col_ = 0;
+      prev_tab_ = cur_tab_;
+      cur_tab_ = false;
+    } else {
+      if (col_ < kLineBuf) cur_line_[col_] = c;
+      ++col_;
+    }
   }
 
   void SetOpts(size_t* opts) {
@@ -131,6 +150,12 @@ public:
     hash = (hash << 8) | StackTop();
     // hash = (hash << 8) | last_notable_;
     hash = (hash << 1) | std::min(len_, 1u);
+    if (prev_tab_ || cur_tab_) {
+      const uint32_t above = (col_ < prev_len_) ? prev_line_[col_] : 0;
+      const uint32_t above_left = (col_ > 0 && col_ - 1 < prev_len_) ? prev_line_[col_ - 1] : 0;
+      hash = hash * 16777619u ^ (above * 257u + above_left);
+      hash = hash * 16777619u ^ (std::min<uint32_t>((uint32_t)col_, 255u));
+    }
     return hash;
   }
 
@@ -140,6 +165,12 @@ public:
     last_char_ = 0;
     last_notable_ = 0;
     reorder_ = reorder;
+    nl_ = reorder_['\n'];
+    tab_ = reorder_['\t'];
+    col_ = 0; prev_len_ = 0;
+    cur_tab_ = prev_tab_ = false;
+    std::fill_n(cur_line_, kLineBuf, 0);
+    std::fill_n(prev_line_, kLineBuf, 0);
     std::fill_n(special_map_, 256, false);
     uint8_t chars[] = { 42,62,36,92,34,72,10 };
     for (auto c : chars) special_map_[reorder[c]] = true;
