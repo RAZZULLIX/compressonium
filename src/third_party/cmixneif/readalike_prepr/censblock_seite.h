@@ -109,6 +109,7 @@
 #include <array>
 #include "censblock_zahl.h"   // the number coder
 #include "censblock_sort.h"   // sorted pointers for the sort sites (qsort)
+#include "../../super_fast_sort/super_fast_sort.h"
 namespace ppmd_page { void dyn_tick(void); }   // models/ppmd_page.cpp: the PPMd pool clamp
 
 // the encoder runs all passes twice: the written records need values of
@@ -1746,9 +1747,18 @@ ENC_ONLY inline void Kette(const std::vector<int>& pos, std::vector<char>* best)
   while (j >= 0) { (*best)[(size_t)j] = 1; j = vor[(size_t)j]; }
 }
 
-ENC_ONLY inline int IntAbsteigend(const void* x, const void* y) {
-  const int a = *(const int*)x, b = *(const int*)y;
-  return (a < b) - (a > b);
+// Sort signed ints descending; empties and singletons are mostly skipped.
+ENC_ONLY inline void SortIntAbsteigend(std::vector<int>* v) {
+  const size_t n = v->size();
+  if (n < 2) return;
+  uint32_t stack[64];
+  std::vector<uint32_t> heap;
+  uint32_t* keys = stack;
+  if (n > 64) { heap.resize(n); keys = heap.data(); }
+  int* p = v->data();
+  for (size_t i = 0; i < n; ++i) keys[i] = ~((uint32_t)p[i]) ^ 0x80000000u;
+  super_fast_sort_uint32(keys, n);
+  for (size_t i = 0; i < n; ++i) p[i] = (int)(~keys[i] ^ 0x80000000u);
 }
 // longest non-decreasing chain where unit i may stand at p1[i] or p2[i] (-1:
 // none); the alternatives of a unit go in in descending order, so a chain never
@@ -1766,7 +1776,7 @@ ENC_ONLY inline void Kette2(const std::vector<int>& p1, const std::vector<std::v
       for (int x : p2[i]) c.push_back(x);
       c.push_back(p1[i]);
     }
-    qsort(c.data(), c.size(), sizeof(int), IntAbsteigend);
+    SortIntAbsteigend(&c);
     for (int w : c) {
       if (w < 0) continue;
       size_t lo = 0, hi = spitze.size();
@@ -2164,14 +2174,17 @@ ENC_ONLY inline bool Paesse(Kodierer& K, const char* pfad, bool schreiben) {
     FILE* in = fopen(pfad, "rb");
     if (!in) { kd = nullptr; return false; }
     const std::string tmp = std::string(pfad, strlen(pfad)) + ".cb";
-    FILE* out = fopen(pass == 2 && schreiben ? tmp.c_str() : "/dev/null", "wb");
-    if (!out) { fclose(in); kd = nullptr; return false; }
+    FILE* out = nullptr;
+    if (pass == 2 && schreiben) {
+      out = fopen(tmp.c_str(), "wb");
+      if (!out) { fclose(in); kd = nullptr; return false; }
+    }
     if (pass == 4 && vorher == 1) BaueFormen(K);   // the forms, then the dry rounds
     if (pass != 1 && vorher == 4) BaueDoppel(K);   // after every dry round
     const int ok = page_stream_each(in, out, SeiteKodCb);
     vorher = pass;
     fclose(in);
-    if (fclose(out) != 0 || !ok) { kd = nullptr; return false; }
+    if ((out && fclose(out) != 0) || !ok) { kd = nullptr; return false; }
     if (pass == 2 && schreiben && rename(tmp.c_str(), pfad) != 0) { kd = nullptr; return false; }
   }
   return true;

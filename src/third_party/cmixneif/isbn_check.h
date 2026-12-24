@@ -131,23 +131,150 @@ __attribute__((noinline, minsize, cold)) inline void Pack() {
   fclose(f);
   f = fopen(".ready4cmix", "wb");
   if (!f) exit(3);
-  IsbnTail z = {1, 5, 0, 0, 0, 0, 0, 0};
+  static const size_t kOutBuf = 1u << 20;
+  unsigned char* out = (unsigned char*)malloc(kOutBuf);
+  if (!out) exit(3);
+  size_t on = 0;
+  unsigned char zu = 0, kw = 5, nd = 0, gap = 0, sep = 0, hold = 0;
+  int s = 0;
   for (size_t i = 0; i < n; ++i) {
-    if (z.zu == 3) {                     // i is P
-      z.zu = 0;
-      if (d[i] == z.s && Endet(d, i + 1) && d[i + 1] != kMarke) {   // correct: out
+    if (zu == 3) {                       // i is P
+      zu = 0;
+      if (d[i] == s && Endet(d, i + 1) && d[i + 1] != kMarke) {   // correct: out
         continue;
       }
       if (Endet(d, i)) {
-        putc((int)kMarke, f);
+        if (on + 8 > kOutBuf) { fwrite(out, 1, on, f); on = 0; }
+        out[on++] = (unsigned char)kMarke;
       }
     }
-    putc(d[i], f);
-    z.Step(d[i]);
+    if (on + 8 > kOutBuf) { fwrite(out, 1, on, f); on = 0; }
+    const unsigned char u = d[i];
+    out[on++] = u;
+    if (Buchst(u)) {                     // a letter: the word grows
+      kw = (kw < 4 && (u | 0x20u) == (unsigned char)"isbn"[kw]) ? kw + 1 : 5;
+      zu = 0;
+      continue;
+    }
+    if (kw == 4) {                       // "isbn" as a word, u is the first byte behind it
+      zu = 1;
+      nd = gap = sep = 0;
+      s = 0;
+    }
+    kw = 0;
+    if (zu == 2) {
+      zu = Trenner(u) ? 3 : 0;
+    } else if (zu == 1) {
+      if (Ziffer(u)) {
+        s += ++nd * (int)(u - '0');
+        gap = 0;
+        if (nd == 9) {
+          zu = sep ? 2 : 3;
+          s %= 11;
+          s = s == 10 ? 'X' : '0' + s;
+        }
+      } else if (Trenner(u) || (!nd && (u == ':' || u == '=' || u == '\t'))) {
+        sep |= nd;
+        if (++gap > 3) zu = 0;
+      } else {
+        zu = 0;
+      }
+    }
   }
-  if (z.zu == 3) putc((int)kMarke, f);   // a site at the end of the text
+  if (zu == 3) {                         // a site at the end of the text
+    if (on + 8 > kOutBuf) { fwrite(out, 1, on, f); on = 0; }
+    out[on++] = (unsigned char)kMarke;
+  }
+  if (on) fwrite(out, 1, on, f);
+  free(out);
   if (fclose(f)) exit(3);
   free(d);
+}
+
+// Buffered inverse of Pack(): same byte filter as Put() with an = 1,
+// {kw = 5} initial state and the final Put(-1) flush, without per-byte stdio.
+inline void UnpackFile(const char* inpath, const char* outpath) {
+  FILE* f = fopen(inpath, "rb");
+  if (!f) exit(3);
+  FILE* o = fopen(outpath, "wb");
+  if (!o) { fclose(f); exit(3); }
+  static const size_t kBuf = 1u << 20;
+  unsigned char* in = (unsigned char*)malloc(kBuf);
+  unsigned char* out = (unsigned char*)malloc(kBuf + 16);
+  if (!in || !out) exit(3);
+  size_t on = 0;
+  unsigned char zu = 0, kw = 5, nd = 0, gap = 0, sep = 0, hold = 0;
+  int s = 0;
+  size_t n;
+  while ((n = fread(in, 1, kBuf, f)) > 0) {
+    for (size_t i = 0; i < n; ++i) {
+      const unsigned char u = in[i];
+      if (zu >= 3) {
+        const unsigned char z = zu;
+        zu = 0;
+        if (z == 3 && u == kMarke) continue;
+        if (z == 3 && Trenner(u)) { zu = 4; hold = u; continue; }
+        if (!Zehnt(u)) {
+          if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
+          out[on++] = (unsigned char)s;
+        }
+        if (z == 4) {
+          if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
+          out[on++] = hold;
+        }
+      }
+      if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
+      out[on++] = u;
+      if (Buchst(u)) {
+        kw = (kw < 4 && (u | 0x20u) == (unsigned char)"isbn"[kw]) ? kw + 1 : 5;
+        zu = 0;
+        continue;
+      }
+      if (kw == 4) {
+        zu = 1;
+        nd = gap = sep = 0;
+        s = 0;
+      }
+      kw = 0;
+      if (zu == 2) {
+        zu = Trenner(u) ? 3 : 0;
+      } else if (zu == 1) {
+        if (Ziffer(u)) {
+          s += ++nd * (int)(u - '0');
+          gap = 0;
+          if (nd == 9) {
+            zu = sep ? 2 : 3;
+            s %= 11;
+            s = s == 10 ? 'X' : '0' + s;
+          }
+        } else if (Trenner(u) || (!nd && (u == ':' || u == '=' || u == '\t'))) {
+          sep |= nd;
+          if (++gap > 3) zu = 0;
+        } else {
+          zu = 0;
+        }
+      }
+    }
+  }
+  // The final Put(-1): flush a pending check character / held separator.
+  if (zu >= 3) {
+    const unsigned char z = zu;
+    zu = 0;
+    if (z == 4) {
+      if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
+      out[on++] = (unsigned char)s;
+      if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
+      out[on++] = hold;
+    } else {
+      if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
+      out[on++] = (unsigned char)s;
+    }
+  }
+  if (on) fwrite(out, 1, on, o);
+  free(in);
+  free(out);
+  fclose(f);
+  if (fclose(o)) exit(3);
 }
 
 }  // namespace isbn_check

@@ -8,7 +8,10 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
+#include <vector>
+#include "../../super_fast_sort/super_fast_sort.h"
 
 // Metadata block split: each record is cut into part A (page id delta,
 // revision id, optional restrictions; kept in stream order) and part B (timestamp,
@@ -26,6 +29,53 @@ static int hsort_cmp(const void *x, const void *y) {
   if (a->rev < b->rev) return -1;
   if (a->rev > b->rev) return  1;
   return a->idx < b->idx ? -1 : (a->idx > b->idx ? 1 : 0);
+}
+
+// Sorts by (rev, idx).  enwik9 revision ids fit in uint32 and are unique, so
+// the common path sorts the ids with super_fast_sort and resolves records
+// through an index table.  Any other input falls back to qsort.
+static void hsort_sort_records(hsort_rec *s, size_t cnt) {
+  if (cnt < 2) return;
+  bool fit32 = true;
+  for (size_t i = 0; i < cnt; ++i) {
+    if (s[i].rev < 0 || (uint64_t)s[i].rev > 0xFFFFFFFFull) { fit32 = false; break; }
+  }
+  if (fit32) {
+    size_t cap = 1;
+    while (cap < cnt * 2) cap <<= 1;
+    const size_t mask = cap - 1;
+    std::vector<uint32_t> tab(cap, 0);   // stored value is index + 1
+    for (size_t i = 0; i < cnt; ++i) {
+      const uint32_t v = (uint32_t)s[i].rev;
+      size_t h = (v * 2654435761u) & mask;
+      while (tab[h]) {
+        if ((uint32_t)s[tab[h] - 1].rev == v) {   // keep idx tie-break via qsort
+          qsort(s, cnt, sizeof(hsort_rec), hsort_cmp);
+          return;
+        }
+        h = (h + 1) & mask;
+      }
+      tab[h] = (uint32_t)i + 1;
+    }
+    std::vector<uint32_t> keys(cnt);
+    for (size_t i = 0; i < cnt; ++i) keys[i] = (uint32_t)s[i].rev;
+    super_fast_sort_uint32(keys.data(), cnt);
+    hsort_rec *tmp = (hsort_rec*)malloc(cnt * sizeof(hsort_rec));
+    if (!tmp) {
+      qsort(s, cnt, sizeof(hsort_rec), hsort_cmp);
+      return;
+    }
+    for (size_t k = 0; k < cnt; ++k) {
+      const uint32_t v = keys[k];
+      size_t h = (v * 2654435761u) & mask;
+      while (tab[h] && (uint32_t)s[tab[h] - 1].rev != v) h = (h + 1) & mask;
+      tmp[k] = s[tab[h] - 1];
+    }
+    memcpy(s, tmp, cnt * sizeof(hsort_rec));
+    free(tmp);
+    return;
+  }
+  qsort(s, cnt, sizeof(hsort_rec), hsort_cmp);
 }
 
 static int hsort_is_head(const char *p, int len) {
@@ -144,7 +194,7 @@ static DIR_INLINE size_t header_sort_apply(const char *in, size_t n, char *out) 
     hsort_rec *s = (hsort_rec*)malloc(cnt * sizeof(hsort_rec));
     if (!s) { msg_stop(138); exit(1); }
     memcpy(s, r, cnt * sizeof(hsort_rec));
-    qsort(s, cnt, sizeof(hsort_rec), hsort_cmp);
+    hsort_sort_records(s, cnt);
     for (size_t k = 1; k < cnt; ++k)
       if (s[k].rev == s[k-1].rev) {
         __builtin_unreachable()
@@ -246,7 +296,7 @@ static DIR_INLINE size_t header_sort_apply(const char *in, size_t n, char *out) 
     hsort_rec *sr = (hsort_rec*)malloc(cnt * sizeof(hsort_rec));
     if (!sr) { msg_stop(138); exit(1); }
     memcpy(sr, r, cnt * sizeof(hsort_rec));
-    qsort(sr, cnt, sizeof(hsort_rec), hsort_cmp);
+    hsort_sort_records(sr, cnt);
     for (size_t k = 0; k < cnt; ++k) { r[sr[k].idx].b0 = bo[k]; r[sr[k].idx].b1 = bo[k] + bl[k]; }
     for (size_t k = 0; k < cnt; ++k) ue_b[sr[k].idx] = (int)k;
     free(sr); free(bo); free(bl);

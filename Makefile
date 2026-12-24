@@ -10,6 +10,8 @@ LIBBSC := src/third_party/libbsc
 LIBSAIS := $(LIBBSC)/bwt/libsais
 MCM := src/third_party/mcm
 FX2WRT := src/third_party/fx2wrt
+SFS_DIR := src/third_party/super_fast_sort
+SFS_OBJ := $(BUILD)/obj/$(SFS_DIR)/program.o
 
 LIBBSC_CXX_SRCS := \
 	$(LIBBSC)/adler32/adler32.cpp \
@@ -51,11 +53,11 @@ neif: $(NEIFBIN)
 
 NEIF_FLAGS := -Oz -march=x86-64-v3 -mtune=znver2 -ffp-model=fast -mrecip=none -fno-exceptions -fno-rtti -fno-math-errno -fno-builtin -std=c++17 -w -I src -I src/third_party/cmixneif -I src/third_party/cmixneif/readalike_prepr -I src/third_party/cmixneif/preprocess
 
-$(NEIFBIN): src/compressonium_neif.cpp src/mcm084_par.hpp src/third_party/cmixneif/preprocess/dict_derive.cpp src/third_party/cmixneif/detmath.cpp | $(BUILD)
+$(NEIFBIN): src/compressonium_neif.cpp src/mcm084_par.hpp src/third_party/cmixneif/preprocess/dict_derive.cpp src/third_party/cmixneif/detmath.cpp $(SFS_OBJ) | $(BUILD)
 	clang++-17 $(NEIF_FLAGS) -c src/compressonium_neif.cpp -o $(BUILD)/neif_wrap.o
 	clang++-17 $(NEIF_FLAGS) -c src/third_party/cmixneif/preprocess/dict_derive.cpp -o $(BUILD)/neif_dictderive.o
 	clang++-17 -O2 -march=x86-64-v3 -mtune=znver2 -ffp-model=precise -ffp-contract=off -fno-math-errno -fno-builtin -std=c++17 -w -c src/third_party/cmixneif/detmath.cpp -o $(BUILD)/neif_detmath.o
-	clang++-17 -fuse-ld=lld-17 -o $@ $(BUILD)/neif_wrap.o $(BUILD)/neif_dictderive.o $(BUILD)/neif_detmath.o
+	clang++-17 -fuse-ld=lld-17 -o $@ $(BUILD)/neif_wrap.o $(BUILD)/neif_dictderive.o $(BUILD)/neif_detmath.o $(SFS_OBJ)
 	upx --best -q $@ >/dev/null
 
 $(MAXBIN): src/compressonium_max.cpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/mcm084_par.hpp | $(BUILD)
@@ -64,6 +66,10 @@ $(MAXBIN): src/compressonium_max.cpp src/identity_fields_filter.hpp src/wiki_ech
 
 $(BIN): src/compressonium.cpp src/bwt_codec.hpp src/filters.hpp src/libbsc_backend.hpp src/range_codec.hpp src/lzp_filter.hpp src/dedup_filter.hpp src/word_transform.hpp src/ppmd_codec.hpp src/ctxmix_codec.hpp src/logmix_codec.hpp src/mtf_rle_filter.hpp src/mcm_backend.hpp src/wiki_title_echo.hpp src/wiki_link_echo.hpp src/numeric_url_filter.hpp src/census_filter.hpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/mcm084_par.hpp src/third_party/census/readalike_prepr/census_transform.h src/third_party/census/readalike_prepr/page_stream.h src/wrt_preproc.hpp src/third_party/fx2wrt/vocab_frozen.h src/third_party/fx2wrt/isbn_check.h src/third_party/fx2wrt/attributes.h $(FX2WRT_OBJS) $(LIBBSC_OBJS) $(MCM_OBJS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS_LIBBSC) -fopenmp src/compressonium.cpp $(FX2WRT_OBJS) $(LIBBSC_OBJS) $(MCM_OBJS) -o $@ -lpthread -fopenmp
+
+$(SFS_OBJ): $(SFS_DIR)/program.c | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CC) -O3 -march=x86-64-v3 -std=c11 -w -c $< -o $@
 
 $(BUILD)/obj/%.o: %.cpp | $(BUILD)
 	@mkdir -p $(dir $@)

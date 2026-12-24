@@ -50,11 +50,11 @@ static int page_stream_each(FILE* in, FILE* out, page_fn page) {
           long keep = eof ? 0 : 5;
           long upto = n - keep;
           if (upto < pos) upto = pos;
-          if (upto > pos) fwrite(buf + pos, 1, (size_t)(upto - pos), out);
+          if (upto > pos && out) fwrite(buf + pos, 1, (size_t)(upto - pos), out);
           pos = upto;
           break;
         }
-        if (s > pos) fwrite(buf + pos, 1, (size_t)(s - pos), out);
+        if (s > pos && out) fwrite(buf + pos, 1, (size_t)(s - pos), out);
         pos = s;
         inside = 1;
       } else {
@@ -65,15 +65,17 @@ static int page_stream_each(FILE* in, FILE* out, page_fn page) {
         const char* ob = 0;
         int changed = page(buf + pos, pl, &ol, &ob);
         if (changed < 0) { err = 1; changed = 0; }
-        if (changed) fwrite(ob, 1, (size_t)ol, out);
-        else         fwrite(buf + pos, 1, (size_t)pl, out);
+        if (out) {
+          if (changed) fwrite(ob, 1, (size_t)ol, out);
+          else         fwrite(buf + pos, 1, (size_t)pl, out);
+        }
         pos = e;
         inside = 0;
       }
     }
     if (pos > 0) { memmove(buf, buf + pos, (size_t)(n - pos)); n -= pos; }
   }
-  if (n > 0) fwrite(buf, 1, (size_t)n, out);
+  if (n > 0 && out) fwrite(buf, 1, (size_t)n, out);
   free(buf);
   return err ? 0 : 1;
 }

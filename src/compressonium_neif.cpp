@@ -13,14 +13,7 @@ using namespace std;
 #include "isbn_check.h"
 namespace ppmd_page { void dyn_tick() {} }
 static bool copy_isbn_unpack(const char* inpath, const char* outpath) {
-    FILE* in = fopen(inpath, "rb");
-    FILE* out = fopen(outpath, "wb");
-    if (!in || !out) return false;
-    isbn_check::after_at = {1, 5, 0, 0, 0, 0, 0, 0};
-    int c;
-    while ((c = getc(in)) != EOF) isbn_check::after_at.Put(c, out);
-    isbn_check::after_at.Put(-1, out);
-    fclose(in); fclose(out);
+    isbn_check::UnpackFile(inpath, outpath);
     return true;
 }
 static bool copy_file(const char* a, const char* b) {
@@ -96,7 +89,7 @@ static bool encode_neif(const string& input, const string& output) {
     char cwd[PATH_MAX]; if (!getcwd(cwd, sizeof cwd)) return false;
     if (!copy_file((pre + "/.dict").c_str(), (dir + "/.dict").c_str())) return false;
     if (!copy_file((pre + "/.new_article_order").c_str(), (dir + "/.new_article_order").c_str())) return false;
-    string cmd = "cd \"" + dir + "\" && \"" + pre + "/cmix_stream\" -e \"" + input + "\" out >/dev/null 2>&1";
+    string cmd = "cd \"" + dir + "\" && NEIF_STOP_READY=1 \"" + pre + "/cmix_stream\" -e \"" + input + "\" out >/dev/null 2>&1";
     int rc = system(cmd.c_str());
     if (rc != 0) { cerr << "cmix_stream preprocessor failed rc=" << rc << "\n"; return false; }
     vector<uint8_t> ready, side1, side2;

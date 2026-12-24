@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 #include <malloc.h>
 #include "hd_cm.h"
+#include "../../super_fast_sort/super_fast_sort.h"
 
 // Derives the word dictionary at run time from enwik9 plus the hint package:
 // count words, keep the most frequent candidates, apply the hint parts
@@ -361,9 +363,62 @@ bool CluLess(uint32_t a, uint32_t b) {
 
 }  // namespace
 
+// Sort a[0..n) by score[a[i]] descending, then a[i] ascending.
+// The vote arrays are small (max n = 1717), but this runs ~108k times.
+// Pack (score rank, a) into one uint32 and sort it with super_fast_sort:
+// sort the scores once to rank them, resolve ranks through an open-address
+// table, then sort the packed keys.  Scores outside uint32 or keys that do
+// not fit fall back to the generic qsort comparator.
 void SortByScore(uint32_t* a, uint32_t n, const int64_t* score) {
-  v_score = (int64_t*)score;
-  Sort(a, n, CluLess);
+  if (n < 2) return;
+  bool ok = true;
+  uint32_t maxa = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    const int64_t s = score[a[i]];
+    if (s < 0 || s > (int64_t)UINT32_MAX) { ok = false; break; }
+    if (a[i] > maxa) maxa = a[i];
+  }
+  if (ok) {
+    uint32_t abits = 0;
+    while (abits < 32 && ((uint64_t)1 << abits) <= maxa) ++abits;
+    if (abits > 31 || ((uint64_t)(n - 1) << abits) > 0xFFFFFFFFull) ok = false;
+    if (ok) {
+      static thread_local std::vector<uint32_t> sc, keys, tab;
+      sc.resize(n);
+      keys.resize(n);
+      for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t s = (uint32_t)score[a[i]];
+        sc[i] = s;
+        keys[i] = s;
+      }
+      super_fast_sort_uint32(keys.data(), n);
+      size_t cap = 1;
+      while (cap < (size_t)n * 2) cap <<= 1;
+      const size_t hmask = cap - 1;
+      tab.assign(cap, 0u);
+      for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t s = keys[i];
+        if (i && s == keys[i - 1]) continue;
+        size_t h = (s * 2654435761u) & hmask;
+        while (tab[h]) h = (h + 1) & hmask;
+        tab[h] = i + 1;
+      }
+      for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t s = sc[i];
+        size_t h = (s * 2654435761u) & hmask;
+        while (keys[tab[h] - 1] != s) h = (h + 1) & hmask;
+        const uint32_t rank = (n - 1) - (tab[h] - 1);
+        sc[i] = (rank << abits) | a[i];
+      }
+      super_fast_sort_uint32(sc.data(), n);
+      const uint32_t mask = abits ? ((1u << abits) - 1u) : 0u;
+      for (uint32_t k = 0; k < n; ++k) a[k] = sc[k] & mask;
+    }
+  }
+  if (!ok) {
+    v_score = (int64_t*)score;
+    Sort(a, n, CluLess);
+  }
 }
 
 namespace {

@@ -16,6 +16,7 @@
 
 #include <stdlib.h>
 #include "order_codec.h"
+#include "../../super_fast_sort/super_fast_sort.h"
 
 #define NUM_OF_ARTICLES 243425
 
@@ -190,11 +191,30 @@ static int AccLess(const void* a, const void* b) {
 void sort() {
   loadFile(".main_decomp_restored");
 
-  qsort(vec, vec_n, sizeof(Accumulator), AccLess);
+  bool fast = true;
+  uint32_t maxid = 0;
+  std::vector<uint32_t> ids(vec_n);
+  for (size_t i = 0; i < vec_n; i++) {
+    if (vec[i].id < 0) { fast = false; break; }
+    ids[i] = (uint32_t)vec[i].id;
+    if (ids[i] > maxid) maxid = ids[i];
+  }
+  std::vector<int32_t> byid;
+  if (fast) {
+    byid.assign((size_t)maxid + 1, -1);
+    for (size_t i = 0; i < vec_n; i++) {
+      int32_t& slot = byid[ids[i]];
+      if (slot != -1) { fast = false; break; }
+      slot = (int32_t)i;
+    }
+  }
+  if (fast) super_fast_sort_uint32(ids.data(), ids.size());
+  else qsort(vec, vec_n, sizeof(Accumulator), AccLess);
 
   FILE* out = fopen(".main_decomp_restored_sorted", "wb");
-  for(size_t i =0; i < vec_n; i++) {
-    writeLines(vec[i].start, vec[i].end, out);
+  for (size_t i = 0; i < vec_n; i++) {
+    const Accumulator& a = fast ? vec[(size_t)byid[ids[i]]] : vec[i];
+    writeLines(a.start, a.end, out);
   }
 
   fclose(out);

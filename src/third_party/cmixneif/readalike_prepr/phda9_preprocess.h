@@ -90,20 +90,16 @@ int utf8len(char *s){
 }
 
 int wfgets(char *str, int count, FILE  *fp) {
-    int c, i = 0;
-    while (i<count-1 && ((c=getc(fp))!=EOF)) {
-        str[i++]=c;
-        if (c=='\n')
-            break;
+    if (count <= 0) return 0;
+    if (!fgets(str, count, fp)) {
+        str[0] = 0;
+        return 0;
     }
-    str[i]=0;
-    return i;
+    return (int)strlen(str);
 }
 
 void wfputs(const char *str,FILE *fp) {
-    for (int i = 0; *str; str++){
-        putc(*str,fp);
-    }
+    fputs(str, fp);
 }
 // UTF8 to WC (USC) and reverse
 int utf8towc(char *dest, U32 ch) {
