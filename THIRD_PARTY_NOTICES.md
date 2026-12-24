@@ -1,18 +1,20 @@
 # Third-party notices and attributions
 
 Compressonium is distributed as a combined work under the **GNU General Public
-License, version 3.0** (`LICENSE`). The components below remain under their
-respective licenses; all are compatible with GPL-3.0. This file records the
-provenance, authors, licenses, source locations, and Compressonium changes for
-the third-party material in this repository.
+License, version 3.0 or later** (GPL-3.0-or-later; `LICENSE` contains the GPLv3
+text). The components below remain under their respective licenses; all are
+compatible with GPL-3.0. Inherited files that carry a GPL-3.0-only notice
+remain under those original terms. This file records the provenance, authors,
+licenses, source locations, and Compressonium changes for the third-party
+material in this repository.
 
 ## Summary
 
 | Component | Authors / origin | License | Repository location |
 |---|---|---|---|
-| **MCM / MCM 0.83 / MCM 0.84** | Mathieu Chartier, Google Inc. and MCM contributors | GPL-3.0 | `src/third_party/mcm/`, `src/third_party/mcm083/`, `src/third_party/mcm084/` |
-| **cmix-neif 2.0 and lineage** | Marcus Wölk; cmix-lex (Ibrahim Marcouch); fx2-cmix (Kaido Orav, Byron Knoll); cmix (Byron Knoll); STARLIT (Artemiy Margaritov); phda9 (Alexander Rhatushnyak); paq8 family (Matt Mahoney, Alexander Rhatushnyak, Przemysław Skibiński and others) | GPL-3.0 (with GPL-2.0-or-later components in the inherited lineage) | `src/third_party/cmixneif/`, `src/third_party/census/` |
-| **fx2 WRT preprocessor and dictionary** | fx2-cmix / fx2-cmix-transformer lineage; adapted from paq8l, paq8hp12any, paq8px | GPL-3.0 | `src/third_party/fx2wrt/` |
+| **MCM / MCM 0.83 / MCM 0.84** | Mathieu Chartier, Google Inc. and MCM contributors | GPL-3.0-or-later | `src/third_party/mcm/`, `src/third_party/mcm083/`, `src/third_party/mcm084/` |
+| **cmix-neif 2.0 and lineage** | Marcus Wölk; cmix-lex (Ibrahim Marcouch); fx2-cmix (Kaido Orav, Byron Knoll); cmix (Byron Knoll); STARLIT (Artemiy Margaritov); phda9 (Alexander Rhatushnyak); paq8 family (Matt Mahoney, Alexander Rhatushnyak, Przemysław Skibiński and others) | GPL-3.0-or-later / GPL-3.0; inherited GPL-2.0-or-later components remain under their original terms | `src/third_party/cmixneif/`, `src/third_party/census/` |
+| **fx2 WRT preprocessor and dictionary** | fx2-cmix / fx2-cmix-transformer lineage; adapted from paq8l, paq8hp12any, paq8px | GPL-3.0-or-later / GPL-3.0 | `src/third_party/fx2wrt/` |
 | **libbsc / libsais / libcubwt** | Ilya Grebnov and contributors (see `AUTHORS`) | Apache-2.0 | `src/third_party/libbsc/` |
 | **libsais (harness copy)** | Ilya Grebnov | Apache-2.0 | `research/harness/libsais.c`, `research/harness/libsais.LICENSE` |
 | **super_fast_sort** | RAZ / project author | MIT | `src/third_party/super_fast_sort/` |
@@ -24,12 +26,18 @@ the third-party material in this repository.
 copyright notices retained in the source headers.
 
 - Source tree: `src/third_party/mcm/`
-- License: `src/third_party/mcm/COPYING` (GPL-3.0) and
+- License: `src/third_party/mcm/COPYING` (GPL-3.0-or-later) and
   `src/third_party/mcm083/COPYING`, `src/third_party/mcm084/COPYING`
-- Pinned helpers:
-  - `src/third_party/mcm083/mcm-text` — legacy MCM 0.83 helper, UPX-packed.
-  - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, UPX-packed.
-    Build recipe: `src/third_party/mcm084/build.sh`.
+- Pinned helpers and corresponding source:
+  - `src/third_party/mcm083/mcm-text` — legacy MCM 0.83 helper, UPX-packed,
+    SHA-256 `5b5b182af38c9f66d64b584e1e781023548a283b517f8accdd51ab9f36efa9e8`.
+    Corresponding MCM 0.83 source snapshot is included under
+    `src/third_party/mcm083/upstream/` (upstream MCM commit
+    `02b4e7d50a39f94d17ab3bf3d49a597a10b1f4a1`, with its `COPYING`).
+  - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, UPX-packed,
+    SHA-256 `33bb0540d67e4ff8a0baf60b71c1a7396d69ea61225fced8902dc2e5750ab362`.
+    Corresponding modified source is `src/third_party/mcm/`;
+    build recipe: `src/third_party/mcm084/build.sh`.
 - Compressonium modifications in `src/third_party/mcm/`:
   - `BracketModel.hpp` — FLZ-inspired tabular line/column/above-byte context,
     gated to tabular lines.
@@ -47,16 +55,24 @@ the cmix/fx2-cmix/STARLIT/phda9/paq8 lineage. The inherited headers carry their
 original notices. See the cmix-neif NOTICE for the detailed component-by-
 component lineage.
 
-- Primary license file: `src/third_party/cmixneif/COPYING` (GPL-3.0).
-- Repository locations:
+- Primary license file: `src/third_party/cmixneif/COPYING` (GPL-3.0-or-later /
+  GPL-3.0; inherited files retain their individual notices).
+- Repository locations and exact binary/source correspondence:
   - `src/third_party/cmixneif/` — preprocessing headers, derived transforms,
     and NEIF preprocessor assets.
-  - `src/third_party/cmixneif/upstream/` — corresponding upstream source tree
-    used to build Compressonium's modified `cmix_stream` helper. Compressonium
-    changes are limited to the NEIF ready-only stop path, phase timing hooks,
-    and integration glue; the upstream files retain their notices.
   - `src/third_party/cmixneif/pre/cmix_stream` — prebuilt compressor-side
-    helper, GPL-3.0.
+    helper, SHA-256
+    `f569879fc8b38abc1f70487ce3a64edc04b05d9739d9351c13a7585662079931`,
+    built with clang++-17 / lld-17 from the source snapshot in
+    `src/third_party/cmixneif/upstream/` (see `upstream/build.log`).
+  - `src/third_party/cmixneif/upstream/` — the complete corresponding source
+    snapshot used to build `cmix_stream`, including `runner.cpp`, the modified
+    preprocessing files, `makefile`, `encoder_split.lds`,
+    `runtime_exports.map`, `super_fast_sort/`, and the recorded build log.
+    This snapshot is derived from cmix-neif 2.0 and includes Compressonium's
+    ready-only stop path (`NEIF_STOP_READY`), phase-timing hooks, and
+    preprocessing/performance edits in the files present; upstream copyright
+    and license notices are preserved in that tree.
   - `src/third_party/cmixneif/pre/.dict` and `.new_article_order` — derived
     dictionary and article-order data used by the compressor-side helper.
   - `src/third_party/census/` — census transform and page-stream headers from
@@ -135,10 +151,14 @@ and others).
 
 Full license texts are kept next to their components:
 
-- `LICENSE` (repository root) — GNU GPL v3.0
+- `LICENSE` (repository root) — GNU GPL v3.0 text; project license declaration:
+  GPL-3.0-or-later in this file and README, with inherited GPL-3.0-only files
+  remaining under their original notices
 - `src/third_party/mcm/COPYING`
 - `src/third_party/mcm083/COPYING`
+- `src/third_party/mcm083/upstream/COPYING`
 - `src/third_party/mcm084/COPYING`
+- `src/third_party/cmixneif/upstream/makefile` (and source notices)
 - `src/third_party/cmixneif/COPYING`
 - `src/third_party/fx2wrt/LICENSE`
 - `src/third_party/libbsc/LICENSE`

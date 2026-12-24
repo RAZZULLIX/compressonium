@@ -3,7 +3,7 @@
 </div>
 
 <p align="center">
-  <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/enwik9-131%2C202%2C289%20B-0b7285?style=flat-square" alt="enwik9 archive size">
   <img src="https://img.shields.io/badge/ratio-13.12%25-0b7285?style=flat-square" alt="Archive ratio">
   <img src="https://img.shields.io/badge/decode-350.10%20s-2b8a3e?style=flat-square" alt="Decode time">
@@ -360,25 +360,28 @@ in [`research/bandit-search-doctrine.md`](research/bandit-search-doctrine.md).
 
 ## License and third-party attribution
 
-Compressonium is distributed under the **GNU General Public License v3.0** (see
-[`LICENSE`](LICENSE)). This is required by the GPL-3.0 components it builds on,
-principally MCM and the cmix-neif/fx2-cmix preprocessing lineage.
+Compressonium is distributed under the **GNU General Public License v3.0 or
+later** (GPL-3.0-or-later; see [`LICENSE`](LICENSE)). This is required by the
+GPL-3.0 components it builds on, principally MCM and the cmix-neif/fx2-cmix
+preprocessing lineage; inherited files marked GPL-3.0-only remain under their
+original terms.
 
 A complete inventory — component, author, license, source location, and
 modifications — is in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 Highlights:
 
-- **MCM / MCM 0.83 / MCM 0.84** — Mathieu Chartier, Google Inc. — GPL-3.0.
+- **MCM / MCM 0.83 / MCM 0.84** — Mathieu Chartier, Google Inc. — GPL-3.0-or-later.
   Source for the modified MCM 0.84 tree is in `src/third_party/mcm/`; the
   Compressonium additions include `BracketModel.hpp`, detector adjustments, and
-  the max-profile wiring.
+  the max-profile wiring. Corresponding MCM 0.83 source is included under
+  `src/third_party/mcm083/upstream/`.
 - **cmix-neif 2.0 and lineage** — Marcus Wölk; derived from cmix-lex
   (Ibrahim Marcouch), fx2-cmix (Kaido Orav, Byron Knoll), cmix (Byron Knoll),
   STARLIT (Artemiy Margaritov), phda9 (Alexander Rhatushnyak), and paq8 family
-  work — GPL-3.0. Preprocessing headers and assets are in
-  `src/third_party/cmixneif/`; corresponding upstream source used for the
-  `cmix_stream` helper is included under
-  `src/third_party/cmixneif/upstream/`.
+  work — GPL-3.0-or-later / GPL-3.0. Preprocessing headers and assets are in
+  `src/third_party/cmixneif/`; the complete source snapshot, build files, and
+  linker inputs corresponding to the prebuilt `cmix_stream` helper are included
+  under `src/third_party/cmixneif/upstream/`.
 - **fx2 WRT preprocessor and dictionary** — derived from paq8l, paq8hp12any,
   paq8px and the fx2-cmix/fx2-cmix-transformer lineage — GPL-3.0, in
   `src/third_party/fx2wrt/`.
