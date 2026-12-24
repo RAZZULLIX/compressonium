@@ -113,10 +113,14 @@ def main() -> int:
     decomp_files = []
     # cmcm083/cmcm083fl need no WRT dictionary asset.
     assets = [Path(args.binary)]
-    if args.mode not in ("cmcm083", "cmcm083fl"):
+    if args.mode not in ("cmcm083", "cmcm083fl", "cmcm084fl"):
         assets.append(Path(args.dict))
     if args.mode in ("cmcm083", "cmcm083fl"):
         helper = Path("/home/raz/compressonium/compressonium/src/third_party/mcm083/mcm-text")
+        if helper.is_file():
+            assets.append(helper)
+    if args.mode == "cmcm084fl":
+        helper = Path("/home/raz/compressonium/compressonium/src/third_party/mcm084/mcm-text")
         if helper.is_file():
             assets.append(helper)
     for p in assets:

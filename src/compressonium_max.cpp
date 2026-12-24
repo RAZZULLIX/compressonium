@@ -2,6 +2,7 @@
 #include <unistd.h>
 #include "identity_fields_filter.hpp"
 #include "wiki_echo_ref.hpp"
+#include "mcm084_par.hpp"
 using namespace std;
 
 static string mcm083_path() {
@@ -15,9 +16,9 @@ static string mcm083_path() {
     for (const char* c : cands) if (access(c, X_OK) == 0) return string(c);
     return cands[0];
 }
-static bool helper_run(const vector<uint8_t>& in, vector<uint8_t>& out, bool decomp) {
+static bool helper083_run(const vector<uint8_t>& in, vector<uint8_t>& out, bool decomp) {
     static atomic_uint64_t seq{0};
-    string base = "/tmp/cmpmax_" + to_string((long)getpid()) + "_" + to_string(seq.fetch_add(1));
+    string base = "/tmp/cmpmax083_" + to_string((long)getpid()) + "_" + to_string(seq.fetch_add(1));
     string ip = base + ".in", op = base + ".out";
     { ofstream f(ip, ios::binary); if (!f) return false; f.write((const char*)in.data(), in.size()); }
     string cmd = "\"" + mcm083_path() + "\" " + (decomp ? "d " : "-x11 ");
@@ -41,28 +42,40 @@ static void write_all(const char* path, const vector<uint8_t>& v) {
     f.write((const char*)v.data(), v.size());
 }
 int main(int argc, char** argv) {
-    if (argc != 4 || (argv[1][0] != 'c' && argv[1][0] != 'd')) {
-        cerr << "usage: compressonium.max c|d in out\n"; return 2;
+    if (argc != 4) {
+        cerr << "usage: compressonium.max cmcm084fl|cmcm083fl|d in out\n"; return 2;
     }
+    string cmd = argv[1];
+    bool encode = (cmd == "cmcm084fl" || cmd == "cmcm083fl" || cmd == "c");
+    bool decode = (cmd == "d");
+    if (!encode && !decode) { cerr << "unknown command\n"; return 2; }
+    int mode = (cmd == "cmcm084fl") ? 35 : 33;
     vector<uint8_t> in = read_all(argv[2]), out;
-    if (argv[1][0] == 'c') {
+    if (encode) {
         vector<uint8_t> id, we, arc;
-        if (!idfields::encode(in, id) || !wiki_echo_ref::encode(id, we) ||
-            !helper_run(we, arc, false)) { cerr << "max encode failed\n"; return 1; }
+        if (!idfields::encode(in, id) || !wiki_echo_ref::encode(id, we)) {
+            cerr << "max transform encode failed\n"; return 1;
+        }
+        bool ok = mode == 35 ? mcm084p::encode_parallel2(we, arc) : helper083_run(we, arc, false);
+        if (!ok) { cerr << "max backend encode failed\n"; return 1; }
         out.insert(out.end(), {'C','M','P','3'});
-        out.push_back(33);
+        out.push_back((uint8_t)mode);
         uint64_t sz = in.size();
         for (int i = 0; i < 8; ++i) out.push_back((uint8_t)(sz >> (8 * i)));
         out.insert(out.end(), arc.begin(), arc.end());
     } else {
-        if (in.size() < 13 || string((char*)in.data(), 4) != "CMP3" || in[4] != 33) {
-            cerr << "not a CMP3 mode-33 archive\n"; return 1;
+        if (in.size() < 13 || string((char*)in.data(), 4) != "CMP3" ||
+            (in[4] != 33 && in[4] != 35)) {
+            cerr << "not a supported CMP3 archive\n"; return 1;
         }
+        mode = in[4];
         uint64_t want = 0;
         for (int i = 0; i < 8; ++i) want |= (uint64_t)in[5 + i] << (8 * i);
         vector<uint8_t> arc(in.begin() + 13, in.end()), we, id;
-        if (!helper_run(arc, we, true) || !wiki_echo_ref::decode(we, id) ||
-            !idfields::decode(id, out)) { cerr << "max decode failed\n"; return 1; }
+        bool ok = mode == 35 ? mcm084p::decode_parallel2(arc, we) : helper083_run(arc, we, true);
+        if (!ok || !wiki_echo_ref::decode(we, id) || !idfields::decode(id, out)) {
+            cerr << "max decode failed\n"; return 1;
+        }
         if (out.size() != want) { cerr << "size mismatch\n"; return 1; }
     }
     write_all(argv[3], out);
