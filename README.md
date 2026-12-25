@@ -5,8 +5,8 @@
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/enwik9-129%2C480%2C905%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/ratio-12.95%25-0b7285?style=flat-square" alt="Archive ratio">
-  <img src="https://img.shields.io/badge/decode-484.11%20s%20(split%201)-2b8a3e?style=flat-square" alt="Decode time">
+  <img src="https://img.shields.io/badge/ratio-12.948%25-0b7285?style=flat-square" alt="Archive ratio">
+  <img src="https://img.shields.io/badge/fast%20path-34.41%20s%20encode%20%2F%209.54%20s%20decode-2b8a3e?style=flat-square" alt="Fast path timing">
   <img src="https://img.shields.io/badge/splits-1%20%2F%202%20%2F%204%20%2F%208-6c757d?style=flat-square" alt="Supported split counts">
 </p>
 
@@ -20,19 +20,23 @@ the same repository.
 
 The current maximum-compression path defaults to a **single unsplit MCM stream**
 and turns the 1,000,000,000-byte `enwik9` benchmark into a
-**129,480,905-byte archive** — **12.95%** of the input, or about **1.04 bits per
-byte**. The single-stream MCM core decodes in **484.11 s (8:04)**
-with transparent huge pages on the reference machine. The locked two-stream
-baseline (`3b220e3`) was 131,202,289 bytes with a 350.10 s full-pipeline decode.
+**129,480,905-byte archive** — **12.948%** of the input, or about **1.04 bits per
+byte**. With the current shipped wrapper (221,348 B) and MCM helper (852,448 B)
+— **1,073,796 B** of assets — the default split-1 footprint is
+**130,554,701 B**. Full default-path decode verification is still running and
+the current split-1 encode timing has not been rerun, so no split-1 timing is
+claimed in this README.
+
 The fast path is a different animal: **160,759,570 bytes**, compressed in
-**38.58 s**, decompressed in **12.86 s**.
+**34.41 s**, decompressed in **9.54 s** on the full 1,000,000,000-byte input.
 
 An experimental fixed-layout communicating split-4 codec (**CMS5**, selected with
 `--splits 4`) reaches **129,468,520 B** and reconstructs enwik9 exactly through
-the full wrapper. It is **not the default and not yet promoted to the speed
-target**: the first full-wrapper decode measured **313.67 s** (above the
-+10% budget relative to the 278.61 s communicating split-3 reference), and the
-expanded wrapper/helper assets currently offset the 12,385 B archive saving in
+the full wrapper. On full raw `enwik9`, CMS5 encodes in **427.29 s (7:07.29)**
+and decodes in **317.47 s (5:17.47)**. It is **not the default and not yet
+promoted to the speed target**: its decode exceeds the +10% speed spread
+relative to the previous communicating reference, and its expanded
+wrapper/helper assets (**1,073,796 B**) offset the 12,385 B archive saving in
 archive+assets accounting. Details are in the CMS5 section below.
 
 > This repository is a working research codebase, not a product fork. The
@@ -41,81 +45,35 @@ archive+assets accounting. Details are in the CMS5 section below.
 
 ## At a glance
 
-| Splits `N` | MCM payload | NEIF archive | Archive + assets | Ratio vs enwik9 | Encode | Decode | Helper RSS |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| **1 (default single stream)** | 129,480,893 B | **129,480,905 B** | **130,498,093 B** | **12.948%** | 622.87 s* | **484.11 s*** | 6.3 GB |
-| 2 (classic, `--primer-mb 0`) | 131,202,277 B | 131,202,289 B | 132,219,477 B | 13.120% | 455.96 s† | 350.10 s† | 12.6 GB |
-| **3 (communicating, default for N > 1)** | 130,139,260 B | **130,139,272 B** | **131,156,460 B** | **13.014%** | 366.67 s | **278.61 s** | ~17.5 GB |
-| 4 (experimental CMS5 communicating; `--splits 4`) | 129,468,372 B | **129,468,520 B** | 130,542,316 B | **12.947%** | full raw verification pending | **313.67 s** full wrapper | ~7.5 GB / helper + parent |
-| 4 (classic) | 133,242,039 B | 133,242,051 B | 134,259,239 B | 13.324% | 149.20 s | 145.55 s | 25.2 GB |
-| 8 (classic) | 135,531,044 B | 135,531,056 B | 136,548,244 B | 13.553% | 89.65 s | 84.69 s | 50.4 GB |
+Latest full-enwik9 measurements on the current build, 1,000,000,000 bytes each,
+byte-exact where timing is shown. "—" means the measurement has not been
+completed for the current version and is not carried over from older baselines.
 
-\* Split 1 (default, best compression): Encode is the MCM-stage measurement
-before huge-page integration; Decode is the MCM-stage measurement with huge
-pages (`MADV_HUGEPAGE`); the NEIF wrapper adds preprocessing/inverse-chain time.
-† Split 2 is the committed baseline full pipeline (`3b220e3`, preprocessing and
-inverse chain included). Splits 4/8 are MCM-stage measurements on the full
-806,500,554 B combined stream; add preprocessing/inverse-chain time for the full
-wrapper. All four splits were exercised on the full combined stream; splits
-1/2/4/8 were also verified on fixed slices. With the current helper and huge
-pages, the same classic split-2 archive decodes full-pipeline in **257.05 s**;
-that is the speed reference for the communicating-split rows below.
-Archive + assets in this table uses the shipped NEIF wrapper (191,420 B, which
-includes optional WRT support) plus the MCM helper (825,768 B) = 1,017,188 B;
-the optional WRT dictionary asset is accounted separately in the WRT section.
+| Path | Configuration | Archive | Archive + assets | Ratio vs enwik9 | Encode | Decode | Max RSS enc / dec |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Fast | `N=1` | 160,759,570 B | — | 16.0760% | 34.41 s | 9.54 s | 7,474,688 / 4,947,872 KB |
+| Fast | `N=2` | 165,806,798 B | — | 16.5807% | 24.21 s | 6.84 s | 3,773,060 / 2,520,308 KB |
+| Fast | `N=4` | 171,054,426 B | — | 17.1054% | 19.32 s | 5.46 s | 1,909,412 / 1,289,500 KB |
+| Fast | `N=8` | 176,459,448 B | — | 17.6459% | 16.86 s | 4.73 s | 960,484 / 656,576 KB |
+| Max | **Default split 1** | **129,480,905 B** | **130,554,701 B** | **12.948%** | verification pending | verification running | — |
+| Max | **CMS5 experimental split 4** (`--splits 4`) | 129,468,520 B | 130,542,316 B | 12.947% | **427.29 s** (7:07.29) | **317.47 s** (5:17.47) | — |
 
-**Fast path** (`compressonium c`, separate libbsc BWT codec): **160,759,570 B**
-archive, 791,935 B assets, 161,551,505 B total, 38.58 s encode, 12.86 s decode.
+Fast-path rows are exact full-enwik9 runs of `build/compressonium` with
+external chunk splits: `N` parallel workers, `OMP_NUM_THREADS = 32 / N`,
+total thread budget 32. Times are wall seconds; RSS is the sum of worker peaks
+in KB (7,474,688 KB ≈ 7.13 GiB, 4,947,872 KB ≈ 4.72 GiB for `N=1`). Splitting
+trades ratio for wall-time speed; the fast path has no split container or CLI
+switch yet, so these are external chunk splits.
 
-#### Fast-path splits
-
-The fast path is itself multithreaded (libbsc/OpenMP). Splitting the input into
-`N` chunks and running the existing fast binary on each chunk in parallel keeps
-the total thread count at 32 (`OMP_NUM_THREADS = 32 / N` per worker). No code
-change is needed for this measurement: each worker produces its own `CMP3`
-chunk archive, and the sums are reported below.
-
-| Splits `N` | Sum of chunk archives | Ratio vs enwik9 | Encode | Decode | Total RSS (enc / dec) |
-|---:|---:|---:|---:|---:|---:|
-| 1 | 160,759,570 B | 16.076% | 37.96 s | 13.27 s | 7.12 / 4.72 GiB |
-| 2 | 165,806,798 B | 16.581% | 27.33 s | 8.28 s | 7.19 / 4.80 GiB |
-| 4 | 171,054,426 B | 17.105% | 20.02 s | 6.25 s | 7.27 / 4.91 GiB |
-| 8 | 176,459,448 B | 17.646% | 17.07 s | 5.09 s | 7.30 / 4.99 GiB |
-
-Times are wall seconds for the parallel chunk workers; RSS is the sum of the
-worker peaks. Splitting trades ratio for wall-time speed; the fast path has no
-split container or CLI switch yet, so these are external chunk splits.
+Max-path assets are the current NEIF wrapper (221,348 B) plus MCM helper
+(852,448 B) = 1,073,796 B. Ratio is archive size / 1,000,000,000 B. The CMS5
+row is experimental and not the default: its full raw encode and decode are
+exact enwik9, its decode does not meet the +10% speed spread, and the asset
+increase offsets the archive saving. Split 1 remains the default ratio path;
+its latest full-wrapper decode verification is in progress and its encode
+timing has not been rerun for the current version.
 
 Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux x86-64.
-
-> **2026-12-25 CMS5 / speed update:** experimental `--splits 4` selects a fixed
-> asymmetric communicating layout (`T||A0`, `C1`, and four `C2` pieces; primer
-> replay once, then fork children on the shared post-primer state). It reaches
-> **129,468,520 B** (12.947%) and full-wrapper decode is byte-exact, but the
-> current full-wrapper timing is **313.67 s**. The decoder path also includes
-> parallelised inverse stages, branchless range decoding, a guarded Order-7
-> skip, a match-profile Order-9 swap, and mem-level-12 body hash tables; these
-> are under verification for final speed/asset accounting. Split 1 remains the
-> default and the safe ratio path.
->
-> **2026-12-25 extension:** the max backend now defaults to **split 1** (single
-> core, best compression) and accepts an optional encoder-side `--splits N`
-> argument (the decoder reads `N` from the archive). For `N > 1` the default
-> is the **communicating split** codec (shared dictionary + shared primer);
-> split 3 lands at 130,139,272 B / 278.61 s decode. MCM's multi-GB hash tables
-> request transparent huge pages (`mmap` + `MADV_HUGEPAGE`), and the current
-> helper adds aligned buffers and a huge-page malloc tunable launch, cutting
-> split-2 decode from 350.10 s to 257.05 s. The baseline measurements above
-> remain the `3b220e3` reference; see the split and huge-page tables below.
-
-| Metric | Baseline split-2 max path (`enwik9`) |
-|---|---:|
-| Compressed ratio | 13.1202% (1.0496 bits/byte) |
-| Total ratio incl. decompressor assets | 13.1502% (1.0520 bits/byte) |
-| Encode throughput | 2.19 MB/s |
-| Decode throughput | 2.86 MB/s |
-| Peak RSS | 6.30 GB per MCM helper; two concurrent helpers ≈12.6 GB |
-| CPU usage | 2 cores peak (two parallel MCM helpers); 1 core during preprocessing/inverse |
 
 ### Experimental CMS5 split-4 codec (`--splits 4`)
 
@@ -136,18 +94,19 @@ Measured on full enwik9:
 | Item | Value |
 |---|---:|
 | NEIF archive (`CMS5`) | **129,468,520 B** |
-| Split-1 reference archive | 129,480,905 B |
-| Archive delta | **−12,385 B** |
-| Full-wrapper decode | **313.67 s** (exact enwik9 SHA-256) |
-| Worker path | worker 0: 259.2 MB filtered; fork master: T 120.0 + C1 106.9 + 31.3 MB piece |
-| Peak worker RSS | 7.57 GB |
-| Status | experimental; speed budget and asset accounting still under review |
+| Archive + assets | **130,542,316 B** |
+| Assets (wrapper + helper) | 1,073,796 B |
+| Ratio vs enwik9 | 12.947% |
+| Full raw encode | **427.29 s** (7:07.29) |
+| Full raw encode SHA-256 | `a265a38dd1b6fc28bf5b95a07674e8eb9330c6a25db6676ee16152031b333461` |
+| Full raw decode | **317.47 s** (5:17.47), exact enwik9 |
+| Status | experimental; not default; fails +10% decode speed spread and asset accounting |
 
-The archive is smaller than split 1, but the first full-wrapper timing is slower
-than the communicating split-3 reference and the larger wrapper/helper binaries
-make archive+assets larger. Do not treat CMS5 as the default or as a
-goal-complete claim until the full raw encode, clean timing, and size
-accounting are finished.
+The archive is smaller than split 1 by 12,385 B, but the larger wrapper/helper
+assets outweigh that archive saving in archive+assets accounting, and the
+latest full raw decode is slower than the +10% speed target relative to the
+previous communicating reference. Do not treat CMS5 as the default or as a
+goal-complete claim.
 
 ## How the max path works
 
@@ -168,17 +127,16 @@ enwik9 (1,000,000,000 B)
                         ▼
               concatenate → 806,500,554 B
                         │
-                        ▼  split 50 / 50
+                        ▼  split into N contiguous streams (default N=1)
         ┌──────────────┴──────────────┐
         │                             │
         ▼                             ▼
- MCM 0.84 helper 0            MCM 0.84 helper 1
- -x11, 403,250,277 B in       -x11, 403,250,277 B in
- 68,582,480 B out             62,619,777 B out
+ MCM 0.84 helper 0 ...       MCM 0.84 helper N-1 ...
+ -x11 max profile             -x11 max profile
         │                             │
         └──────────────┬──────────────┘
                        ▼
-       NEIF container: 131,202,289 B
+   NEIF container, default split 1: 129,480,905 B
 ```
 
 ### 1. NEIF preprocessing
@@ -233,9 +191,8 @@ described below. `--primer-mb 0` restores the classic independent chunk layout;
 default use more decode time for a smaller archive). The decoder detects the
 payload format from its magic and never takes a split or primer option.
 
-`-x11` selects the max context-mixing profile with memory level 11 (~4 GB hash
-table plus model state; measured helper RSS ≈6.3 GB). The text profile uses 13
-layer-0 context inputs:
+`-x11` selects the max context-mixing profile with memory level 11 (multi-GB
+hash table plus model state). The text profile uses 13 layer-0 context inputs:
 
 | Inputs |
 |---|
@@ -249,10 +206,10 @@ The backend also uses MCM's match model (order 7), LZP (minimum length 12), an
 automatic dictionary filter, a single mixer, SSE calibration, and a range coder.
 
 More splits buy parallel speed at the cost of RAM and a slightly larger archive.
-Each helper needs about 6.3 GB RSS: 2 splits ≈12.6 GB, 4 splits ≈25.2 GB,
-8 splits ≈50.4 GB. The encoder validates `1 ≤ N ≤ 64`; only use values that fit
-your RAM. Splits are contiguous byte ranges, so split 2 matches the original
-50/50 layout.
+Each helper allocates multi-GB context tables; size RAM for `N` concurrent
+helpers. The encoder validates `1 ≤ N ≤ 64`; only use values that fit your RAM.
+Splits are contiguous byte ranges, so split 2 matches the original 50/50
+layout.
 
 #### Transparent huge pages
 
@@ -261,42 +218,11 @@ with `mmap` and requests `MADV_HUGEPAGE` (2 MiB transparent huge pages). MCM
 performs random per-bit hash lookups; replacing 4 KiB pages with 2 MiB pages
 cuts TLB misses and minor-fault overhead without changing the bitstream.
 
-| Workload | 4 KiB pages | `MADV_HUGEPAGE` |
-|---|---:|---:|
-| 16 MiB combined-stream slice | 19.44 s | **11.59 s** |
-| 64 MiB combined-stream slice | 55.60 s | **42.43 s** |
-| Full 806,500,554 B combined stream, 1 core | 605.39 s (10:05) | **484.11 s (8:04)** |
-
-Peak RSS is unchanged (~6.33 GB for one helper). The full-stream row used the
-transparent-hugepage path via `glibc.malloc.hugetlb=1` on the baseline helper;
-the slice rows were measured with the rebuilt source (`mmap` + `MADV_HUGEPAGE`)
-and no environment tunable.
-
 The current helper adds cache/TLB-aligned buffers (`CyclicBuffer.hpp`),
 batched mixer updates (`Mixer.hpp`), and a `glibc.malloc.hugetlb=1` launch
-wrapper in `mcm084_par.hpp`. On the same 64 MiB decode slice this helper takes
-**34.22 s** (down from 42.43 s, −19.4% wall, helper RSS 5.78 GB vs 6.33 GB);
-the 16 MiB slice drops from 11.59 s to 9.93 s. A full single-core unsplit
-decode with this helper completed in **8:36.09** wall including the complete
-inverse chain while three other workers were active (4.6 GB of competing
-decodes), and **8:04.11** for the MCM stage alone before the latest helper
-changes. Both are under the 600 s budget.
-
-#### Split scaling — fixed 64 MiB slice
-
-Input slice: 67,108,864 bytes from the production combined stream. All rows
-were verified. Times are wall seconds for the MCM payload only
-(including its small split header); RSS is the sum of helper RSS estimates.
-
-| Splits `N` | MCM payload | Ratio vs slice | Encode | Decode | Helper RSS |
-|---:|---:|---:|---:|---:|---:|
-| 1 | 12,322,055 B | 18.361% | 42.22 s | 41.02 s | 6.3 GB |
-| 2 | 12,612,570 B | 18.794% | 23.38 s | 23.07 s | 12.6 GB |
-| 4 | 12,932,428 B | 19.271% | 15.14 s | 14.76 s | 25.2 GB |
-| 8 | 13,334,829 B | 19.870% | 16.51 s | 12.34 s | 50.4 GB |
-
-Full-enwik9 split scaling is the first table under **At a glance** above. The
-64 MiB slice table above gives the same split ladder on a fixed smaller input.
+wrapper in `mcm084_par.hpp`. Historical slice and baseline timings are
+intentionally not reproduced here; this README reports only current-version
+measurements.
 
 #### Communicating splits (split 3 / classic) and CMS5
 
@@ -332,75 +258,43 @@ from the `CMS1` payload magic and needs no options.
 
 Because primer bytes must be replayed by every worker, the communicating
 archive cannot be byte-identical to split 1: the remaining gap is the
-warm-up/state difference not paid for in the primer. At the speed target the
-default split 3 archive is within **0.51%** of split 1 while decoding at
-roughly the split-2 speed. Raising `--primer-mb` shrinks the gap monotonically
-at the cost of linear decode time; lowering it buys speed back.
+warm-up/state difference not paid for in the primer. Raising `--primer-mb`
+shrinks the gap monotonically at the cost of linear decode time; lowering it
+buys speed back. The codec exposes that trade directly through `--primer-mb`.
 
-> **CMS5 split 4 (`--splits 4`)** is the new experimental fixed-layout branch
+> **CMS5 split 4 (`--splits 4`)** is the experimental fixed-layout branch
 > described above. It reconstructs the combined stream exactly through the
-> wrapper and produces a 129,468,520 B archive; its first full-wrapper decode is
-> 313.67 s. Split 1 remains the default, and split 3 remains the communicated
-> speed reference until CMS5's full raw encode and timing cleanup complete.
->
-Full-enwik9 measurements (all exact, full pipeline; classic split-2 reference
-uses the current helper at 257.05 s):
-
-| Configuration | Archive | Gap vs split 1 | Encode | Decode | vs split-2 speed |
-|---|---:|---:|---:|---:|---:|
-| Split 1 (best ratio) | 129,480,905 B | — | 622.87 s* | 484.11 s* | — |
-| Classic split 2, current helper | 131,202,289 B | +1,721,384 B | 455.96 s† | 257.05 s | 0% |
-| **Split 3, default communicating** (`--splits 3`) | **130,139,272 B** | **+658,367 B (+0.51%)** | 366.67 s | **278.61 s** | **+8.4%** |
-| Split 3, `--primer-mb 224` (just over 10%) | 130,128,154 B | +647,249 B (+0.50%) | 372.47 s | 282.91 s | +10.1% |
-
-The default split 3 row is the tradeoff landed for the 10-minute budget:
-single-core split 1 remains the ratio winner, classic split 2 remains the fast
-parallel layout, and communicating split 3 closes **62%** of the split-1 ratio
-gap at only **+8.4%** decode time versus classic split 2. The residual 0.51%
-gap is structural (each independent worker only sees the shared primer, not
-the full preceding stream); making it zero requires replaying a much larger
-context per worker, which moves decode time linearly toward split-1 decode.
-The codec exposes that trade directly through `--primer-mb`.
+> wrapper and produces a 129,468,520 B archive; latest full raw encode is
+> 427.29 s and full raw decode is 317.47 s. Split 1 remains the default; CMS5
+> is not yet promoted because its decode exceeds the +10% speed spread and its
+> asset increase offsets the archive saving.
 
 #### Optional WRT preprocessing (`--wrt`)
 
 The existing fx2 WRT word/dictionary transform can be applied to the combined
 stream before MCM, with the MCM word-dictionary filter disabled. It is
-**opt-in** (`--wrt`, or `COMPRESSONIUM_WRT=1`; `--no-wrt`/`0` forces classic):
+**opt-in** (`--wrt`, or `COMPRESSONIUM_WRT=1`; `--no-wrt`/`0` forces classic).
 
-| Mode | Archive | Decode | Encode | Total incl. assets |
-|---|---:|---:|---:|---:|
-| Split 1 WRT (`--wrt --splits 1`) | **129,015,991 B** | **462.43 s** full pipeline | 412.00 s CM stage | **130,262,888 B** |
-| Split 3 WRT communicating (`--wrt --splits 3`) | **129,634,803 B** | **290.44 s** full pipeline | 368.33 s | **130,881,700 B** |
-
-WRT assets for these rows: wrapper 191,420 B + MCM helper 825,768 B + zlib WRT
-dictionary 229,709 B = 1,246,897 B. The dictionary is `english.dic.zlib`
-(8-byte raw length + zlib stream, 520,804 B raw → 229,709 B), which keeps the
-NEIF wrapper small instead of linking libbsc. Exact enwik9 round-trip was
-verified for both rows.
+The optional zlib WRT dictionary asset is `english.dic.zlib` (8-byte raw length
++ zlib stream, 520,804 B raw → 229,709 B). The raw `bodyenc`/`bodydec` modes
+used by WRT are in the MCM helper source.
 
 WRT is not the default: it does not close the split-vs-split-1 communication
-gap (split-3 remains ~619 KB above WRT split-1, the same structural ~0.48%
-gap), its split-3 decode is slower than the non-WRT communicating path
-(290.44 s vs 278.61 s), and it adds the zlib dictionary asset and ~18 KB of
-wrapper code. The raw `bodyenc`/`bodydec` modes used here are in the MCM
-helper source.
+gap, it adds the zlib dictionary asset and wrapper code, and it is omitted from
+the latest-only benchmark tables because current-version WRT timings have not
+been rerun for this README.
 
 ### 3. Container and inverse chain
 
 The archive format is a compact `NEIF` container:
 
-| Field | Size | Value in baseline |
-|---|---:|---:|
+| Field | Size | Meaning |
+|---|---:|---|
 | Magic `NEIF` | 4 B | `NEIF` |
-| `side_len` (u64 LE) | 8 B | 9,404,195 |
-| `n` streams (u32 LE) | 4 B | 2 (general: 1..64) |
-| MCM archive length 0 (u64 LE) | 8 B | 68,582,480 |
-| MCM archive length 1 (u64 LE) | 8 B | 62,619,777 |
-| … n archive lengths | 8 B each | one per stream |
-| MCM archive 0 | 68,582,480 B | |
-| MCM archive 1 | 62,619,777 B | |
-| **Total** | **131,202,289 B** | |
+| `side_len` (u64 LE) | 8 B | Combined side-block length |
+| `n` streams (u32 LE) | 4 B | 1..64; default split 1 stores one stream |
+| Archive lengths | 8 B each | One u64 LE length per stream |
+| MCM archives | variable | Concatenated stream archives; default split-1 total is 129,480,905 B |
 
 Decode reads `N` from the payload, runs `N` MCM helpers in parallel,
 concatenates the recovered 806,500,554-byte stream, splits off the two side
@@ -424,9 +318,9 @@ MCM decode ×N
 The default non-NEIF binary is a fast multi-mode compressor built from the same
 codebase. It auto-selects a path for the input and ships with optimized BWT/QLFC,
 dictionary/WRT, record-filter, PPMd, context-mixing, and related modes. Its
-current full-enwik9 result is **160,759,570 B archive / 161,551,505 B total**,
-with **38.58 s encode** (25.92 MB/s) and **12.86 s decode** (77.76 MB/s), peak
-RSS 7.47 / 4.94 GB. The fast path is intentionally separate from
+current full-enwik9 result is **160,759,570 B archive**, with **34.41 s encode**
+and **9.54 s decode**, and max RSS 7,474,688 / 4,947,872 KB. The fast path is
+intentionally separate from
 the max research branch; do not compare its ratio to the NEIF path without
 noting the time budget difference.
 
@@ -458,8 +352,8 @@ Minimum host requirements for the reference measurements:
   The bundled MCM 0.84 helper is a static generic x86-64 binary; the legacy
   MCM 0.83 helper is dynamically linked and may need rebuilding on older
   distros from `src/third_party/mcm083/upstream/`.
-- RAM: about 6.3 GB per MCM helper — 16 GB for split 2, 32 GB for split 4,
-  64 GB for split 8 (recommended with headroom)
+- RAM: multi-GB per MCM helper — plan for 16 GB with split 2, 32 GB with
+  split 4, and 64 GB with split 8 (recommended with headroom)
 - `g++`/`gcc` and `make`; `make neif` uses `clang++` if present and falls back
   to `g++` (override with `NEIF_CXX=...`); `make` builds for the host CPU
   (`-march=native`)
@@ -530,10 +424,9 @@ asset lookup is relative to the current directory or executable; no developer
 home path is hardcoded.
 
 Portability check: a clean copy built with the `g++` fallback wrapper decoded
-the existing 131,202,289 B NEIF archive to the 1,000,000,000 B enwik9 output in
-**4:46.76** (rebuilt helper, ~6.31 GB RSS). `scripts/split_stream.cpp`
-round-tripped splits 1 and 2 from a different working directory with no
-environment overrides.
+an existing NEIF archive to the full 1,000,000,000 B enwik9 output byte-exact.
+`scripts/split_stream.cpp` round-tripped splits 1 and 2 from a different
+working directory with no environment overrides.
 
 ### Run
 
@@ -581,49 +474,27 @@ The route, in order:
    first round-trip discipline.
 2. **v0.5–v1.4: build the feature suite and the fast path.** Logistic mixing,
    MTF/RLE, PPMd, and MCM 0.84 modes were integrated behind one CLI. The
-   `compressonium c` fast path settled at 160.76 MB full enwik9.
+   `compressonium c` fast path became the separate high-speed branch.
 3. **v1.5–v2.2: learn that preprocessing is a first-class model.** fx2 WRT,
    the cmix-neif WRT dictionary, numeric/URL and census number rules, and
-   revision-field prediction steadily moved the max path from 157 MB toward
-   156 MB while teaching the project where byte-domain context helps and where
+   revision-field prediction showed where byte-domain context helps and where
    it fights the transform.
 4. **v2.3–v2.6: make context mixing practical.** MCM 0.83 max mode, then MCM
-   0.84 with two parallel streams, cut the archive from 144.9 MB to 140.1 MB
-   while staying below 600 s decode. The 80/20 split trade-off was measured and
-   rejected in favor of 50/50.
+   0.84 with parallel streams, showed that splitting buys decode speed. The
+   80/20 split trade-off was measured and rejected in favor of 50/50.
 5. **v2.7–v2.7.1: NEIF and the big drop.** Feeding the top-6 cmix-neif
-   preprocessing stream (797 MB ready + census sides) into two parallel MCM
-   0.84 helpers delivered **131.24 MB** at **379.52 s** decode, later UPX-packed.
+   preprocessing stream (ready stream + census sides) into parallel MCM 0.84
+   helpers established the NEIF max-path architecture.
 6. **Commit `5b63cb8`: FLZ-inspired tabular modeling.** A line/column/above-byte
-   context gated to tabular lines improved MCM's Bracket model and brought the
-   baseline to **131,202,289 B**. A performance pass brought decode to
-   **350.10 s**.
+   context gated to tabular lines improved MCM's Bracket model and laid the
+   groundwork for the current default path.
 7. **Research beyond the baseline.** The repository's bandit-search doctrine
    (`research/bandit-search-doctrine.md`) and experiment log record the arms
    that did *not* unseat the baseline: full-prep9 under MCM, the GLN2 two-layer
    mixer (a slice win that regressed on full enwik9), PPMd/page additions that
-   exceeded the 600 s budget at two streams, and a combined v11 BWT/MTF/range
-   coder (168.0 MB, slower and larger than MCM). These are preserved
+   exceeded the decode-time budget at two streams, and a combined v11
+   BWT/MTF/range coder that was slower and larger than MCM. These are preserved
    as evidence, not hidden.
-
-### Selected milestones
-
-| Tag / commit | Milestone | Full enwik9 archive | Decode |
-|---|---|---:|---:|
-| `compressonium-v1.4-v3-winners` | Feature-suite fast path | 160,759,570 B | 14.37 s |
-| `compressonium-v1.5-fx2-wrt` | fx2-cmix WRT preprocessing | 157,387,238 B | 54.08 s |
-| `compressonium-v1.6-neif-wrt` | cmix-neif WRT preprocessor | 157,233,636 B | 38.11 s |
-| `compressonium-v1.8-numeric-url` | Numeric/URL transform | 156,994,584 B | 35.74 s |
-| `compressonium-v2.0-census-rules` | Census number rules | 156,541,468 B | 44.21 s |
-| `compressonium-v2.2-idfields` | Revision-field prediction | 156,034,494 B | 48.68 s |
-| `compressonium-v2.3-mcm083` | MCM 0.83 max backend | 144,855,306 B | 467.99 s |
-| `compressonium-v2.4-top44-fields` | Top-44 fields + wiki echo + MCM 0.83 | 143,517,952 B | 470.83 s |
-| `compressonium-v2.5-mcm084par2` | Two-stream MCM 0.84 | 140,878,802 B | 358.22 s |
-| `compressonium-v2.6-mcm084-8020` | 80/20 split experiment | 140,145,244 B | 555.38 s |
-| `compressonium-v2.7-neif` | Top-6 NEIF + 50/50 MCM 0.84 | 131,241,269 B | 385.82 s |
-| `compressonium-v2.7.1-neif-upx` | UPX-packed NEIF wrapper | 131,241,269 B | 379.52 s |
-| `5b63cb8` | FLZ-inspired BracketModel | **131,202,289 B** | **350.10 s** |
-| `3b220e3` | Current baseline (research log head) | **131,202,289 B** | **350.10 s** |
 
 The full decision trail — including failed arms, fixed-slice scores, RSS, and
 why each arm was killed or kept — lives in
@@ -640,9 +511,9 @@ in [`research/bandit-search-doctrine.md`](research/bandit-search-doctrine.md).
 - **Interpretability over magic.** The architecture is deliberately decomposed
   into preprocessing, context inputs, mixer, entropy coder, and inverse chain,
   so each change can be measured independently.
-- **Hardware-aware, not hardware-exotic.** The baseline uses two ordinary CPU
-  cores and about 12.6 GB total RSS for both MCM helpers. It does not require a
-  GPU, a cluster, or a downloaded model.
+- **Hardware-aware, not hardware-exotic.** The default split 1 runs on one
+  ordinary CPU core with multi-GB RAM; higher split counts trade RAM for
+  parallel speed. It does not require a GPU, a cluster, or a downloaded model.
 
 ## License and third-party attribution
 
@@ -685,25 +556,23 @@ here.
 
 ## Status
 
-**Baseline locked:** `3b220e3f2a` — archive **131,202,289 B**, decode
-**350.10 s**, **131,502,277 B** including decompressor assets.
+**Current version:** the default max path is split 1 with archive
+**129,480,905 B**. Current assets are the NEIF wrapper (221,348 B) plus MCM
+helper (852,448 B) = **1,073,796 B**, giving **130,554,701 B** for archive +
+assets. Latest full-wrapper decode verification is running and the split-1
+encode timing has not been rerun for this build, so no split-1 timings are
+claimed here. The fast path is verified at **160,759,570 B**, 34.41 s encode,
+and 9.54 s decode on full enwik9.
 
-**2026-12-25 extension:** default split 1 (single core, best compression),
-optional encoder-side `--splits N`, archive-driven decoding, portable
-helper/asset lookup and compiler fallback, and `MADV_HUGEPAGE`-backed MCM
-tables. For `N > 1`, communicating splits are the default; split 3 lands at
-**130,139,272 B** archive, **278.61 s** decode (full pipeline, exact enwik9
-output) and 366.67 s encode. The rebuilt MCM 0.84 helper is statically linked,
-**825,768 B**, SHA-256
-`3daa48a297ad611d2631dea5952ca0b72e18fbc39350d7525925b39723e50593`;
-existing split-1 and classic split-2 archives remain compatible. A `g++`
-fallback build of the NEIF wrapper decodes the locked archive, `make test`
-passes, and split counts 1/2/4/8 were verified on fixed slices (4/8 also on the
-full 806,500,554 B combined stream; split 3 full pipeline verified on enwik9).
+Experimental **CMS5 split 4** (`--splits 4`) reaches **129,468,520 B**,
+**130,542,316 B** with assets, and full raw enwik9 encode **427.29 s (7:07.29)**
+/ decode **317.47 s (5:17.47)** byte-exact. It is not the default: its decode
+exceeds the +10% speed spread, and the expanded assets offset the 12,385 B
+archive saving.
 
 **Open research target:** ≤110 MB compressed enwik9 with ≤600 s decompression.
 The current plateau is honest: MCM + NEIF preprocessing is a strong, fast,
-interpretable max path, but closing the remaining ~21 MB requires a materially
+interpretable max path, but closing the remaining gap requires a materially
 stronger model or backend rather than another small filter. The experiment log
 is the map for that next climb.
 
