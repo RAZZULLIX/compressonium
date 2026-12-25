@@ -37,11 +37,12 @@ bytes**, compressed in **38.58 s**, decompressed in **12.86 s**.
 
 Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux x86-64.
 
-> **2026-12-25 extension:** the max backend now accepts an encoder-side
-> `--splits N` argument (the decoder reads `N` from the archive), and MCM's
-> multi-GB hash tables now request transparent huge pages (`mmap` +
-> `MADV_HUGEPAGE`). The baseline measurements above remain the `3b220e3`
-> reference; see the split and huge-page tables below.
+> **2026-12-25 extension:** the max backend now defaults to **split 1** (single
+> core, best compression) and accepts an optional encoder-side `--splits N`
+> argument (the decoder reads `N` from the archive). MCM's multi-GB hash tables
+> now request transparent huge pages (`mmap` + `MADV_HUGEPAGE`). The baseline
+> measurements above remain the `3b220e3` reference; see the split and huge-page
+> tables below.
 
 | Metric | Max path (`enwik9`) |
 |---|---:|
@@ -125,10 +126,12 @@ The combined stream is split into `N` equal contiguous chunks and compressed by
 mcm-text -x11 data.bin archive.mcm
 ```
 
-The encoder selects `N` with `--splits N` or `COMPRESSONIUM_SPLITS` (default
-`2`). **Decoding has no split option:** the payload stores the stream count and
-each stream length, and the decoder launches exactly that many helpers.
-Existing two-stream archives decode unchanged.
+The encoder selects `N` with `--splits N` or `COMPRESSONIUM_SPLITS`. The
+default is **`N=1`** — one stream, single core, best compression. Higher split
+counts are optional speed/RAM tradeoffs. **Decoding has no split option:** the
+payload stores the stream count and each stream length, and the decoder
+launches exactly that many helpers. Existing two-stream archives decode
+unchanged.
 
 `-x11` selects the max context-mixing profile with memory level 11 (~4 GB hash
 table plus model state; measured helper RSS ≈6.3 GB). The text profile uses 13
@@ -274,7 +277,9 @@ Minimum host requirements for the reference measurements:
   `-march=x86-64-v3 -mtune=znver2` and requires **AVX2 + FMA** and
   **glibc ≥ 2.34**; on older CPUs or distros rebuild it from
   `src/third_party/cmixneif/upstream/` with this machine's tools/flags.
-  The bundled MCM helpers are generic x86-64 statically linked binaries.
+  The bundled MCM 0.84 helper is a static generic x86-64 binary; the legacy
+  MCM 0.83 helper is dynamically linked and may need rebuilding on older
+  distros from `src/third_party/mcm083/upstream/`.
 - RAM: about 6.3 GB per MCM helper — 16 GB for split 2, 32 GB for split 4,
   64 GB for split 8 (recommended with headroom)
 - `g++`/`gcc` and `make`; `make neif` uses `clang++` if present and falls back
@@ -357,7 +362,7 @@ environment overrides.
 ./build/compressonium c input.bin archive.cmp
 ./build/compressonium d archive.cmp restored.bin
 
-# Max NEIF path (default splits = 2)
+# Max NEIF path (default splits = 1, best compression)
 ./build/compressonium.neif c /path/to/enwik9 archive.neif
 ./build/compressonium.neif d archive.neif restored.enwik9
 
@@ -501,12 +506,13 @@ here.
 **Baseline locked:** `3b220e3f2a` — archive **131,202,289 B**, decode
 **350.10 s**, exact SHA-256, **131,502,277 B** including decompressor assets.
 
-**2026-12-25 extension:** encoder-side `--splits N`, archive-driven decoding,
-portable helper/asset lookup and compiler fallback, and `MADV_HUGEPAGE`-backed
-MCM tables. The rebuilt MCM helper is **196,476 B** (SHA-256
-`411e4de5560bda9c948fa90c5973959cd422853f151514be6c1c916e6acdb159`);
-the archive bitstream, model, and split-2 default remain compatible with the
-locked baseline. A `g++` fallback build of the NEIF wrapper decodes the locked
+**2026-12-25 extension:** default split 1 (single core, best compression),
+optional encoder-side `--splits N`, archive-driven decoding, portable
+helper/asset lookup and compiler fallback, and `MADV_HUGEPAGE`-backed MCM
+tables. The rebuilt MCM 0.84 helper is statically linked, **795,440 B**
+(SHA-256 `9f1f5f0d725ed10e3a4576af12356aa3e7612580192a89bc17a1a040367b0619`);
+the archive bitstream and existing split-2 archives remain compatible with
+the locked baseline. A `g++` fallback build of the NEIF wrapper decodes the locked
 archive exact, and all split counts 1/2/4/8 round-trip byte-exactly on fixed
 slices (4/8 also on the full 806,500,554 B combined stream).
 

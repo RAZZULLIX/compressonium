@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
         if (!idfields::encode(in, id) || !wiki_echo_ref::encode(id, we)) {
             cerr << "max transform encode failed\n"; return 1;
         }
-        bool ok = mode == 35 ? mcm084p::encode_parallel(we, arc, mcm084p::splits_from_env(2)) : helper083_run(we, arc, false);
+        bool ok = mode == 35 ? mcm084p::encode_parallel(we, arc, mcm084p::splits_from_env(1)) : helper083_run(we, arc, false);
         if (!ok) { cerr << "max backend encode failed\n"; return 1; }
         out.insert(out.end(), {'C','M','P','3'});
         out.push_back((uint8_t)mode);

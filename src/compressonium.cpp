@@ -224,7 +224,7 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
    vector<uint8_t> id, we;
    if (!idfields::encode(in, id)) { cerr << "identity encode failed\n"; exit(1); }
    if (!wiki_echo_ref::encode(id, we)) { cerr << "wiki echo encode failed\n"; exit(1); }
-    if (!mcm084p::encode_parallel(we, payload, mcm084p::splits_from_env(2))) { cerr << "mcm084 fl encode failed\n"; exit(1); }
+    if (!mcm084p::encode_parallel(we, payload, mcm084p::splits_from_env(1))) { cerr << "mcm084 fl encode failed\n"; exit(1); }
  } else {
         cerr << "unsupported encode mode\n";
         exit(1);

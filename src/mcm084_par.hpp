@@ -87,7 +87,7 @@ static inline bool parse_splits(const string& s, uint32_t& out) {
     return true;
 }
 
-static inline uint32_t splits_from_env(uint32_t fallback = 2) {
+static inline uint32_t splits_from_env(uint32_t fallback = 1) {
     const char* env = getenv("COMPRESSONIUM_SPLITS");
     if (!env || !*env) return fallback;
     uint32_t v = fallback;
@@ -98,8 +98,8 @@ static inline uint32_t splits_from_env(uint32_t fallback = 2) {
     return v;
 }
 
-// Encoder-side split count. The decoder always reads the split count from the
-// archive header; there is no decoder-side split option.
+// Encoder-side split count. Default is 1 (best compression); the decoder
+// always reads the split count from the archive header and has no split option.
 static inline bool encode_parallel(const vector<uint8_t>& in, vector<uint8_t>& payload,
                                    uint32_t splits, const char* enc_args = "-x11 ") {
     if (splits < 1 || splits > kMaxSplits) return false;

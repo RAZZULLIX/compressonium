@@ -16,7 +16,12 @@ flags=(-w -O3 -std=gnu++11 -msse2 -DNDEBUG -D_FILE_OFFSET_BITS=64 -fpermissive
 for u in Archive Huffman MCM Memory Util Compressor File LZ Tests; do
   "$CXX" "${flags[@]}" -c "$u.cpp" -o "$u.o"
 done
-"$CXX" -s -Wl,--gc-sections -o "$here/mcm-text" ./*.o -lpthread
+# Prefer a statically linked helper so the shipped binary is not tied to the
+# build host's glibc/libstdc++. Fall back to dynamic linking if static libs
+# are unavailable.
+if ! "$CXX" -static -s -Wl,--gc-sections -o "$here/mcm-text" ./*.o -lpthread 2>/dev/null; then
+  "$CXX" -s -Wl,--gc-sections -o "$here/mcm-text" ./*.o -lpthread
+fi
 if command -v upx >/dev/null 2>&1; then
   upx --best -q "$here/mcm-text" >/dev/null
 fi

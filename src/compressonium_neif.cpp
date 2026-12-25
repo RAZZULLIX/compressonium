@@ -137,7 +137,7 @@ static bool decode_neif(const string& input, const string& output) {
 }
 int main(int argc, char** argv) {
     vector<string> pos;
-    uint32_t splits = mcm084p::splits_from_env(2);
+    uint32_t splits = mcm084p::splits_from_env(1);
     bool splits_cli = false;
     for (int i = 1; i < argc; ++i) {
         string a = argv[i];

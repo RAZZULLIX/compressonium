@@ -33,12 +33,14 @@ copyright notices retained in the source headers.
 - Pinned helpers and corresponding source:
   - `src/third_party/mcm083/mcm-text` — legacy MCM 0.83 helper, UPX-packed,
     SHA-256 `5b5b182af38c9f66d64b584e1e781023548a283b517f8accdd51ab9f36efa9e8`.
+    The unpacked helper is dynamically linked against glibc/libstdc++; on older
+    distros rebuild it from the included MCM 0.83 source.
     Corresponding MCM 0.83 source snapshot is included under
     `src/third_party/mcm083/upstream/` (upstream MCM commit
     `02b4e7d50a39f94d17ab3bf3d49a597a10b1f4a1`, with its `COPYING`).
-  - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, UPX-packed
-    (196,476 B), SHA-256
-    `411e4de5560bda9c948fa90c5973959cd422853f151514be6c1c916e6acdb159`.
+  - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, statically linked
+    generic x86-64, UPX-packed (795,440 B), SHA-256
+    `9f1f5f0d725ed10e3a4576af12356aa3e7612580192a89bc17a1a040367b0619`.
     Corresponding modified source is `src/third_party/mcm/`;
     build recipe: `src/third_party/mcm084/build.sh`.
 - Compressonium modifications in `src/third_party/mcm/`:
