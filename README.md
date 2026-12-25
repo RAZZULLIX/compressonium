@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/enwik9-131%2C202%2C289%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/ratio-13.12%25-0b7285?style=flat-square" alt="Archive ratio">
-  <img src="https://img.shields.io/badge/decode-350.10%20s-2b8a3e?style=flat-square" alt="Decode time">
+  <img src="https://img.shields.io/badge/enwik9-129%2C480%2C905%20B-0b7285?style=flat-square" alt="enwik9 archive size">
+  <img src="https://img.shields.io/badge/ratio-12.95%25-0b7285?style=flat-square" alt="Archive ratio">
+  <img src="https://img.shields.io/badge/decode-484.11%20s-2b8a3e?style=flat-square" alt="Decode time">
   <img src="https://img.shields.io/badge/round--trip-SHA--256%20exact-2b8a3e?style=flat-square" alt="Exact round trip">
 </p>
 
@@ -18,11 +18,14 @@ mixers, entropy coders, and full-enwik9 engineering. It keeps the experiments,
 the benchmark harness, the negative results, and the winning production path in
 the same repository.
 
-The current maximum-compression path turns the 1,000,000,000-byte `enwik9`
-benchmark into a **131,202,289-byte archive** — **13.12%** of the input, or about
-**1.05 bits per byte** — and decompresses it **byte-exactly in 350.10 seconds**
-on the reference machine. The fast path is a different animal: **160,759,570
-bytes**, compressed in **38.58 s**, decompressed in **12.86 s**.
+The current maximum-compression path defaults to a **single unsplit MCM stream**
+and turns the 1,000,000,000-byte `enwik9` benchmark into a
+**129,480,905-byte archive** — **12.95%** of the input, or about **1.04 bits per
+byte**. The single-stream MCM core decodes **byte-exactly in 484.11 s (8:04)**
+with transparent huge pages on the reference machine. The locked two-stream
+baseline (`3b220e3`) was 131,202,289 bytes with a 350.10 s full-pipeline decode.
+The fast path is a different animal: **160,759,570 bytes**, compressed in
+**38.58 s**, decompressed in **12.86 s**.
 
 > This repository is a working research codebase, not a product fork. The
 > benchmark target that drove the work — **≤110 MB archive and ≤600 s decode**
@@ -32,8 +35,15 @@ bytes**, compressed in **38.58 s**, decompressed in **12.86 s**.
 
 | Route | Archive | Decompressor assets | Archive + assets | Encode | Decode | Exact |
 |---|---:|---:|---:|---:|---:|---|
-| **Max** — `compressonium.neif` | **131,202,289 B** | 299,988 B | **131,502,277 B** | 455.96 s | **350.10 s** | yes |
+| **Max (default, split 1)** — `compressonium.neif` | **129,480,905 B** | 955,084 B | **130,435,989 B** | 622.87 s* | **484.11 s*** | yes |
+| **Max baseline (split 2)** — `3b220e3` | 131,202,289 B | 299,988 B | 131,502,277 B | 455.96 s | 350.10 s | yes |
 | **Fast** — `compressonium c` | **160,759,570 B** | 791,935 B | **161,551,505 B** | 38.58 s | **12.86 s** | yes |
+
+\* Default single-stream max path: archive and full-stream round-trip are exact;
+Encode is the MCM-stage measurement before huge-page integration, and Decode is
+the MCM-stage measurement with huge pages (`MADV_HUGEPAGE`). The NEIF wrapper's
+preprocessing and inverse-chain add wall time on top of the MCM stage. The
+split-2 baseline row is the committed full-pipeline reference (`3b220e3`).
 
 Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux x86-64.
 
@@ -44,7 +54,7 @@ Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 
 > measurements above remain the `3b220e3` reference; see the split and huge-page
 > tables below.
 
-| Metric | Max path (`enwik9`) |
+| Metric | Baseline split-2 max path (`enwik9`) |
 |---|---:|
 | Archive SHA-256 | `7ef1e4f00964c81d39a57511d054d27bff848ac96f99977f2baa88f17587ecc4` |
 | Input / restored SHA-256 | `159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc` |
