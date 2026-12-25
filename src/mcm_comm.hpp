@@ -76,23 +76,7 @@ static inline bool run_helper(const string& helper, const string& dir, const vec
     return rc == 0;
 }
 
-static inline bool file_prefix_equal(const string& a, const string& b, uint64_t n) {
-    ifstream fa(a, ios::binary), fb(b, ios::binary);
-    if (!fa || !fb) return false;
-    vector<char> ba(1 << 20), bb(1 << 20);
-    uint64_t left = n;
-    while (left > 0) {
-        size_t want = (size_t)min<uint64_t>(left, ba.size());
-        fa.read(ba.data(), (streamsize)want);
-        fb.read(bb.data(), (streamsize)want);
-        if ((size_t)fa.gcount() != want || (size_t)fb.gcount() != want) return false;
-        if (memcmp(ba.data(), bb.data(), want) != 0) return false;
-        left -= want;
-    }
-    return true;
-}
-
-// primer_mb < 0: automatic budget (about 8% speed overhead for the requested split count).
+// primer_mb < 0: automatic budget targeting 0.52 * L per-worker raw work.
 // primer_mb == 0: classic independent split payload (returns false so caller uses legacy path).
 static inline bool encode_comm(const vector<uint8_t>& in, vector<uint8_t>& payload,
                                uint32_t splits, int64_t primer_mb) {
@@ -186,17 +170,30 @@ static inline bool encode_comm(const vector<uint8_t>& in, vector<uint8_t>& paylo
         if (!read_file_vec(H("h" + to_string(i) + ".bin"), h) || h != hdr_bytes) { cleanup(); return false; }
     }
 
-    uint64_t p_len = 0;
+    uint64_t p_len = 0, b0_len = 0;
     if (!file_size(H("t.filtered"), p_len) || p_len == 0) { cleanup(); return false; }
-    if (!file_prefix_equal(H("b0.filtered"), H("t.filtered"), p_len)) { cleanup(); return false; }
+    if (!file_size(H("b0.filtered"), b0_len) || b0_len == 0) { cleanup(); return false; }
+    // The dictionary filter is a streaming word coder; at the T|A0 boundary a
+    // flushed standalone T can differ by a few bytes from the actual prefix of
+    // b0.  Use the true b0 prefix so encoder and decoder states always match.
+    if (p_len >= b0_len) p_len = b0_len - 1;
+    if (p_len == 0) { cleanup(); return false; }
 
-    // Header prime for non-first chunks: H || filtered(T).
+    // Header prime for non-first chunks: H || prefix(b0.filtered, p_len).
     if (!write_slice(H("prime_ht.bin"), hdr_bytes, 0, hdr_bytes.size())) { cleanup(); return false; }
     {
-        ifstream tf(H("t.filtered"), ios::binary);
+        ifstream b0(H("b0.filtered"), ios::binary);
         ofstream pf(H("prime_ht.bin"), ios::binary | ios::app);
-        if (!tf || !pf) { cleanup(); return false; }
-        pf << tf.rdbuf();
+        if (!b0 || !pf) { cleanup(); return false; }
+        vector<char> buf(1 << 20);
+        uint64_t left = p_len;
+        while (left > 0) {
+            size_t want = (size_t)min<uint64_t>(left, buf.size());
+            b0.read(buf.data(), (streamsize)want);
+            if ((size_t)b0.gcount() != want) { cleanup(); return false; }
+            pf.write(buf.data(), (streamsize)want);
+            left -= want;
+        }
         if (!pf.good()) { cleanup(); return false; }
     }
 

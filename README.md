@@ -279,9 +279,9 @@ from the `CMS1` payload magic and needs no options.
 Because primer bytes must be replayed by every worker, the communicating
 archive cannot be byte-identical to split 1: the remaining gap is the
 warm-up/state difference not paid for in the primer. At the speed target the
-default split 3 archive is within **0.5%** of split 1 while decoding at roughly
-the split-2 speed. Raising `--primer-mb` shrinks the gap monotonically at the
-cost of linear decode time; lowering it buys speed back.
+default split 3 archive is within **0.51%** of split 1 while decoding at
+roughly the split-2 speed. Raising `--primer-mb` shrinks the gap monotonically
+at the cost of linear decode time; lowering it buys speed back.
 
 Full-enwik9 measurements (all exact, full pipeline; classic split-2 reference
 uses the current helper at 257.05 s):
@@ -291,7 +291,7 @@ uses the current helper at 257.05 s):
 | Split 1 (best ratio) | 129,480,905 B | — | 622.87 s* | 484.11 s* | — |
 | Classic split 2, current helper | 131,202,289 B | +1,721,384 B | 455.96 s† | 257.05 s | 0% |
 | **Split 3, default communicating** (`--splits 3`) | **130,139,272 B** | **+658,367 B (+0.51%)** | 366.67 s | **278.61 s** | **+8.4%** |
-| Split 3, `--primer-mb 224` | 130,128,154 B | +647,249 B (+0.50%) | 372.47 s | 282.91 s | +10.1% |
+| Split 3, `--primer-mb 224` (just over 10%) | 130,128,154 B | +647,249 B (+0.50%) | 372.47 s | 282.91 s | +10.1% |
 
 The default split 3 row is the tradeoff landed for the 10-minute budget:
 single-core split 1 remains the ratio winner, classic split 2 remains the fast
@@ -605,11 +605,15 @@ here.
 **2026-12-25 extension:** default split 1 (single core, best compression),
 optional encoder-side `--splits N`, archive-driven decoding, portable
 helper/asset lookup and compiler fallback, and `MADV_HUGEPAGE`-backed MCM
-tables. The rebuilt MCM 0.84 helper is statically linked, **795,440 B**; the
-archive bitstream and existing split-2 archives remain compatible with the
-locked baseline. A `g++` fallback build of the NEIF wrapper decodes the locked
-archive, and all split counts 1/2/4/8 were verified on fixed slices (4/8 also on
-the full 806,500,554 B combined stream).
+tables. For `N > 1`, communicating splits are the default; split 3 lands at
+**130,139,272 B** archive, **278.61 s** decode (full pipeline, exact enwik9
+output) and 366.67 s encode. The rebuilt MCM 0.84 helper is statically linked,
+**825,768 B**, SHA-256
+`3daa48a297ad611d2631dea5952ca0b72e18fbc39350d7525925b39723e50593`;
+existing split-1 and classic split-2 archives remain compatible. A `g++`
+fallback build of the NEIF wrapper decodes the locked archive, `make test`
+passes, and split counts 1/2/4/8 were verified on fixed slices (4/8 also on the
+full 806,500,554 B combined stream; split 3 full pipeline verified on enwik9).
 
 **Open research target:** ≤110 MB compressed enwik9 with ≤600 s decompression.
 The current plateau is honest: MCM + NEIF preprocessing is a strong, fast,
