@@ -56,6 +56,8 @@ def main() -> int:
     ap.add_argument("--dict", default=str(Path(__file__).resolve().parent.parent / "src" / "third_party" / "fx2wrt" / "english.dic.libbsc"))
     ap.add_argument("--archive", default="/tmp/compressonium_full_enwik9.cmp")
     ap.add_argument("--restored", default="/tmp/compressonium_full_enwik9.out")
+    ap.add_argument("--splits", type=int, default=None,
+                    help="encoder split count for neif mode (decoder reads count from archive)")
     ap.add_argument("input")
     ap.add_argument("--skip-decompress", action="store_true")
     args = ap.parse_args()
@@ -70,7 +72,11 @@ def main() -> int:
         if p.exists():
             p.unlink()
 
-    c_rc, _, c_err, c_t, c_wall = run_timed([args.binary, args.mode, str(inp), str(arc)])
+    enc_cmd = [args.binary, args.mode]
+    if args.mode == "neif" and args.splits is not None:
+        enc_cmd += ["--splits", str(args.splits)]
+    enc_cmd += [str(inp), str(arc)]
+    c_rc, _, c_err, c_t, c_wall = run_timed(enc_cmd)
     if c_rc != 0 or not arc.exists():
         print(f"compression failed rc={c_rc}\n{c_err[-2000:]}", file=sys.stderr)
         return 1
@@ -79,6 +85,7 @@ def main() -> int:
     archive_bytes = arc.stat().st_size
     result = {
         "mode": args.mode,
+        "splits": args.splits if args.mode == "neif" else None,
         "input_bytes": input_bytes,
         "archive_bytes": archive_bytes,
         "ratio": archive_bytes / input_bytes if input_bytes else None,
@@ -116,11 +123,11 @@ def main() -> int:
     if args.mode not in ("cmcm083", "cmcm083fl", "cmcm084fl", "neif"):
         assets.append(Path(args.dict))
     if args.mode in ("cmcm083", "cmcm083fl"):
-        helper = Path("/home/raz/compressonium/compressonium/src/third_party/mcm083/mcm-text")
+        helper = Path(__file__).resolve().parent.parent / "src" / "third_party" / "mcm083" / "mcm-text"
         if helper.is_file():
             assets.append(helper)
     if args.mode in ("cmcm084fl", "neif"):
-        helper = Path("/home/raz/compressonium/compressonium/src/third_party/mcm084/mcm-text")
+        helper = Path(__file__).resolve().parent.parent / "src" / "third_party" / "mcm084" / "mcm-text"
         if helper.is_file():
             assets.append(helper)
     for p in assets:

@@ -7,22 +7,20 @@
 #include <atomic>
 #include <thread>
 #include <filesystem>
+#include "repo_paths.hpp"
 
 namespace mcm084p {
 
 static inline string path() {
-    const char* env = getenv("COMPRESSONIUM_MCM084");
-    if (env && *env) return string(env);
-    const char* cands[] = {
-        "src/third_party/mcm084/mcm-text",
-        "../src/third_party/mcm084/mcm-text",
-        "/home/raz/compressonium/compressonium/src/third_party/mcm084/mcm-text"
-    };
-    for (const char* c : cands) if (access(c, X_OK) == 0) return string(c);
-    return cands[0];
+    return repo_paths::find_executable("COMPRESSONIUM_MCM084",
+        {"src/third_party/mcm084/mcm-text",
+         "../src/third_party/mcm084/mcm-text",
+         "mcm084/mcm-text"},
+        "src/third_party/mcm084/mcm-text");
 }
 
-static inline bool run(const vector<uint8_t>& in, vector<uint8_t>& out, bool decompress) {
+static inline bool run(const vector<uint8_t>& in, vector<uint8_t>& out, bool decompress,
+                       const char* enc_args = "-x11 ") {
     static atomic_uint64_t seq{0};
     char tmpl[] = "/tmp/cmpmcm084_XXXXXX";
     char* d = mkdtemp(tmpl);
@@ -39,7 +37,7 @@ static inline bool run(const vector<uint8_t>& in, vector<uint8_t>& out, bool dec
     char resolved[PATH_MAX];
     if (realpath(hp.c_str(), resolved)) hp = resolved;
     string cmd = "cd \"" + dir + "\" && \"" + hp + "\" ";
-    if (!decompress) cmd += "-x11 data.bin archive.mcm ";
+    if (!decompress) { cmd += enc_args; cmd += "data.bin archive.mcm "; }
     else cmd += "d archive.mcm out ";
     cmd += ">/dev/null 2>&1";
     int rc = system(cmd.c_str());
@@ -76,49 +74,105 @@ static inline bool get_u64(const vector<uint8_t>& b, size_t& p, uint64_t& v) {
     return true;
 }
 
-static inline bool encode_parallel2(const vector<uint8_t>& in, vector<uint8_t>& payload) {
-    if (in.size() < 2) return false;
-    size_t mid = in.size() / 2;
-    vector<uint8_t> a(in.begin(), in.begin() + mid);
-    vector<uint8_t> b(in.begin() + mid, in.end());
-    vector<uint8_t> oa, ob;
-    bool ok0 = false, ok1 = false;
-    thread t0([&] { ok0 = run(a, oa, false); });
-    thread t1([&] { ok1 = run(b, ob, false); });
-    t0.join();
-    t1.join();
-    if (!ok0 || !ok1) return false;
-    payload.clear();
-    payload.reserve(20 + oa.size() + ob.size());
-    put_u32(payload, 2);
-    put_u64(payload, (uint64_t)oa.size());
-    put_u64(payload, (uint64_t)ob.size());
-    payload.insert(payload.end(), oa.begin(), oa.end());
-    payload.insert(payload.end(), ob.begin(), ob.end());
+static constexpr uint32_t kMaxSplits = 64;
+
+static inline bool parse_splits(const string& s, uint32_t& out) {
+    if (s.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    unsigned long v = strtoul(s.c_str(), &end, 10);
+    if (errno || end == s.c_str() || *end != '\0') return false;
+    if (v < 1 || v > kMaxSplits) return false;
+    out = (uint32_t)v;
     return true;
 }
 
-static inline bool decode_parallel2(const vector<uint8_t>& payload, vector<uint8_t>& out) {
+static inline uint32_t splits_from_env(uint32_t fallback = 2) {
+    const char* env = getenv("COMPRESSONIUM_SPLITS");
+    if (!env || !*env) return fallback;
+    uint32_t v = fallback;
+    if (!parse_splits(env, v)) {
+        cerr << "mcm084: ignoring invalid COMPRESSONIUM_SPLITS=" << env << "\n";
+        return fallback;
+    }
+    return v;
+}
+
+// Encoder-side split count. The decoder always reads the split count from the
+// archive header; there is no decoder-side split option.
+static inline bool encode_parallel(const vector<uint8_t>& in, vector<uint8_t>& payload,
+                                   uint32_t splits, const char* enc_args = "-x11 ") {
+    if (splits < 1 || splits > kMaxSplits) return false;
+    if (in.size() < splits) return false;
+    vector<vector<uint8_t>> outs(splits);
+    if (splits == 1) {
+        if (!run(in, outs[0], false, enc_args)) return false;
+    } else {
+        vector<size_t> offsets(splits + 1, 0);
+        const size_t base = in.size() / splits;
+        const size_t rem = in.size() % splits;
+        for (uint32_t i = 0; i < splits; ++i) {
+            offsets[i + 1] = offsets[i] + base + (i < rem ? 1 : 0);
+        }
+        vector<char> ok(splits, 0);
+        vector<thread> threads;
+        threads.reserve(splits);
+        for (uint32_t i = 0; i < splits; ++i) {
+            threads.emplace_back([&, i] {
+                vector<uint8_t> chunk(in.begin() + offsets[i], in.begin() + offsets[i + 1]);
+                ok[i] = run(chunk, outs[i], false, enc_args) ? 1 : 0;
+            });
+        }
+        for (auto& t : threads) t.join();
+        for (char v : ok) if (!v) return false;
+    }
+    uint64_t total = 4 + 8ull * splits;
+    for (const auto& o : outs) total += o.size();
+    payload.clear();
+    payload.reserve((size_t)total);
+    put_u32(payload, splits);
+    for (const auto& o : outs) put_u64(payload, (uint64_t)o.size());
+    for (const auto& o : outs) payload.insert(payload.end(), o.begin(), o.end());
+    return true;
+}
+
+static inline bool decode_parallel(const vector<uint8_t>& payload, vector<uint8_t>& out) {
     size_t p = 0;
     uint32_t n = 0;
-    uint64_t l0 = 0, l1 = 0;
-    if (!get_u32(payload, p, n) || n != 2) return false;
-    if (!get_u64(payload, p, l0) || !get_u64(payload, p, l1)) return false;
-    if (l0 > payload.size() - p || l1 > payload.size() - p - (size_t)l0) return false;
-    vector<uint8_t> a(payload.begin() + p, payload.begin() + p + (size_t)l0);
-    p += (size_t)l0;
-    vector<uint8_t> b(payload.begin() + p, payload.begin() + p + (size_t)l1);
-    vector<uint8_t> oa, ob;
-    bool ok0 = false, ok1 = false;
-    thread t0([&] { ok0 = run(a, oa, true); });
-    thread t1([&] { ok1 = run(b, ob, true); });
-    t0.join();
-    t1.join();
-    if (!ok0 || !ok1) return false;
+    if (!get_u32(payload, p, n) || n < 1 || n > kMaxSplits) return false;
+    const size_t header_end = 4 + 8ull * n;
+    if (header_end > payload.size()) return false;
+    vector<uint64_t> lens(n, 0);
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!get_u64(payload, p, lens[i])) return false;
+        if (lens[i] > payload.size() - p) return false;
+        if (total > UINT64_MAX - lens[i]) return false;
+        total += lens[i];
+    }
+    if (total != (uint64_t)(payload.size() - p)) return false;
+    vector<vector<uint8_t>> ins(n), outs(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        ins[i].assign(payload.begin() + p, payload.begin() + p + (size_t)lens[i]);
+        p += (size_t)lens[i];
+    }
+    if (n == 1) {
+        if (!run(ins[0], outs[0], true)) return false;
+    } else {
+        vector<char> ok(n, 0);
+        vector<thread> threads;
+        threads.reserve(n);
+        for (uint32_t i = 0; i < n; ++i) {
+            threads.emplace_back([&, i] { ok[i] = run(ins[i], outs[i], true) ? 1 : 0; });
+        }
+        for (auto& t : threads) t.join();
+        for (char v : ok) if (!v) return false;
+    }
     out.clear();
-    out.reserve(oa.size() + ob.size());
-    out.insert(out.end(), oa.begin(), oa.end());
-    out.insert(out.end(), ob.begin(), ob.end());
+    size_t out_size = 0;
+    for (const auto& o : outs) out_size += o.size();
+    out.reserve(out_size);
+    for (const auto& o : outs) out.insert(out.end(), o.begin(), o.end());
     return true;
 }
 

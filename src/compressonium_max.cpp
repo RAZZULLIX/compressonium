@@ -6,15 +6,11 @@
 using namespace std;
 
 static string mcm083_path() {
-    const char* env = getenv("COMPRESSONIUM_MCM083");
-    if (env && *env) return string(env);
-    const char* cands[] = {
-        "src/third_party/mcm083/mcm-text",
-        "../src/third_party/mcm083/mcm-text",
-        "/home/raz/compressonium/compressonium/src/third_party/mcm083/mcm-text"
-    };
-    for (const char* c : cands) if (access(c, X_OK) == 0) return string(c);
-    return cands[0];
+    return repo_paths::find_executable("COMPRESSONIUM_MCM083",
+        {"src/third_party/mcm083/mcm-text",
+         "../src/third_party/mcm083/mcm-text",
+         "mcm083/mcm-text"},
+        "src/third_party/mcm083/mcm-text");
 }
 static bool helper083_run(const vector<uint8_t>& in, vector<uint8_t>& out, bool decomp) {
     static atomic_uint64_t seq{0};
@@ -56,7 +52,7 @@ int main(int argc, char** argv) {
         if (!idfields::encode(in, id) || !wiki_echo_ref::encode(id, we)) {
             cerr << "max transform encode failed\n"; return 1;
         }
-        bool ok = mode == 35 ? mcm084p::encode_parallel2(we, arc) : helper083_run(we, arc, false);
+        bool ok = mode == 35 ? mcm084p::encode_parallel(we, arc, mcm084p::splits_from_env(2)) : helper083_run(we, arc, false);
         if (!ok) { cerr << "max backend encode failed\n"; return 1; }
         out.insert(out.end(), {'C','M','P','3'});
         out.push_back((uint8_t)mode);
@@ -72,7 +68,7 @@ int main(int argc, char** argv) {
         uint64_t want = 0;
         for (int i = 0; i < 8; ++i) want |= (uint64_t)in[5 + i] << (8 * i);
         vector<uint8_t> arc(in.begin() + 13, in.end()), we, id;
-        bool ok = mode == 35 ? mcm084p::decode_parallel2(arc, we) : helper083_run(arc, we, true);
+        bool ok = mode == 35 ? mcm084p::decode_parallel(arc, we) : helper083_run(arc, we, true);
         if (!ok || !wiki_echo_ref::decode(we, id) || !idfields::decode(id, out)) {
             cerr << "max decode failed\n"; return 1;
         }

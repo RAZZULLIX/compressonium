@@ -1,6 +1,7 @@
 #pragma once
 #include <bits/stdc++.h>
 #include <unistd.h>
+#include "repo_paths.hpp"
 #include "third_party/fx2wrt/preprocessor.h"
 #include "libbsc_backend.hpp"
 
@@ -8,21 +9,14 @@
 // (GPLv3, vendored under src/third_party/fx2wrt). The dictionary is stored as
 // a decompressor-side asset (src/third_party/fx2wrt/english.dic.libbsc).
 static inline string wrt_dict_path() {
-    const char* env = getenv("COMPRESSONIUM_FX2_DICT");
-    if (env && *env) return string(env);
-    const char* cands[] = {
-        "src/third_party/fx2wrt/english.dic.libbsc",
-        "../src/third_party/fx2wrt/english.dic.libbsc",
-        "/home/raz/compressonium/compressonium/src/third_party/fx2wrt/english.dic.libbsc",
-        "src/third_party/fx2wrt/english.dic",
-        "../src/third_party/fx2wrt/english.dic",
-        "/home/raz/compressonium/compressonium/src/third_party/fx2wrt/english.dic"
-    };
-    for (const char* c : cands) {
-        FILE* f = fopen(c, "rb");
-        if (f) { fclose(f); return string(c); }
-    }
-    return cands[0];
+    return repo_paths::find_readable("COMPRESSONIUM_FX2_DICT",
+        {"src/third_party/fx2wrt/english.dic.libbsc",
+         "../src/third_party/fx2wrt/english.dic.libbsc",
+         "fx2wrt/english.dic.libbsc",
+         "src/third_party/fx2wrt/english.dic",
+         "../src/third_party/fx2wrt/english.dic",
+         "fx2wrt/english.dic"},
+        "src/third_party/fx2wrt/english.dic.libbsc");
 }
 static inline FILE* wrt_open_dict() {
     string p = wrt_dict_path();

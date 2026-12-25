@@ -1,8 +1,10 @@
 # Third-party notices and attributions
 
-Compressonium is distributed as a combined work under the **GNU General Public
-License, version 3.0 or later** (GPL-3.0-or-later; `LICENSE` contains the GPLv3
-text). The components below remain under their respective licenses; all are
+Compressonium original code is Copyright (c) 2026 **LABORATORI RAZZULLIX**
+(<https://laboratorirazzullix.it>) and is distributed as a combined work under
+the **GNU General Public License, version 3.0 or later** (GPL-3.0-or-later;
+`LICENSE` contains the GPLv3 text, `NOTICE` records the project notice). The
+components below remain under their respective licenses; all are
 compatible with GPL-3.0. Inherited files that carry a GPL-3.0-only notice
 remain under those original terms. This file records the provenance, authors,
 licenses, source locations, and Compressonium changes for the third-party
@@ -17,7 +19,7 @@ material in this repository.
 | **fx2 WRT preprocessor and dictionary** | fx2-cmix / fx2-cmix-transformer lineage; adapted from paq8l, paq8hp12any, paq8px | GPL-3.0-or-later / GPL-3.0 | `src/third_party/fx2wrt/` |
 | **libbsc / libsais / libcubwt** | Ilya Grebnov and contributors (see `AUTHORS`) | Apache-2.0 | `src/third_party/libbsc/` |
 | **libsais (harness copy)** | Ilya Grebnov | Apache-2.0 | `research/harness/libsais.c`, `research/harness/libsais.LICENSE` |
-| **super_fast_sort** | RAZ / project author | MIT | `src/third_party/super_fast_sort/` |
+| **super_fast_sort** | LABORATORI RAZZULLIX | MIT | `src/third_party/super_fast_sort/` |
 | **enwik9 / Wikipedia content** | Wikipedia contributors; LTCB / Hutter Prize distribution | CC BY-SA / GFDL (data, not redistributed here) | external benchmark input |
 
 ## MCM 0.83 / 0.84
@@ -34,16 +36,20 @@ copyright notices retained in the source headers.
     Corresponding MCM 0.83 source snapshot is included under
     `src/third_party/mcm083/upstream/` (upstream MCM commit
     `02b4e7d50a39f94d17ab3bf3d49a597a10b1f4a1`, with its `COPYING`).
-  - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, UPX-packed,
-    SHA-256 `33bb0540d67e4ff8a0baf60b71c1a7396d69ea61225fced8902dc2e5750ab362`.
+  - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, UPX-packed
+    (196,476 B), SHA-256
+    `411e4de5560bda9c948fa90c5973959cd422853f151514be6c1c916e6acdb159`.
     Corresponding modified source is `src/third_party/mcm/`;
     build recipe: `src/third_party/mcm084/build.sh`.
 - Compressonium modifications in `src/third_party/mcm/`:
   - `BracketModel.hpp` — FLZ-inspired tabular line/column/above-byte context,
     gated to tabular lines.
+  - `Memory.cpp` — `mmap` + `madvise(MADV_HUGEPAGE)` for the large context and
+    match hash tables (bitstream-compatible; large TLB win).
   - Detector adjustments for the NEIF stream.
-  - Max-profile wiring (`CM<13, true>`) and parallel two-stream wrapper in
-    `src/mcm084_par.hpp`.
+  - Max-profile wiring (`CM<13, true>`) and split-count wrapper/decoder in
+    `src/mcm084_par.hpp` (encoder chooses `--splits N`; decoder reads `N` from
+    the stream header).
   - MCM helper binaries are built from this GPL-3.0 source and are distributed
     under the same license.
 
@@ -131,7 +137,7 @@ and others).
 
 - Location: `src/third_party/super_fast_sort/`
 - License: MIT (`src/third_party/super_fast_sort/LICENSE`)
-- Copyright (c) 2026 RAZ
+- Copyright (c) 2026 LABORATORI RAZZULLIX (https://laboratorirazzullix.it)
 - Used for specialized `uint32_t` sorting in preprocessing/article-order work.
 
 ## Data, benchmark inputs, and artwork
@@ -154,6 +160,8 @@ Full license texts are kept next to their components:
 - `LICENSE` (repository root) — GNU GPL v3.0 text; project license declaration:
   GPL-3.0-or-later in this file and README, with inherited GPL-3.0-only files
   remaining under their original notices
+- `NOTICE` (repository root) — project copyright notice: Copyright (c) 2026
+  LABORATORI RAZZULLIX, https://laboratorirazzullix.it
 - `src/third_party/mcm/COPYING`
 - `src/third_party/mcm083/COPYING`
 - `src/third_party/mcm083/upstream/COPYING`

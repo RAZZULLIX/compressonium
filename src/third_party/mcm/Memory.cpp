@@ -27,12 +27,8 @@
 #include "Memory.hpp"
 #include "Util.hpp"
 
-#define USE_MALLOC 1
-
-#ifdef WIN32
-#include <Windows.h>
-#else
-// TODO: mmap
+#if defined(__linux__)
+#include <sys/mman.h>
 #endif
 
 MemMap::MemMap() : storage(nullptr), size(0) {
@@ -45,39 +41,60 @@ MemMap::~MemMap() {
 
 void MemMap::resize(size_t bytes) {
   if (bytes == size) {
-    std::fill(reinterpret_cast<uint8_t*>(storage), reinterpret_cast<uint8_t*>(storage) + size, 0);
+    if (size && storage) {
+      std::fill(reinterpret_cast<uint8_t*>(storage), reinterpret_cast<uint8_t*>(storage) + size, 0);
+    }
     return;
   }
   release();
   size = bytes;
-#if USE_MALLOC
-  storage = std::calloc(1, bytes);
-#elif WIN32
+  if (bytes == 0) {
+    storage = nullptr;
+    return;
+  }
+#if defined(__linux__)
+  void* p = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) {
+    storage = nullptr;
+    size = 0;
+    return;
+  }
+  storage = p;
+#ifdef MADV_HUGEPAGE
+  // Back the multi-GB context/match tables with transparent huge pages.
+  // MCM performs random per-bit hash lookups; 2 MiB pages cut TLB misses.
+  (void)::madvise(storage, bytes, MADV_HUGEPAGE);
+#endif
+#elif defined(WIN32)
   storage = (void*)VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #else
-#error UNIMPLEMENTED
+  storage = std::calloc(1, bytes);
 #endif
 }
 
 void MemMap::release() {
   if (storage != nullptr) {
-#if USE_MALLOC
-    std::free(storage);
-#elif WIN32
+#if defined(__linux__)
+    ::munmap(storage, size);
+#elif defined(WIN32)
     BOOL result = VirtualFree((LPVOID)storage, size, MEM_DECOMMIT);
 #else
-#error UNIMPLEMENTED
+    std::free(storage);
 #endif
     storage = nullptr;
   }
+  size = 0;
 }
 
 void MemMap::zero() {
-#ifdef USE_MALLOC
-  std::memset(storage, 0, size);
-#elif WIN32
+#if defined(__linux__)
+  if (storage && size) {
+    ::madvise(storage, size, MADV_DONTNEED);
+  }
+#elif defined(WIN32)
   storage = (void*)VirtualAlloc(storage, size, MEM_RESET, PAGE_READWRITE);
 #else
-  madvise(storage, size, MADV_DONTNEED);
+  std::memset(storage, 0, size);
 #endif
 }

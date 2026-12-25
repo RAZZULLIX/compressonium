@@ -37,6 +37,12 @@ bytes**, compressed in **38.58 s**, decompressed in **12.86 s**.
 
 Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux x86-64.
 
+> **2026-12-25 extension:** the max backend now accepts an encoder-side
+> `--splits N` argument (the decoder reads `N` from the archive), and MCM's
+> multi-GB hash tables now request transparent huge pages (`mmap` +
+> `MADV_HUGEPAGE`). The baseline measurements above remain the `3b220e3`
+> reference; see the split and huge-page tables below.
+
 | Metric | Max path (`enwik9`) |
 |---|---:|
 | Archive SHA-256 | `7ef1e4f00964c81d39a57511d054d27bff848ac96f99977f2baa88f17587ecc4` |
@@ -110,14 +116,19 @@ The compressor-side preprocessing assets are `src/third_party/cmixneif/pre/cmix_
 (566,312 B), `.dict` (520,804 B), and `.new_article_order` (40,694 B). They are
 not needed to decompress an archive.
 
-### 2. Two-stream MCM 0.84 backend
+### 2. Split MCM 0.84 backend
 
-The combined stream is split evenly and compressed by two parallel MCM 0.84
-helpers using the max profile:
+The combined stream is split into `N` equal contiguous chunks and compressed by
+`N` parallel MCM 0.84 helpers using the max profile:
 
 ```text
 mcm-text -x11 data.bin archive.mcm
 ```
+
+The encoder selects `N` with `--splits N` or `COMPRESSONIUM_SPLITS` (default
+`2`). **Decoding has no split option:** the payload stores the stream count and
+each stream length, and the decoder launches exactly that many helpers.
+Existing two-stream archives decode unchanged.
 
 `-x11` selects the max context-mixing profile with memory level 11 (~4 GB hash
 table plus model state; measured helper RSS ≈6.3 GB). The text profile uses 13
@@ -134,10 +145,64 @@ above-byte context, gated to tabular lines (`src/third_party/mcm/BracketModel.hp
 The backend also uses MCM's match model (order 7), LZP (minimum length 12), an
 automatic dictionary filter, a single mixer, SSE calibration, and a range coder.
 
-The split plan is deliberately simple: two equal chunks, two workers, two
-independent MCM archives. It gives near-ideal decode parallelism (35 GB/s
-memory bandwidth is not required; two helpers fit comfortably in 125 GB) while
-keeping the codec deterministic and the code easy to audit.
+More splits buy parallel speed at the cost of RAM and a slightly larger archive.
+Each helper needs about 6.3 GB RSS: 2 splits ≈12.6 GB, 4 splits ≈25.2 GB,
+8 splits ≈50.4 GB. The encoder validates `1 ≤ N ≤ 64`; only use values that fit
+your RAM. Splits are contiguous byte ranges, so split 2 is exactly the original
+50/50 layout.
+
+#### Transparent huge pages
+
+`src/third_party/mcm/Memory.cpp` allocates the context and match hash tables
+with `mmap` and requests `MADV_HUGEPAGE` (2 MiB transparent huge pages). MCM
+performs random per-bit hash lookups; replacing 4 KiB pages with 2 MiB pages
+cuts TLB misses and minor-fault overhead without changing the bitstream.
+
+| Workload | 4 KiB pages | `MADV_HUGEPAGE` | Exact |
+|---|---:|---:|---|
+| 16 MiB combined-stream slice | 19.44 s | **11.59 s** | yes |
+| 64 MiB combined-stream slice | 55.60 s | **42.43 s** | yes |
+| Full 806,500,554 B combined stream, 1 core | 605.39 s (10:05) | **484.11 s (8:04)** | yes |
+
+Peak RSS is unchanged (~6.33 GB for one helper). The full-stream row used the
+transparent-hugepage path via `glibc.malloc.hugetlb=1` on the baseline helper;
+the slice rows were measured with the rebuilt source (`mmap` + `MADV_HUGEPAGE`)
+and no environment tunable.
+
+#### Split scaling — fixed 64 MiB slice
+
+Input slice: 67,108,864 bytes from the production combined stream. All rows
+round-trip byte-exactly. Times are wall seconds for the MCM payload only
+(including its small split header); RSS is the sum of helper RSS estimates.
+
+| Splits `N` | MCM payload | Ratio vs slice | Encode | Decode | Helper RSS |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 12,322,055 B | 18.361% | 42.22 s | 41.02 s | 6.3 GB |
+| 2 | 12,612,570 B | 18.794% | 23.38 s | 23.07 s | 12.6 GB |
+| 4 | 12,932,428 B | 19.271% | 15.14 s | 14.76 s | 25.2 GB |
+| 8 | 13,334,829 B | 19.870% | 16.51 s | 12.34 s | 50.4 GB |
+
+#### Full enwik9 combined stream
+
+The combined stream is 806,500,554 bytes; adding the 12-byte `NEIF` prefix
+gives the full archive size. `n=4` and `n=8` were measured end-to-end at the
+MCM layer on the full combined stream with the rebuilt helper; the combined
+stream matched byte-for-byte after decode.
+
+| Splits `N` | MCM payload | NEIF archive | Ratio vs enwik9 | MCM encode | MCM decode | Helper RSS |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 129,480,893 B | 129,480,905 B | 12.948% | 622.87 s* | 484.11 s* | 6.3 GB |
+| 2 | 131,202,277 B | **131,202,289 B** | **13.120%** | 455.96 s† | 350.10 s† | 12.6 GB |
+| 4 | 133,242,039 B | 133,242,051 B | 13.324% | 149.20 s | 145.55 s | 25.2 GB |
+| 8 | 135,531,044 B | 135,531,056 B | 13.553% | 89.65 s | 84.69 s | 50.4 GB |
+
+\* Single-stream full-stream values from the single-core baseline/THP tests.
+† Split-2 row is the committed baseline full pipeline (preprocessing and
+inverse chain included); its MCM payload size is the sum of its two streams.
+For splits 4/8, add the NEIF preprocessing and inverse-chain time to obtain the
+full pipeline wall time. All rows preserve the exact enwik9 content: split 2
+was verified end-to-end on enwik9, and splits 1/4/8 round-tripped the full
+combined stream exactly (plus 64 MiB slice verification for all four splits).
 
 ### 3. Container and inverse chain
 
@@ -147,19 +212,20 @@ The archive format is a compact `NEIF` container:
 |---|---:|---:|
 | Magic `NEIF` | 4 B | `NEIF` |
 | `side_len` (u64 LE) | 8 B | 9,404,195 |
-| `n` streams (u32 LE) | 4 B | 2 |
+| `n` streams (u32 LE) | 4 B | 2 (general: 1..64) |
 | MCM archive length 0 (u64 LE) | 8 B | 68,582,480 |
 | MCM archive length 1 (u64 LE) | 8 B | 62,619,777 |
+| … n archive lengths | 8 B each | one per stream |
 | MCM archive 0 | 68,582,480 B | |
 | MCM archive 1 | 62,619,777 B | |
 | **Total** | **131,202,289 B** | |
 
-Decode runs the two MCM helpers in parallel, concatenates the recovered
-806,500,554-byte stream, splits off the two side blocks, and reverses the
-preprocessing chain:
+Decode reads `N` from the payload, runs `N` MCM helpers in parallel,
+concatenates the recovered 806,500,554-byte stream, splits off the two side
+blocks, and reverses the preprocessing chain:
 
 ```text
-MCM decode ×2
+MCM decode ×N
   → ISBN unpack (isbn_check::UnpackFile)
   → split4Decomp
   → phda9_resto
@@ -190,6 +256,7 @@ All full-run numbers in this README were measured with the included harness:
 python3 scripts/bench_full_enwik9.py \
   --mode neif \
   --binary build/compressonium.neif \
+  --splits 4 \
   /path/to/enwik9 \
   --archive /tmp/compressonium.neif \
   --restored /tmp/enwik9.out
@@ -203,9 +270,12 @@ not redistributed in this repository.
 
 Minimum host requirements for the reference measurements:
 
-- Linux x86-64 with AVX2/FMA (the NEIF wrapper is built for x86-64-v3)
-- ≥16 GB RAM for the two-helper max path (recommended 24 GB+)
-- `g++`/`gcc`, `make`, `clang++-17`, `lld-17`, `upx` for full builds
+- Linux x86-64 (the bundled `cmix_stream` and MCM helpers are x86-64 Linux binaries)
+- RAM: about 6.3 GB per MCM helper — 16 GB for split 2, 32 GB for split 4,
+  64 GB for split 8 (recommended with headroom)
+- `g++`/`gcc` and `make`; `make neif` uses `clang++` if present and falls back
+  to `g++` (override with `NEIF_CXX=...`)
+- `upx` is optional; builds leave binaries uncompressed if it is absent
 - `python3` for the benchmark harness
 
 ## Repository map
@@ -215,7 +285,8 @@ src/
   compressonium.cpp          fast multi-mode compressor + CLI
   compressonium_max.cpp      max wrapper (idfields + wiki echo + MCM 0.84)
   compressonium_neif.cpp     max NEIF wrapper (preprocessing + MCM + inverse)
-  mcm084_par.hpp             parallel MCM 0.84 helper runner
+  mcm084_par.hpp             split-count MCM 0.84 helper runner + decoder
+  repo_paths.hpp             portable bundled-binary/asset lookup
   bwt_codec.hpp, range_codec.hpp, filters.hpp, ...
   third_party/
     cmixneif/                cmix-neif preprocessing headers + NEIF assets
@@ -233,7 +304,9 @@ research/
   v11-combined.cpp           cross-pollinated BWT/MTF/range research candidate
 scripts/
   bench_full_enwik9.py       full-corpus benchmark + SHA-256 + RSS reporter
-Makefile                     fast / max / NEIF builds
+  split_stream.cpp           standalone split encode/decode utility
+Makefile                     fast / max / NEIF builds (portable, optional UPX)
+NOTICE                       project copyright notice
 THIRD_PARTY_NOTICES.md       complete attribution and license inventory
 ```
 
@@ -243,21 +316,34 @@ THIRD_PARTY_NOTICES.md       complete attribution and license inventory
 # Fast path (default multi-mode binary)
 make
 
-# Max NEIF wrapper (needs clang++-17, lld-17, upx)
+# Max NEIF wrapper (uses clang++ if available; force g++ with NEIF_CXX=g++)
 make neif
 
 # Minimal max binary for the legacy CMP3/MCM 0.84 route
 make max
 
-# Release-packed fast binary
+# Release-packed fast binary (UPX used when available)
 make release
+
+# Rebuild the pinned MCM 0.84 helper from source (optional UPX)
+src/third_party/mcm084/build.sh
+
+# Standalone split utility for split benchmarks
+g++ -O3 -std=c++17 -pthread -Isrc scripts/split_stream.cpp -o build/split_stream
 ```
 
 Build outputs go under `build/` (ignored by git). The `neif` target uses the
 prebuilt `src/third_party/cmixneif/pre/cmix_stream` processor and the pinned
-`src/third_party/mcm084/mcm-text` helper. `make test` is a workspace convenience
-target that expects the adjacent research fixture tree; standalone users can
-run the compressor on any file they own.
+`src/third_party/mcm084/mcm-text` helper. `make test` generates its own
+256 KiB text fixture and verifies an exact fast-path round trip. Helper and
+asset lookup is relative to the current directory or executable; no developer
+home path is hardcoded.
+
+Portability check: a clean copy built with the `g++` fallback wrapper decoded
+the existing 131,202,289 B NEIF archive to the exact 1,000,000,000 B enwik9
+SHA-256 in **4:46.76** (rebuilt helper, ~6.31 GB RSS). `scripts/split_stream.cpp`
+round-tripped splits 1 and 2 from a different working directory with no
+environment overrides.
 
 ### Run
 
@@ -266,18 +352,26 @@ run the compressor on any file they own.
 ./build/compressonium c input.bin archive.cmp
 ./build/compressonium d archive.cmp restored.bin
 
-# Max NEIF path
+# Max NEIF path (default splits = 2)
 ./build/compressonium.neif c /path/to/enwik9 archive.neif
 ./build/compressonium.neif d archive.neif restored.enwik9
+
+# Explicit encoder split count (decoder reads N from the archive)
+./build/compressonium.neif c --splits 1 /path/to/enwik9 archive-1.neif
+./build/compressonium.neif c --splits 4 /path/to/enwik9 archive-4.neif
+./build/compressonium.neif d archive-4.neif restored.enwik9
+# COMPRESSONIUM_SPLITS=8 can also set the encode default
 
 sha256sum /path/to/enwik9 restored.enwik9
 cmp /path/to/enwik9 restored.enwik9
 ```
 
-The NEIF wrapper auto-discovers its preprocessor assets relative to the source
-tree (`src/third_party/cmixneif/pre/`) and the MCM helper at
-`src/third_party/mcm084/mcm-text`. Environment overrides are available in the
-source for custom deployments (`COMPRESSONIUM_MCM084`, `COMPRESSONIUM_CMIX_PRE`).
+The NEIF wrapper auto-discovers its preprocessor assets relative to the current
+directory, repository root, or executable directory (`src/third_party/cmixneif/pre/`,
+`src/third_party/mcm084/mcm-text`) with no hardcoded home path. Environment
+overrides are available for custom deployments: `COMPRESSONIUM_MCM084`,
+`COMPRESSONIUM_CMIX_PRE`, `COMPRESSONIUM_MCM083`, `COMPRESSONIUM_FX2_DICT`, and
+encode-side `COMPRESSONIUM_SPLITS`.
 
 ## How we got here
 
@@ -360,8 +454,10 @@ in [`research/bandit-search-doctrine.md`](research/bandit-search-doctrine.md).
 
 ## License and third-party attribution
 
+Copyright (c) 2026 **LABORATORI RAZZULLIX** — <https://laboratorirazzullix.it>.
+
 Compressonium is distributed under the **GNU General Public License v3.0 or
-later** (GPL-3.0-or-later; see [`LICENSE`](LICENSE)). This is required by the
+later** (GPL-3.0-or-later; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)). This is required by the
 GPL-3.0 components it builds on, principally MCM and the cmix-neif/fx2-cmix
 preprocessing lineage; inherited files marked GPL-3.0-only remain under their
 original terms.
@@ -387,7 +483,7 @@ Highlights:
   `src/third_party/fx2wrt/`.
 - **libbsc / libsais / libcubwt** — Ilya Grebnov and contributors — Apache-2.0,
   with license texts in `src/third_party/libbsc/`.
-- **super_fast_sort** — MIT, Copyright (c) 2026 RAZ, in
+- **super_fast_sort** — MIT, Copyright (c) 2026 LABORATORI RAZZULLIX (https://laboratorirazzullix.it), in
   `src/third_party/super_fast_sort/`.
 
 `enwik9` and the Wikipedia text it contains are external benchmark data:
@@ -400,6 +496,15 @@ here.
 **Baseline locked:** `3b220e3f2a` — archive **131,202,289 B**, decode
 **350.10 s**, exact SHA-256, **131,502,277 B** including decompressor assets.
 
+**2026-12-25 extension:** encoder-side `--splits N`, archive-driven decoding,
+portable helper/asset lookup and compiler fallback, and `MADV_HUGEPAGE`-backed
+MCM tables. The rebuilt MCM helper is **196,476 B** (SHA-256
+`411e4de5560bda9c948fa90c5973959cd422853f151514be6c1c916e6acdb159`);
+the archive bitstream, model, and split-2 default remain compatible with the
+locked baseline. A `g++` fallback build of the NEIF wrapper decodes the locked
+archive exact, and all split counts 1/2/4/8 round-trip byte-exactly on fixed
+slices (4/8 also on the full 806,500,554 B combined stream).
+
 **Open research target:** ≤110 MB compressed enwik9 with ≤600 s decompression.
 The current plateau is honest: MCM + NEIF preprocessing is a strong, fast,
 interpretable max path, but closing the remaining ~21 MB requires a materially
@@ -410,3 +515,5 @@ is the map for that next climb.
 
 *Built for the love of bits, exact hashes, and the moment a 1 GB file reappears
 one byte at a time.*
+
+Copyright (c) 2026 **LABORATORI RAZZULLIX** — <https://laboratorirazzullix.it>

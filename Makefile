@@ -1,5 +1,6 @@
 CXX ?= g++
 CC ?= gcc
+NEIF_CXX ?= $(shell command -v clang++-17 2>/dev/null || command -v clang++ 2>/dev/null || echo $(CXX))
 CXXFLAGS ?= -O3 -march=native -std=c++17 -pipe
 CFLAGS ?= -O3 -march=native -std=c11 -pipe
 BUILD := build
@@ -45,31 +46,31 @@ all: $(BIN)
 release: $(BIN)
 	cp $(BIN) $(BUILD)/compressonium.release
 	strip -s $(BUILD)/compressonium.release
-	upx --best -q $(BUILD)/compressonium.release >/dev/null
+	@if command -v upx >/dev/null 2>&1; then upx --best -q $(BUILD)/compressonium.release >/dev/null; else echo "upx not found; leaving $@ uncompressed"; fi
 
 max: $(MAXBIN)
 
 neif: $(NEIFBIN)
 
-NEIF_FLAGS := -Oz -march=x86-64-v3 -mtune=znver2 -ffp-model=fast -mrecip=none -fno-exceptions -fno-rtti -fno-math-errno -fno-builtin -std=c++17 -w -I src -I src/third_party/cmixneif -I src/third_party/cmixneif/readalike_prepr -I src/third_party/cmixneif/preprocess
+NEIF_FLAGS := -O2 -march=native -ffp-contract=off -fno-exceptions -fno-rtti -fno-math-errno -fno-builtin -std=c++17 -w -I src -I src/third_party/cmixneif -I src/third_party/cmixneif/readalike_prepr -I src/third_party/cmixneif/preprocess
 
-$(NEIFBIN): src/compressonium_neif.cpp src/mcm084_par.hpp src/third_party/cmixneif/preprocess/dict_derive.cpp src/third_party/cmixneif/detmath.cpp $(SFS_OBJ) | $(BUILD)
-	clang++-17 $(NEIF_FLAGS) -c src/compressonium_neif.cpp -o $(BUILD)/neif_wrap.o
-	clang++-17 $(NEIF_FLAGS) -c src/third_party/cmixneif/preprocess/dict_derive.cpp -o $(BUILD)/neif_dictderive.o
-	clang++-17 -O2 -march=x86-64-v3 -mtune=znver2 -ffp-model=precise -ffp-contract=off -fno-math-errno -fno-builtin -std=c++17 -w -c src/third_party/cmixneif/detmath.cpp -o $(BUILD)/neif_detmath.o
-	clang++-17 -fuse-ld=lld-17 -o $@ $(BUILD)/neif_wrap.o $(BUILD)/neif_dictderive.o $(BUILD)/neif_detmath.o $(SFS_OBJ)
-	upx --best -q $@ >/dev/null
+$(NEIFBIN): src/compressonium_neif.cpp src/mcm084_par.hpp src/repo_paths.hpp src/third_party/cmixneif/preprocess/dict_derive.cpp src/third_party/cmixneif/detmath.cpp $(SFS_OBJ) | $(BUILD)
+	$(NEIF_CXX) $(NEIF_FLAGS) -c src/compressonium_neif.cpp -o $(BUILD)/neif_wrap.o
+	$(NEIF_CXX) $(NEIF_FLAGS) -c src/third_party/cmixneif/preprocess/dict_derive.cpp -o $(BUILD)/neif_dictderive.o
+	$(NEIF_CXX) -O2 -march=native -ffp-contract=off -fno-math-errno -fno-builtin -std=c++17 -w -c src/third_party/cmixneif/detmath.cpp -o $(BUILD)/neif_detmath.o
+	$(NEIF_CXX) -o $@ $(BUILD)/neif_wrap.o $(BUILD)/neif_dictderive.o $(BUILD)/neif_detmath.o $(SFS_OBJ) -lpthread
+	@if command -v upx >/dev/null 2>&1; then upx --best -q $@ >/dev/null; else echo "upx not found; leaving $@ uncompressed"; fi
 
-$(MAXBIN): src/compressonium_max.cpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/mcm084_par.hpp | $(BUILD)
-	$(CXX) -O2 -std=c++17 -s src/compressonium_max.cpp -o $@
-	upx --best -q $@ >/dev/null
+$(MAXBIN): src/compressonium_max.cpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/mcm084_par.hpp src/repo_paths.hpp | $(BUILD)
+	$(CXX) -O2 -std=c++17 -s src/compressonium_max.cpp -o $@ -lpthread
+	@if command -v upx >/dev/null 2>&1; then upx --best -q $@ >/dev/null; else echo "upx not found; leaving $@ uncompressed"; fi
 
-$(BIN): src/compressonium.cpp src/bwt_codec.hpp src/filters.hpp src/libbsc_backend.hpp src/range_codec.hpp src/lzp_filter.hpp src/dedup_filter.hpp src/word_transform.hpp src/ppmd_codec.hpp src/ctxmix_codec.hpp src/logmix_codec.hpp src/mtf_rle_filter.hpp src/mcm_backend.hpp src/wiki_title_echo.hpp src/wiki_link_echo.hpp src/numeric_url_filter.hpp src/census_filter.hpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/mcm084_par.hpp src/third_party/census/readalike_prepr/census_transform.h src/third_party/census/readalike_prepr/page_stream.h src/wrt_preproc.hpp src/third_party/fx2wrt/vocab_frozen.h src/third_party/fx2wrt/isbn_check.h src/third_party/fx2wrt/attributes.h $(FX2WRT_OBJS) $(LIBBSC_OBJS) $(MCM_OBJS) | $(BUILD)
+$(BIN): src/compressonium.cpp src/bwt_codec.hpp src/filters.hpp src/libbsc_backend.hpp src/range_codec.hpp src/lzp_filter.hpp src/dedup_filter.hpp src/word_transform.hpp src/ppmd_codec.hpp src/ctxmix_codec.hpp src/logmix_codec.hpp src/mtf_rle_filter.hpp src/mcm_backend.hpp src/wiki_title_echo.hpp src/wiki_link_echo.hpp src/numeric_url_filter.hpp src/census_filter.hpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/mcm084_par.hpp src/repo_paths.hpp src/third_party/census/readalike_prepr/census_transform.h src/third_party/census/readalike_prepr/page_stream.h src/wrt_preproc.hpp src/third_party/fx2wrt/vocab_frozen.h src/third_party/fx2wrt/isbn_check.h src/third_party/fx2wrt/attributes.h $(FX2WRT_OBJS) $(LIBBSC_OBJS) $(MCM_OBJS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS_LIBBSC) -fopenmp src/compressonium.cpp $(FX2WRT_OBJS) $(LIBBSC_OBJS) $(MCM_OBJS) -o $@ -lpthread -fopenmp
 
 $(SFS_OBJ): $(SFS_DIR)/program.c | $(BUILD)
 	@mkdir -p $(dir $@)
-	$(CC) -O3 -march=x86-64-v3 -std=c11 -w -c $< -o $@
+	$(CC) -O3 -march=native -std=c11 -w -c $< -o $@
 
 $(BUILD)/obj/%.o: %.cpp | $(BUILD)
 	@mkdir -p $(dir $@)
@@ -94,8 +95,10 @@ clean:
 	rm -rf $(BUILD)
 
 test: $(BIN)
-	@echo "Round-trip smoke test on fixed enwik8 256KiB slice:"
-	@$(BIN) c ../shared/source-inputs/slices/enwik8_256k.bin $(BUILD)/smoke.cmp
+	@echo "Round-trip smoke test on generated 256KiB text sample:"
+	@mkdir -p $(BUILD)
+	@yes 'The quick brown fox jumps over the lazy dog. Compressonium portability smoke test.' | head -c 262144 > $(BUILD)/smoke.in
+	@$(BIN) c $(BUILD)/smoke.in $(BUILD)/smoke.cmp
 	@$(BIN) d $(BUILD)/smoke.cmp $(BUILD)/smoke.out
-	@cmp ../shared/source-inputs/slices/enwik8_256k.bin $(BUILD)/smoke.out
+	@cmp $(BUILD)/smoke.in $(BUILD)/smoke.out
 	@echo "smoke OK"

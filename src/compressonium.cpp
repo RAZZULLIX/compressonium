@@ -45,15 +45,11 @@
 #include "mcm084_par.hpp"
 #include "wrt_preproc.hpp"
 static string mcm083_path() {
-    const char* env = getenv("COMPRESSONIUM_MCM083");
-    if (env && *env) return string(env);
-    const char* cands[] = {
-        "src/third_party/mcm083/mcm-text",
-        "../src/third_party/mcm083/mcm-text",
-        "/home/raz/compressonium/compressonium/src/third_party/mcm083/mcm-text"
-    };
-    for (const char* c : cands) if (access(c, X_OK) == 0) return string(c);
-    return cands[0];
+    return repo_paths::find_executable("COMPRESSONIUM_MCM083",
+        {"src/third_party/mcm083/mcm-text",
+         "../src/third_party/mcm083/mcm-text",
+         "mcm083/mcm-text"},
+        "src/third_party/mcm083/mcm-text");
 }
 static bool mcm083_run(const vector<uint8_t> &in, vector<uint8_t> &out, bool decompress) {
     static atomic_uint64_t seq{0};
@@ -228,7 +224,7 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
    vector<uint8_t> id, we;
    if (!idfields::encode(in, id)) { cerr << "identity encode failed\n"; exit(1); }
    if (!wiki_echo_ref::encode(id, we)) { cerr << "wiki echo encode failed\n"; exit(1); }
-    if (!mcm084p::encode_parallel2(we, payload)) { cerr << "mcm084 fl encode failed\n"; exit(1); }
+    if (!mcm084p::encode_parallel(we, payload, mcm084p::splits_from_env(2))) { cerr << "mcm084 fl encode failed\n"; exit(1); }
  } else {
         cerr << "unsupported encode mode\n";
         exit(1);
@@ -336,7 +332,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
    if (!idfields::decode(id, out)) { cerr << "identity decode failed\n"; exit(1); }
  } else if (mode == 35) {
    vector<uint8_t> we, id;
-    if (!mcm084p::decode_parallel2(payload, we)) { cerr << "mcm084 fl decode failed\n"; exit(1); }
+    if (!mcm084p::decode_parallel(payload, we)) { cerr << "mcm084 fl decode failed\n"; exit(1); }
    if (!wiki_echo_ref::decode(we, id)) { cerr << "wiki echo decode failed\n"; exit(1); }
    if (!idfields::decode(id, out)) { cerr << "identity decode failed\n"; exit(1); }
  } else {
