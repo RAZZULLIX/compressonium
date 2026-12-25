@@ -23,9 +23,8 @@ and turns the 1,000,000,000-byte `enwik9` benchmark into a
 **129,480,905-byte archive** — **12.948%** of the input, or about **1.04 bits per
 byte**. With the current shipped wrapper (221,348 B) and MCM helper (852,448 B)
 — **1,073,796 B** of assets — the default split-1 footprint is
-**130,554,701 B**. Full default-path decode verification is still running and
-the current split-1 encode timing has not been rerun, so no split-1 timing is
-claimed in this README.
+**130,554,701 B**. Split-1 encode and decode timings have not been rerun for the
+current build, so no split-1 timing is claimed in this README.
 
 The fast path is a different animal: **160,759,570 bytes**, compressed in
 **34.41 s**, decompressed in **9.54 s** on the full 1,000,000,000-byte input.
@@ -35,9 +34,12 @@ An experimental fixed-layout communicating split-4 codec (**CMS5**, selected wit
 the full wrapper. On full raw `enwik9`, CMS5 encodes in **427.29 s (7:07.29)**
 and decodes in **317.47 s (5:17.47)**. It is **not the default and not yet
 promoted to the speed target**: its decode exceeds the +10% speed spread
-relative to the previous communicating reference, and its expanded
-wrapper/helper assets (**1,073,796 B**) offset the 12,385 B archive saving in
-archive+assets accounting. Details are in the CMS5 section below.
+relative to the previous communicating reference. At the current shared asset
+size (**1,073,796 B**), CMS5's **130,542,316 B** archive+assets total is
+**12,385 B below** split 1's **130,554,701 B**. The asset growth versus the
+prior release (**+56,608 B**) is a separate regression: against the prior
+release's split-1 total, CMS5 is **+44,223 B** worse. Details are in the CMS5
+section below.
 
 > This repository is a working research codebase, not a product fork. The
 > benchmark target that drove the work — **≤110 MB archive and ≤600 s decode**
@@ -55,7 +57,7 @@ completed for the current version and is not carried over from older baselines.
 | Fast | `N=2` | 165,806,798 B | — | 16.5807% | 24.21 s | 6.84 s | 3,773,060 / 2,520,308 KB |
 | Fast | `N=4` | 171,054,426 B | — | 17.1054% | 19.32 s | 5.46 s | 1,909,412 / 1,289,500 KB |
 | Fast | `N=8` | 176,459,448 B | — | 17.6459% | 16.86 s | 4.73 s | 960,484 / 656,576 KB |
-| Max | **Default split 1** | **129,480,905 B** | **130,554,701 B** | **12.948%** | verification pending | verification running | — |
+| Max | **Default split 1** | **129,480,905 B** | **130,554,701 B** | **12.948%** | — | — | — |
 | Max | **CMS5 experimental split 4** (`--splits 4`) | 129,468,520 B | 130,542,316 B | 12.947% | **427.29 s** (7:07.29) | **317.47 s** (5:17.47) | — |
 
 Fast-path rows are exact full-enwik9 runs of `build/compressonium` with
@@ -68,10 +70,11 @@ switch yet, so these are external chunk splits.
 Max-path assets are the current NEIF wrapper (221,348 B) plus MCM helper
 (852,448 B) = 1,073,796 B. Ratio is archive size / 1,000,000,000 B. The CMS5
 row is experimental and not the default: its full raw encode and decode are
-exact enwik9, its decode does not meet the +10% speed spread, and the asset
-increase offsets the archive saving. Split 1 remains the default ratio path;
-its latest full-wrapper decode verification is in progress and its encode
-timing has not been rerun for the current version.
+exact enwik9, and its decode does not meet the +10% speed spread. At current
+shared assets CMS5 is **12,385 B smaller** than split 1 in archive+assets
+(130,542,316 B vs 130,554,701 B); the asset increase versus the prior release
+is a separate **56,608 B** cost. Split 1 remains the default ratio path;
+its encode and decode timings have not been rerun for the current version.
 
 Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux x86-64.
 
@@ -100,12 +103,14 @@ Measured on full enwik9:
 | Full raw encode | **427.29 s** (7:07.29) |
 | Full raw encode SHA-256 | `a265a38dd1b6fc28bf5b95a07674e8eb9330c6a25db6676ee16152031b333461` |
 | Full raw decode | **317.47 s** (5:17.47), exact enwik9 |
-| Status | experimental; not default; fails +10% decode speed spread and asset accounting |
+| Status | experimental; not default; fails +10% decode speed spread |
 
-The archive is smaller than split 1 by 12,385 B, but the larger wrapper/helper
-assets outweigh that archive saving in archive+assets accounting, and the
-latest full raw decode is slower than the +10% speed target relative to the
-previous communicating reference. Do not treat CMS5 as the default or as a
+At current shared assets, the archive is smaller than split 1 by 12,385 B, so
+CMS5's archive+assets (130,542,316 B) is also 12,385 B below split 1's
+(130,554,701 B). The asset growth versus the prior release is +56,608 B; using
+the prior release's split-1 total, CMS5 is +44,223 B worse. The latest full
+raw decode is slower than the +10% speed target relative to the previous
+communicating reference. Do not treat CMS5 as the default or as a
 goal-complete claim.
 
 ## How the max path works
@@ -266,8 +271,9 @@ buys speed back. The codec exposes that trade directly through `--primer-mb`.
 > described above. It reconstructs the combined stream exactly through the
 > wrapper and produces a 129,468,520 B archive; latest full raw encode is
 > 427.29 s and full raw decode is 317.47 s. Split 1 remains the default; CMS5
-> is not yet promoted because its decode exceeds the +10% speed spread and its
-> asset increase offsets the archive saving.
+> is not yet promoted because its decode exceeds the +10% speed spread. At
+> current shared assets it is 12,385 B below split 1 in archive+assets; the
+> +56,608 B asset growth versus the prior release is a separate cost.
 
 #### Optional WRT preprocessing (`--wrt`)
 
@@ -559,16 +565,16 @@ here.
 **Current version:** the default max path is split 1 with archive
 **129,480,905 B**. Current assets are the NEIF wrapper (221,348 B) plus MCM
 helper (852,448 B) = **1,073,796 B**, giving **130,554,701 B** for archive +
-assets. Latest full-wrapper decode verification is running and the split-1
-encode timing has not been rerun for this build, so no split-1 timings are
-claimed here. The fast path is verified at **160,759,570 B**, 34.41 s encode,
+assets. Split-1 encode and decode timings have not been rerun for this build, so
+no split-1 timings are claimed here. The fast path is verified at **160,759,570 B**, 34.41 s encode,
 and 9.54 s decode on full enwik9.
 
 Experimental **CMS5 split 4** (`--splits 4`) reaches **129,468,520 B**,
-**130,542,316 B** with assets, and full raw enwik9 encode **427.29 s (7:07.29)**
-/ decode **317.47 s (5:17.47)** byte-exact. It is not the default: its decode
-exceeds the +10% speed spread, and the expanded assets offset the 12,385 B
-archive saving.
+**130,542,316 B** with current shared assets, and full raw enwik9 encode
+**427.29 s (7:07.29)** / decode **317.47 s (5:17.47)** byte-exact. It is not
+the default: its decode exceeds the +10% speed spread. At equal current assets
+it is 12,385 B below split 1 in archive+assets; the +56,608 B asset growth
+versus the prior release is a separate cost.
 
 **Open research target:** ≤110 MB compressed enwik9 with ≤600 s decompression.
 The current plateau is honest: MCM + NEIF preprocessing is a strong, fast,
