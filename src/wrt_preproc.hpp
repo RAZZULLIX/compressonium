@@ -3,29 +3,38 @@
 #include <unistd.h>
 #include "repo_paths.hpp"
 #include "third_party/fx2wrt/preprocessor.h"
-#include "libbsc_backend.hpp"
+#include <zlib.h>
 
 // Reversible WRT/dictionary preprocessing adapted from fx2-cmix-transformer
 // (GPLv3, vendored under src/third_party/fx2wrt). The dictionary is stored as
-// a decompressor-side asset (src/third_party/fx2wrt/english.dic.libbsc).
+// a decompressor-side asset (src/third_party/fx2wrt/english.dic.zlib).
 static inline string wrt_dict_path() {
     return repo_paths::find_readable("COMPRESSONIUM_FX2_DICT",
-        {"src/third_party/fx2wrt/english.dic.libbsc",
-         "../src/third_party/fx2wrt/english.dic.libbsc",
-         "fx2wrt/english.dic.libbsc",
+        {"src/third_party/fx2wrt/english.dic.zlib",
+         "../src/third_party/fx2wrt/english.dic.zlib",
+         "fx2wrt/english.dic.zlib",
          "src/third_party/fx2wrt/english.dic",
          "../src/third_party/fx2wrt/english.dic",
          "fx2wrt/english.dic"},
-        "src/third_party/fx2wrt/english.dic.libbsc");
+        "src/third_party/fx2wrt/english.dic.zlib");
 }
 static inline FILE* wrt_open_dict() {
     string p = wrt_dict_path();
-    if (p.size() >= 7 && p.substr(p.size() - 7) == ".libbsc") {
+    if (p.size() >= 5 && p.substr(p.size() - 5) == ".zlib") {
         ifstream f(p, ios::binary);
         if (!f) { cerr << "cannot open compressed fx2 dictionary: " << p << "\n"; exit(1); }
         vector<uint8_t> comp((istreambuf_iterator<char>(f)), {});
-        vector<uint8_t> raw;
-        bsc_decode(comp, raw);
+        if (comp.size() < 8) { cerr << "truncated fx2 dictionary\n"; exit(1); }
+        uint64_t raw_len = 0;
+        for (int i = 0; i < 8; ++i) raw_len |= (uint64_t)comp[i] << (8 * i);
+        if (raw_len == 0 || raw_len > (1ull << 26)) { cerr << "bad fx2 dictionary length\n"; exit(1); }
+        vector<uint8_t> raw((size_t)raw_len);
+        uLongf dest_len = (uLongf)raw_len;
+        int zrc = uncompress(raw.data(), &dest_len, comp.data() + 8, (uLong)(comp.size() - 8));
+        if (zrc != Z_OK || dest_len != (uLongf)raw_len) {
+            cerr << "fx2 dictionary inflate failed rc=" << zrc << "\n";
+            exit(1);
+        }
         FILE* tf = tmpfile();
         if (!tf) { cerr << "wrt dictionary tmpfile failed\n"; exit(1); }
         if (!raw.empty()) fwrite(raw.data(), 1, raw.size(), tf);

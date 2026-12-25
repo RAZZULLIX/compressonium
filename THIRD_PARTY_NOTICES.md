@@ -118,11 +118,13 @@ combined work.
   fx2-cmix-transformer lineage.
 - Attribution: Kaido Orav, Byron Knoll, Vladimir Ivanov, Matt Mahoney,
   Alexander Rhatushnyak, Przemysław Skibiński and the paq8 contributors.
-- `english.dic.libbsc` is a libbsc-compressed WRT word dictionary derived from
-  enwik9 and the inherited cmix/fx2 dictionary/order lineage. It contains word
-  forms and numbers, not article prose. The WRT implementation in
-  `src/wrt_preproc.hpp` and `src/third_party/fx2wrt/` is Compressonium's
-  integration of that GPL-3.0 code.
+- `english.dic.zlib` is a zlib-compressed WRT word dictionary derived from
+  enwik9 and the inherited cmix/fx2 dictionary/order lineage (8-byte little-endian
+  raw length + zlib stream). It contains word forms and numbers, not article
+  prose. The WRT implementation in `src/wrt_preproc.hpp` and
+  `src/third_party/fx2wrt/` is Compressonium's integration of that GPL-3.0 code.
+  The previous libbsc-compressed copy was replaced so the NEIF wrapper only
+  links zlib (~18 KB wrapper overhead instead of ~276 KB).
 
 ## libbsc, libsais, and libcubwt
 

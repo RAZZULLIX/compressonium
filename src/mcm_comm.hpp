@@ -356,4 +356,213 @@ static inline bool decode_comm(const vector<uint8_t>& payload, vector<uint8_t>& 
     return out.size() == out_len;
 }
 
+static constexpr uint8_t kMagicWRS1[4] = {0x57u, 0x52u, 0x53u, 0x31u}; // "WRS1"
+static constexpr uint8_t kMagicCWR1[4] = {0x43u, 0x57u, 0x52u, 0x31u}; // "CWR1"
+
+static inline bool is_wrt_payload(const vector<uint8_t>& payload) {
+    return payload.size() >= 16 &&
+           (memcmp(payload.data(), kMagicWRS1, 4) == 0 || memcmp(payload.data(), kMagicCWR1, 4) == 0);
+}
+
+static inline bool encode_wrt_single(const vector<uint8_t>& stream, vector<uint8_t>& payload) {
+    if (stream.empty()) return false;
+    char tmpl[] = "/tmp/cmpwrsXXXXXX";
+    char* td = mkdtemp(tmpl);
+    if (!td) return false;
+    string dir(td);
+    auto cleanup = [&]() { filesystem::remove_all(dir); };
+    auto H = [&](const string& f) { return dir + "/" + f; };
+    if (!write_slice(H("in.bin"), stream, 0, stream.size())) { cleanup(); return false; }
+    string helper = helper_path();
+    if (!run_helper(helper, dir, {"bodyenc", "-", "in.bin", "out.arc"})) { cleanup(); return false; }
+    vector<uint8_t> arc;
+    if (!read_file_vec(H("out.arc"), arc) || arc.empty()) { cleanup(); return false; }
+    payload.clear();
+    payload.reserve(12 + arc.size());
+    for (int i = 0; i < 4; ++i) payload.push_back(kMagicWRS1[i]);
+    put_u64(payload, (uint64_t)stream.size());
+    payload.insert(payload.end(), arc.begin(), arc.end());
+    cleanup();
+    return true;
+}
+
+static inline bool decode_wrt_single(const vector<uint8_t>& payload, vector<uint8_t>& out) {
+    if (payload.size() < 12 || memcmp(payload.data(), kMagicWRS1, 4) != 0) return false;
+    size_t p = 4;
+    uint64_t raw_len = 0;
+    if (!get_u64(payload, p, raw_len) || raw_len == 0 || raw_len > (1ull << 40)) return false;
+    vector<uint8_t> arc(payload.begin() + p, payload.end());
+    if (arc.empty()) return false;
+    char tmpl[] = "/tmp/cmpwrsdXXXXXX";
+    char* td = mkdtemp(tmpl);
+    if (!td) return false;
+    string dir(td);
+    auto cleanup = [&]() { filesystem::remove_all(dir); };
+    auto H = [&](const string& f) { return dir + "/" + f; };
+    if (!write_slice(H("in.arc"), arc, 0, arc.size())) { cleanup(); return false; }
+    string helper = helper_path();
+    if (!run_helper(helper, dir, {"bodydec", "-", "-", "0", "in.arc", "out.raw", to_string(raw_len)})) { cleanup(); return false; }
+    if (!read_file_vec(H("out.raw"), out)) { cleanup(); return false; }
+    cleanup();
+    return out.size() == raw_len;
+}
+
+static inline bool encode_comm_raw(const vector<uint8_t>& in, vector<uint8_t>& payload,
+                                   uint32_t splits, int64_t primer_mb) {
+    if (splits < 2 || primer_mb == 0) return false;
+    const uint64_t L = (uint64_t)in.size();
+    if (L < 1024 * 1024) return false;
+    uint64_t W = 0;
+    if (primer_mb > 0) {
+        W = (uint64_t)primer_mb * 1024ull * 1024ull;
+    } else {
+        const long double c = 0.520L;
+        long double wf = (c * (long double)splits - 1.0L) / (long double)(splits - 1);
+        if (wf > 0.49L) wf = 0.49L;
+        W = (uint64_t)((long double)L * wf);
+        if (W < (1ull << 20)) W = (1ull << 20);
+    }
+    if (W >= L / 2 || W < 1024) return false;
+    const uint64_t rest = L - W;
+    const uint64_t base = rest / splits;
+    uint64_t extra = rest % splits;
+    if (base == 0) return false;
+    vector<uint64_t> chunk_lens(splits, base);
+    for (uint32_t i = 0; i < splits && extra > 0; ++i, --extra) chunk_lens[i]++;
+    const uint64_t a0_len = chunk_lens[0];
+    vector<uint64_t> c_lens(splits - 1, 0);
+    for (uint32_t i = 1; i < splits; ++i) c_lens[i - 1] = chunk_lens[i];
+
+    char tmpl[] = "/tmp/cmpcwrXXXXXX";
+    char* td = mkdtemp(tmpl);
+    if (!td) return false;
+    string dir(td);
+    auto cleanup = [&]() {
+        if (!getenv("MCMCOMM_KEEP")) filesystem::remove_all(dir);
+        else cerr << "mcmcomm: kept " << dir << "\n";
+    };
+    auto H = [&](const string& f) { return dir + "/" + f; };
+    string helper = helper_path();
+
+    uint64_t t_off = a0_len;
+    if (!write_slice(H("T.raw"), in, t_off, W)) { cleanup(); return false; }
+    if (!write_slice(H("body0.raw"), in, t_off, W)) { cleanup(); return false; }
+    if (!write_slice(H("body0.raw"), in, 0, a0_len, true)) { cleanup(); return false; }
+    uint64_t pos = t_off + W;
+    for (uint32_t i = 1; i < splits; ++i) {
+        if (!write_slice(H("c" + to_string(i) + ".raw"), in, pos, c_lens[i - 1])) { cleanup(); return false; }
+        pos += c_lens[i - 1];
+    }
+    if (pos != L) { cleanup(); return false; }
+
+    atomic<bool> ok(true);
+    vector<uint64_t> body_arc_len(splits, 0);
+    vector<thread> threads;
+    threads.emplace_back([&] {
+        if (!run_helper(helper, dir, {"bodyenc", "-", "body0.raw", "a0.arc"})) { ok = false; return; }
+        if (!file_size(H("a0.arc"), body_arc_len[0])) ok = false;
+    });
+    for (uint32_t i = 1; i < splits; ++i) {
+        threads.emplace_back([&, i] {
+            if (!run_helper(helper, dir, {"bodyenc", "T.raw", "c" + to_string(i) + ".raw", "a" + to_string(i) + ".arc"})) { ok = false; return; }
+            if (!file_size(H("a" + to_string(i) + ".arc"), body_arc_len[i])) ok = false;
+        });
+    }
+    for (auto& t : threads) t.join();
+    if (!ok) { cleanup(); return false; }
+
+    uint64_t total = 4 + 4 + 8 * (2 + (splits - 1) + splits);
+    for (auto x : body_arc_len) total += x;
+    payload.clear();
+    payload.reserve((size_t)total);
+    for (int i = 0; i < 4; ++i) payload.push_back(kMagicCWR1[i]);
+    put_u32(payload, splits);
+    put_u64(payload, a0_len);
+    put_u64(payload, W);
+    for (auto x : c_lens) put_u64(payload, x);
+    for (auto x : body_arc_len) put_u64(payload, x);
+    for (uint32_t i = 0; i < splits; ++i) {
+        vector<uint8_t> a;
+        if (!read_file_vec(H("a" + to_string(i) + ".arc"), a)) { cleanup(); return false; }
+        payload.insert(payload.end(), a.begin(), a.end());
+    }
+    cleanup();
+    return true;
+}
+
+static inline bool decode_comm_raw(const vector<uint8_t>& payload, vector<uint8_t>& out) {
+    if (payload.size() < 16 || memcmp(payload.data(), kMagicCWR1, 4) != 0) return false;
+    size_t p = 4;
+    uint32_t splits = 0;
+    if (!get_u32(payload, p, splits) || splits < 2 || splits > mcm084p::kMaxSplits) return false;
+    uint64_t a0_len = 0, W = 0;
+    if (!get_u64(payload, p, a0_len) || !get_u64(payload, p, W)) return false;
+    vector<uint64_t> c_lens(splits - 1, 0), body_arc_len(splits, 0);
+    for (uint32_t i = 0; i < splits - 1; ++i) if (!get_u64(payload, p, c_lens[i])) return false;
+    for (uint32_t i = 0; i < splits; ++i) if (!get_u64(payload, p, body_arc_len[i])) return false;
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < splits; ++i) {
+        if (body_arc_len[i] == 0 || body_arc_len[i] > payload.size() - p) return false;
+        if (total > UINT64_MAX - body_arc_len[i]) return false;
+        total += body_arc_len[i];
+    }
+    if (total != (uint64_t)(payload.size() - p)) return false;
+    uint64_t sum_c = 0;
+    for (auto x : c_lens) { if (sum_c > UINT64_MAX - x) return false; sum_c += x; }
+    if (a0_len == 0 || W == 0 || sum_c == 0) return false;
+    if (a0_len > UINT64_MAX - W || a0_len + W > UINT64_MAX - sum_c) return false;
+    const uint64_t L = a0_len + W + sum_c;
+
+    char tmpl[] = "/tmp/cmpcwrdXXXXXX";
+    char* td = mkdtemp(tmpl);
+    if (!td) return false;
+    string dir(td);
+    auto cleanup = [&]() {
+        if (!getenv("MCMCOMM_KEEP")) filesystem::remove_all(dir);
+        else cerr << "mcmcomm: kept " << dir << "\n";
+    };
+    auto H = [&](const string& f) { return dir + "/" + f; };
+    string helper = helper_path();
+    size_t off = p;
+    for (uint32_t i = 0; i < splits; ++i) {
+        vector<uint8_t> a(payload.begin() + off, payload.begin() + off + (size_t)body_arc_len[i]);
+        if (!write_slice(H("a" + to_string(i) + ".arc"), a, 0, a.size())) { cleanup(); return false; }
+        off += (size_t)body_arc_len[i];
+    }
+    atomic<bool> ok(true);
+    vector<thread> threads;
+    threads.emplace_back([&] {
+        if (!run_helper(helper, dir, {"bodydec", "-", "-", "0", "a0.arc", "r0.raw", to_string(W + a0_len)})) ok = false;
+    });
+    for (uint32_t i = 1; i < splits; ++i) {
+        threads.emplace_back([&, i] {
+            if (!run_helper(helper, dir, {"bodydec", "-", "a0.arc", to_string(W), "a" + to_string(i) + ".arc", "r" + to_string(i) + ".raw", to_string(c_lens[i - 1])})) ok = false;
+        });
+    }
+    for (auto& t : threads) t.join();
+    if (!ok) { cleanup(); return false; }
+
+    vector<uint8_t> r0;
+    if (!read_file_vec(H("r0.raw"), r0) || r0.size() != W + a0_len) { cleanup(); return false; }
+    if (L > (uint64_t)SIZE_MAX) { cleanup(); return false; }
+    out.clear();
+    out.reserve((size_t)L);
+    out.insert(out.end(), r0.begin() + (ptrdiff_t)W, r0.end());
+    out.insert(out.end(), r0.begin(), r0.begin() + (ptrdiff_t)W);
+    for (uint32_t i = 1; i < splits; ++i) {
+        vector<uint8_t> ci;
+        if (!read_file_vec(H("r" + to_string(i) + ".raw"), ci) || ci.size() != c_lens[i - 1]) { cleanup(); return false; }
+        out.insert(out.end(), ci.begin(), ci.end());
+    }
+    cleanup();
+    return out.size() == L;
+}
+
+static inline bool decode_wrt_payload(const vector<uint8_t>& payload, vector<uint8_t>& out) {
+    if (payload.size() < 16) return false;
+    if (memcmp(payload.data(), kMagicWRS1, 4) == 0) return decode_wrt_single(payload, out);
+    if (memcmp(payload.data(), kMagicCWR1, 4) == 0) return decode_comm_raw(payload, out);
+    return false;
+}
+
 } // namespace mcmcomm

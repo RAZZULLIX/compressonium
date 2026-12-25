@@ -302,6 +302,30 @@ the full preceding stream); making it zero requires replaying a much larger
 context per worker, which moves decode time linearly toward split-1 decode.
 The codec exposes that trade directly through `--primer-mb`.
 
+#### Optional WRT preprocessing (`--wrt`)
+
+The existing fx2 WRT word/dictionary transform can be applied to the combined
+stream before MCM, with the MCM word-dictionary filter disabled. It is
+**opt-in** (`--wrt`, or `COMPRESSONIUM_WRT=1`; `--no-wrt`/`0` forces classic):
+
+| Mode | Archive | Decode | Encode | Total incl. assets |
+|---|---:|---:|---:|---:|
+| Split 1 WRT (`--wrt --splits 1`) | **129,015,991 B** | **462.43 s** full pipeline | 412.00 s CM stage | **130,262,888 B** |
+| Split 3 WRT communicating (`--wrt --splits 3`) | **129,634,803 B** | **290.44 s** full pipeline | 368.33 s | **130,881,700 B** |
+
+WRT assets for these rows: wrapper 191,420 B + MCM helper 825,768 B + zlib WRT
+dictionary 229,709 B = 1,246,897 B. The dictionary is `english.dic.zlib`
+(8-byte raw length + zlib stream, 520,804 B raw → 229,709 B), which keeps the
+NEIF wrapper small instead of linking libbsc. Exact enwik9 round-trip was
+verified for both rows.
+
+WRT is not the default: it does not close the split-vs-split-1 communication
+gap (split-3 remains ~619 KB above WRT split-1, the same structural ~0.48%
+gap), its split-3 decode is slower than the non-WRT communicating path
+(290.44 s vs 278.61 s), and it adds the zlib dictionary asset and ~18 KB of
+wrapper code. The raw `bodyenc`/`bodydec` modes used here are in the MCM
+helper source.
+
 ### 3. Container and inverse chain
 
 The archive format is a compact `NEIF` container:
@@ -379,6 +403,8 @@ Minimum host requirements for the reference measurements:
 - `g++`/`gcc` and `make`; `make neif` uses `clang++` if present and falls back
   to `g++` (override with `NEIF_CXX=...`); `make` builds for the host CPU
   (`-march=native`)
+- `zlib1g-dev` / `libz` (used to inflate the optional WRT dictionary asset;
+  the shipped wrapper links `libz.so.1`)
 - `upx` is optional; builds leave binaries uncompressed if it is absent
 - `python3` for the benchmark harness
 

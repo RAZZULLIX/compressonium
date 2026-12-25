@@ -5,6 +5,7 @@
 using namespace std;
 #include "mcm084_par.hpp"
 #include "mcm_comm.hpp"
+#include "wrt_preproc.hpp"
 #include "readalike_prepr/misc.h"
 #include "readalike_prepr/phda9_preprocess.h"
 #include "readalike_prepr/censblock_seite.h"
@@ -75,7 +76,7 @@ static string pre_dir() {
         "src/third_party/cmixneif/pre");
     return abs_path(d);
 }
-static bool encode_neif(const string& input, const string& output, uint32_t splits, int64_t primer_mb) {
+static bool encode_neif(const string& input, const string& output, uint32_t splits, int64_t primer_mb, bool use_wrt) {
     string pre = pre_dir();
     if (access((pre + "/cmix_stream").c_str(), X_OK) != 0) { cerr << "missing cmix_stream preprocessor: " << pre << "\n"; return false; }
     char tmpl[] = "/tmp/cmpneifXXXXXX";
@@ -99,17 +100,33 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
     comb.insert(comb.end(), side2.begin(), side2.end());
     uint64_t side_len = (uint64_t)side1.size() + side2.size();
     vector<uint8_t> payload;
-    bool comm_done = false;
-    if (splits > 1 && primer_mb != 0) {
-        if (mcmcomm::encode_comm(comb, payload, splits, primer_mb)) {
-            comm_done = true;
-        } else if (primer_mb > 0) {
-            cerr << "communicating split encode failed\n";
+    if (use_wrt) {
+        vector<uint8_t> wcomb;
+        wrt_encode(comb, wcomb);
+        bool wrt_ok = false;
+        if (splits == 1) {
+            wrt_ok = mcmcomm::encode_wrt_single(wcomb, payload);
+        } else if (primer_mb != 0) {
+            wrt_ok = mcmcomm::encode_comm_raw(wcomb, payload, splits, primer_mb);
+        }
+        if (!wrt_ok) {
+            cerr << "WRT compression failed (split count=" << splits << ")\n";
             system(("rm -rf \"" + dir + "\"").c_str());
             return false;
         }
+    } else {
+        bool comm_done = false;
+        if (splits > 1 && primer_mb != 0) {
+            if (mcmcomm::encode_comm(comb, payload, splits, primer_mb)) {
+                comm_done = true;
+            } else if (primer_mb > 0) {
+                cerr << "communicating split encode failed\n";
+                system(("rm -rf \"" + dir + "\"").c_str());
+                return false;
+            }
+        }
+        if (!comm_done && !mcm084p::encode_parallel(comb, payload, splits)) return false;
     }
-    if (!comm_done && !mcm084p::encode_parallel(comb, payload, splits)) return false;
     vector<uint8_t> arc;
     arc.reserve(12 + payload.size());
     arc.insert(arc.end(), {'N','E','I','F'});
@@ -127,10 +144,19 @@ static bool decode_neif(const string& input, const string& output) {
     if (!get_u64(arc, p, side_len)) return false;
     vector<uint8_t> payload(arc.begin() + p, arc.end());
     vector<uint8_t> comb;
-    if (mcmcomm::is_comm_payload(payload)) {
+    bool wrt_stream = false;
+    if (mcmcomm::is_wrt_payload(payload)) {
+        if (!mcmcomm::decode_wrt_payload(payload, comb)) { cerr << "WRT payload decode failed\n"; return false; }
+        wrt_stream = true;
+    } else if (mcmcomm::is_comm_payload(payload)) {
         if (!mcmcomm::decode_comm(payload, comb)) { cerr << "communicating split decode failed\n"; return false; }
     } else if (!mcm084p::decode_parallel(payload, comb)) {
         cerr << "MCM decode failed\n"; return false;
+    }
+    if (wrt_stream) {
+        vector<uint8_t> raw;
+        wrt_decode(comb, raw);
+        comb.swap(raw);
     }
     if (side_len > comb.size() || comb.size() - side_len < 2) { cerr << "bad side length\n"; return false; }
     size_t ready_len = comb.size() - (size_t)side_len;
@@ -156,6 +182,11 @@ int main(int argc, char** argv) {
     int64_t primer_mb = -1; // <0: auto (communicating splits); 0: classic independent chunks
     bool splits_cli = false;
     bool primer_cli = false;
+    bool wrt_cli = false;
+    bool use_wrt = false;
+    if (const char* w = getenv("COMPRESSONIUM_WRT")) {
+        if (*w && strcmp(w, "0") != 0) use_wrt = true;
+    }
     for (int i = 1; i < argc; ++i) {
         string a = argv[i];
         if (a == "--splits" || a == "-splits") {
@@ -194,21 +225,27 @@ int main(int argc, char** argv) {
             }
             primer_mb = (int64_t)v;
             primer_cli = true;
+        } else if (a == "--wrt") {
+            use_wrt = true;
+            wrt_cli = true;
+        } else if (a == "--no-wrt") {
+            use_wrt = false;
+            wrt_cli = true;
         } else {
             pos.push_back(a);
         }
     }
     if (pos.size() != 3) {
-        cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] in out | d in out\n";
+        cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] [--wrt] in out | d in out\n";
         return 2;
     }
     const string& cmd = pos[0];
     bool ok = false;
     if (cmd == "c" || cmd == "neif") {
-        ok = encode_neif(abs_path(pos[1]), pos[2], splits, primer_mb);
+        ok = encode_neif(abs_path(pos[1]), pos[2], splits, primer_mb, use_wrt);
     } else if (cmd == "d") {
-        if (splits_cli || primer_cli) {
-            cerr << "--splits/--primer-mb are encode-only; decoder reads the split count from the archive\n";
+        if (splits_cli || primer_cli || wrt_cli) {
+            cerr << "--splits/--primer-mb/--wrt are encode-only; decoder reads format from the archive\n";
             return 2;
         }
         ok = decode_neif(abs_path(pos[1]), pos[2]);
