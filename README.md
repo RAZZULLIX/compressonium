@@ -270,11 +270,16 @@ not redistributed in this repository.
 
 Minimum host requirements for the reference measurements:
 
-- Linux x86-64 (the bundled `cmix_stream` and MCM helpers are x86-64 Linux binaries)
+- Linux x86-64. The bundled `cmix_stream` helper was built with
+  `-march=x86-64-v3 -mtune=znver2` and requires **AVX2 + FMA** and
+  **glibc ≥ 2.34**; on older CPUs or distros rebuild it from
+  `src/third_party/cmixneif/upstream/` with this machine's tools/flags.
+  The bundled MCM helpers are generic x86-64 statically linked binaries.
 - RAM: about 6.3 GB per MCM helper — 16 GB for split 2, 32 GB for split 4,
   64 GB for split 8 (recommended with headroom)
 - `g++`/`gcc` and `make`; `make neif` uses `clang++` if present and falls back
-  to `g++` (override with `NEIF_CXX=...`)
+  to `g++` (override with `NEIF_CXX=...`); `make` builds for the host CPU
+  (`-march=native`)
 - `upx` is optional; builds leave binaries uncompressed if it is absent
 - `python3` for the benchmark harness
 
