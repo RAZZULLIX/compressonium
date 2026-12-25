@@ -58,17 +58,17 @@ completed for the current version and is not carried over from older baselines.
 | Fast | `N=4` | 171,054,426 B | — | 17.1054% | 19.32 s | 5.46 s | 1,909,412 / 1,289,500 KB |
 | Fast | `N=8` | 176,459,448 B | — | 17.6459% | 16.86 s | 4.73 s | 960,484 / 656,576 KB |
 | Max | **Default split 1** | **129,480,905 B** | **130,554,701 B** | **12.948%** | — | — | — |
-| Max | **CMS5 experimental split 4** (`--splits 4`) | 129,468,520 B | 130,542,316 B | 12.947% | **427.29 s** (7:07.29) | **317.47 s** (5:17.47) | **8.01 GB / 7.57 GB per helper** |
+| Max | **CMS5 experimental split 4** (`--splits 4`) | 129,468,520 B | 130,542,316 B | 12.947% | **427.29 s** (7:07.29) | **317.47 s** (5:17.47) | **≈58 GB / ≈39 GB total** |
 
 Fast-path rows are exact full-enwik9 runs of `build/compressonium` with
 external chunk splits: `N` parallel workers, `OMP_NUM_THREADS = 32 / N`,
 total thread budget 32. Times are wall seconds; RSS is the sum of worker peaks
 in KB (7,474,688 KB ≈ 7.13 GiB, 4,947,872 KB ≈ 4.72 GiB for `N=1`). Splitting
 trades ratio for wall-time speed; the fast path has no split container or CLI
-switch yet, so these are external chunk splits. For CMS5, the RSS values are
-the measured single-helper maxima from `/usr/bin/time -v`: 8,009,152 KB encode
-and 7,566,800 KB decode; CMS5 also forks children sharing the parent state, so
-this is a per-helper figure rather than a sum across the worker tree.
+switch yet, so these are external chunk splits. For CMS5, the RSS column is the
+total workflow RSS at peak across its concurrent MCM processes: about 58 GB for
+encode (a0, a1, fork parent and four fork children) and about 39 GB for decode
+(worker 0 plus the fork parent and three fork children).
 
 Max-path assets are the current NEIF wrapper (221,348 B) plus MCM helper
 (852,448 B) = 1,073,796 B. Ratio is archive size / 1,000,000,000 B. The CMS5
