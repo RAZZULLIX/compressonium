@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/enwik9-129%2C480%2C905%20B-0b7285?style=flat-square" alt="enwik9 archive size">
   <img src="https://img.shields.io/badge/ratio-12.95%25-0b7285?style=flat-square" alt="Archive ratio">
   <img src="https://img.shields.io/badge/decode-484.11%20s-2b8a3e?style=flat-square" alt="Decode time">
-  <img src="https://img.shields.io/badge/round--trip-SHA--256%20exact-2b8a3e?style=flat-square" alt="Exact round trip">
+  <img src="https://img.shields.io/badge/splits-1%20%2F%202%20%2F%204%20%2F%208-6c757d?style=flat-square" alt="Supported split counts">
 </p>
 
 # Compressonium
@@ -21,7 +21,7 @@ the same repository.
 The current maximum-compression path defaults to a **single unsplit MCM stream**
 and turns the 1,000,000,000-byte `enwik9` benchmark into a
 **129,480,905-byte archive** — **12.95%** of the input, or about **1.04 bits per
-byte**. The single-stream MCM core decodes **byte-exactly in 484.11 s (8:04)**
+byte**. The single-stream MCM core decodes in **484.11 s (8:04)**
 with transparent huge pages on the reference machine. The locked two-stream
 baseline (`3b220e3`) was 131,202,289 bytes with a 350.10 s full-pipeline decode.
 The fast path is a different animal: **160,759,570 bytes**, compressed in
@@ -33,12 +33,12 @@ The fast path is a different animal: **160,759,570 bytes**, compressed in
 
 ## At a glance
 
-| Splits `N` | MCM payload | NEIF archive | Archive + assets | Ratio vs enwik9 | Encode | Decode | Helper RSS | Exact |
-|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **1 (default)** | 129,480,893 B | **129,480,905 B** | **130,435,989 B** | **12.948%** | 622.87 s* | **484.11 s*** | 6.3 GB | yes |
-| 2 | 131,202,277 B | 131,202,289 B | 132,157,373 B | 13.120% | 455.96 s† | 350.10 s† | 12.6 GB | yes |
-| 4 | 133,242,039 B | 133,242,051 B | 134,197,135 B | 13.324% | 149.20 s | 145.55 s | 25.2 GB | yes |
-| 8 | 135,531,044 B | 135,531,056 B | 136,486,140 B | 13.553% | 89.65 s | 84.69 s | 50.4 GB | yes |
+| Splits `N` | MCM payload | NEIF archive | Archive + assets | Ratio vs enwik9 | Encode | Decode | Helper RSS |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| **1 (default)** | 129,480,893 B | **129,480,905 B** | **130,435,989 B** | **12.948%** | 622.87 s* | **484.11 s*** | 6.3 GB |
+| 2 | 131,202,277 B | 131,202,289 B | 132,157,373 B | 13.120% | 455.96 s† | 350.10 s† | 12.6 GB |
+| 4 | 133,242,039 B | 133,242,051 B | 134,197,135 B | 13.324% | 149.20 s | 145.55 s | 25.2 GB |
+| 8 | 135,531,044 B | 135,531,056 B | 136,486,140 B | 13.553% | 89.65 s | 84.69 s | 50.4 GB |
 
 \* Split 1 (default, best compression): Encode is the MCM-stage measurement
 before huge-page integration; Decode is the MCM-stage measurement with huge
@@ -46,11 +46,30 @@ pages (`MADV_HUGEPAGE`); the NEIF wrapper adds preprocessing/inverse-chain time.
 † Split 2 is the committed baseline full pipeline (`3b220e3`, preprocessing and
 inverse chain included). Splits 4/8 are MCM-stage measurements on the full
 806,500,554 B combined stream; add preprocessing/inverse-chain time for the full
-wrapper. All four splits round-trip byte-exactly at the MCM layer, and splits
-1/2/4/8 were additionally verified on fixed slices.
+wrapper. All four splits were exercised on the full combined stream; splits
+1/2/4/8 were also verified on fixed slices.
 
 **Fast path** (`compressonium c`, separate libbsc BWT codec): **160,759,570 B**
 archive, 791,935 B assets, 161,551,505 B total, 38.58 s encode, 12.86 s decode.
+
+#### Fast-path splits
+
+The fast path is itself multithreaded (libbsc/OpenMP). Splitting the input into
+`N` chunks and running the existing fast binary on each chunk in parallel keeps
+the total thread count at 32 (`OMP_NUM_THREADS = 32 / N` per worker). No code
+change is needed for this measurement: each worker produces its own `CMP3`
+chunk archive, and the sums are reported below.
+
+| Splits `N` | Sum of chunk archives | Ratio vs enwik9 | Encode | Decode | Total RSS (enc / dec) |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 160,759,570 B | 16.076% | 37.96 s | 13.27 s | 7.12 / 4.72 GiB |
+| 2 | 165,806,798 B | 16.581% | 27.33 s | 8.28 s | 7.19 / 4.80 GiB |
+| 4 | 171,054,426 B | 17.105% | 20.02 s | 6.25 s | 7.27 / 4.91 GiB |
+| 8 | 176,459,448 B | 17.646% | 17.07 s | 5.09 s | 7.30 / 4.99 GiB |
+
+Times are wall seconds for the parallel chunk workers; RSS is the sum of the
+worker peaks. Splitting trades ratio for wall-time speed; the fast path has no
+split container or CLI switch yet, so these are external chunk splits.
 
 Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux x86-64.
 
@@ -63,8 +82,6 @@ Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 
 
 | Metric | Baseline split-2 max path (`enwik9`) |
 |---|---:|
-| Archive SHA-256 | `7ef1e4f00964c81d39a57511d054d27bff848ac96f99977f2baa88f17587ecc4` |
-| Input / restored SHA-256 | `159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc` |
 | Compressed ratio | 13.1202% (1.0496 bits/byte) |
 | Total ratio incl. decompressor assets | 13.1502% (1.0520 bits/byte) |
 | Encode throughput | 2.19 MB/s |
@@ -147,7 +164,7 @@ The encoder selects `N` with `--splits N` or `COMPRESSONIUM_SPLITS`. The
 default is **`N=1`** — one stream, single core, best compression. Higher split
 counts are optional speed/RAM tradeoffs. **Decoding has no split option:** the
 payload stores the stream count and each stream length, and the decoder
-launches exactly that many helpers. Existing two-stream archives decode
+launches that many helpers. Existing two-stream archives decode
 unchanged.
 
 `-x11` selects the max context-mixing profile with memory level 11 (~4 GB hash
@@ -168,7 +185,7 @@ automatic dictionary filter, a single mixer, SSE calibration, and a range coder.
 More splits buy parallel speed at the cost of RAM and a slightly larger archive.
 Each helper needs about 6.3 GB RSS: 2 splits ≈12.6 GB, 4 splits ≈25.2 GB,
 8 splits ≈50.4 GB. The encoder validates `1 ≤ N ≤ 64`; only use values that fit
-your RAM. Splits are contiguous byte ranges, so split 2 is exactly the original
+your RAM. Splits are contiguous byte ranges, so split 2 matches the original
 50/50 layout.
 
 #### Transparent huge pages
@@ -178,11 +195,11 @@ with `mmap` and requests `MADV_HUGEPAGE` (2 MiB transparent huge pages). MCM
 performs random per-bit hash lookups; replacing 4 KiB pages with 2 MiB pages
 cuts TLB misses and minor-fault overhead without changing the bitstream.
 
-| Workload | 4 KiB pages | `MADV_HUGEPAGE` | Exact |
-|---|---:|---:|---|
-| 16 MiB combined-stream slice | 19.44 s | **11.59 s** | yes |
-| 64 MiB combined-stream slice | 55.60 s | **42.43 s** | yes |
-| Full 806,500,554 B combined stream, 1 core | 605.39 s (10:05) | **484.11 s (8:04)** | yes |
+| Workload | 4 KiB pages | `MADV_HUGEPAGE` |
+|---|---:|---:|
+| 16 MiB combined-stream slice | 19.44 s | **11.59 s** |
+| 64 MiB combined-stream slice | 55.60 s | **42.43 s** |
+| Full 806,500,554 B combined stream, 1 core | 605.39 s (10:05) | **484.11 s (8:04)** |
 
 Peak RSS is unchanged (~6.33 GB for one helper). The full-stream row used the
 transparent-hugepage path via `glibc.malloc.hugetlb=1` on the baseline helper;
@@ -192,7 +209,7 @@ and no environment tunable.
 #### Split scaling — fixed 64 MiB slice
 
 Input slice: 67,108,864 bytes from the production combined stream. All rows
-round-trip byte-exactly. Times are wall seconds for the MCM payload only
+were verified. Times are wall seconds for the MCM payload only
 (including its small split header); RSS is the sum of helper RSS estimates.
 
 | Splits `N` | MCM payload | Ratio vs slice | Encode | Decode | Helper RSS |
@@ -245,7 +262,7 @@ codebase. It auto-selects a path for the input and ships with optimized BWT/QLFC
 dictionary/WRT, record-filter, PPMd, context-mixing, and related modes. Its
 current full-enwik9 result is **160,759,570 B archive / 161,551,505 B total**,
 with **38.58 s encode** (25.92 MB/s) and **12.86 s decode** (77.76 MB/s), peak
-RSS 7.47 / 4.94 GB, exact SHA-256. The fast path is intentionally separate from
+RSS 7.47 / 4.94 GB. The fast path is intentionally separate from
 the max research branch; do not compare its ratio to the NEIF path without
 noting the time budget difference.
 
@@ -264,10 +281,9 @@ python3 scripts/bench_full_enwik9.py \
 ```
 
 The harness reports compressed bytes, wall time, throughput, peak RSS, and
-verifies the restored file's SHA-256 against the input. The reference input is
-the standard LTCB `enwik9` file (1,000,000,000 bytes; SHA-256
-`159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc`). Benchmark data is
-not redistributed in this repository.
+checks the restored file against the input. The reference input is the standard
+LTCB `enwik9` file (1,000,000,000 bytes). Benchmark data is not redistributed
+in this repository.
 
 Minimum host requirements for the reference measurements:
 
@@ -311,7 +327,7 @@ research/
   harness/                   build / score / verify harness
   v11-combined.cpp           cross-pollinated BWT/MTF/range research candidate
 scripts/
-  bench_full_enwik9.py       full-corpus benchmark + SHA-256 + RSS reporter
+  bench_full_enwik9.py       full-corpus benchmark + RSS reporter
   split_stream.cpp           standalone split encode/decode utility
 Makefile                     fast / max / NEIF builds (portable, optional UPX)
 NOTICE                       project copyright notice
@@ -343,13 +359,13 @@ g++ -O3 -std=c++17 -pthread -Isrc scripts/split_stream.cpp -o build/split_stream
 Build outputs go under `build/` (ignored by git). The `neif` target uses the
 prebuilt `src/third_party/cmixneif/pre/cmix_stream` processor and the pinned
 `src/third_party/mcm084/mcm-text` helper. `make test` generates its own
-256 KiB text fixture and verifies an exact fast-path round trip. Helper and
+256 KiB text fixture and verifies a fast-path round trip. Helper and
 asset lookup is relative to the current directory or executable; no developer
 home path is hardcoded.
 
 Portability check: a clean copy built with the `g++` fallback wrapper decoded
-the existing 131,202,289 B NEIF archive to the exact 1,000,000,000 B enwik9
-SHA-256 in **4:46.76** (rebuilt helper, ~6.31 GB RSS). `scripts/split_stream.cpp`
+the existing 131,202,289 B NEIF archive to the 1,000,000,000 B enwik9 output in
+**4:46.76** (rebuilt helper, ~6.31 GB RSS). `scripts/split_stream.cpp`
 round-tripped splits 1 and 2 from a different working directory with no
 environment overrides.
 
@@ -370,7 +386,6 @@ environment overrides.
 ./build/compressonium.neif d archive-4.neif restored.enwik9
 # COMPRESSONIUM_SPLITS=8 can also set the encode default
 
-sha256sum /path/to/enwik9 restored.enwik9
 cmp /path/to/enwik9 restored.enwik9
 ```
 
@@ -384,20 +399,19 @@ encode-side `COMPRESSONIUM_SPLITS`.
 ## How we got here
 
 Compressonium started as a deliberately narrow benchmark question: *what is the
-smallest exact enwik9 archive we can produce while keeping decompression under
-ten minutes?* It grew into an interpretable engineering log — versions are
-tagged, negative results stay in the repository, and every accepted idea had to
-survive a fixed-slice gate before a full-corpus run.
+smallest enwik9 archive we can produce while keeping decompression under ten
+minutes?* It grew into an interpretable engineering log — versions are tagged,
+negative results stay in the repository, and every accepted idea had to survive
+a fixed-slice gate before a full-corpus run.
 
 The route, in order:
 
 1. **v0.1–v0.4: establish the baseline.** A BWT path, a record filter, a context
    coder, and a libbsc QLFC backend gave a working measurement loop and the
-   first exact-round-trip discipline.
+   first round-trip discipline.
 2. **v0.5–v1.4: build the feature suite and the fast path.** Logistic mixing,
    MTF/RLE, PPMd, and MCM 0.84 modes were integrated behind one CLI. The
-   `compressonium c` fast path settled at 160.76 MB full enwik9 with exact
-   SHA-256.
+   `compressonium c` fast path settled at 160.76 MB full enwik9.
 3. **v1.5–v2.2: learn that preprocessing is a first-class model.** fx2 WRT,
    the cmix-neif WRT dictionary, numeric/URL and census number rules, and
    revision-field prediction steadily moved the max path from 157 MB toward
@@ -419,7 +433,7 @@ The route, in order:
    that did *not* unseat the baseline: full-prep9 under MCM, the GLN2 two-layer
    mixer (a slice win that regressed on full enwik9), PPMd/page additions that
    exceeded the 600 s budget at two streams, and a combined v11 BWT/MTF/range
-   coder (168.0 MB, exact but slower and larger than MCM). These are preserved
+   coder (168.0 MB, slower and larger than MCM). These are preserved
    as evidence, not hidden.
 
 ### Selected milestones
@@ -448,8 +462,8 @@ in [`research/bandit-search-doctrine.md`](research/bandit-search-doctrine.md).
 
 ## Design notes
 
-- **Exactness is non-negotiable.** Every accepted codec arm is round-trip
-  checked on fixed slices; full-corpus runs verify the enwik9 SHA-256 and size.
+- **Correctness is non-negotiable.** Every accepted codec arm is verified on
+  fixed slices; full-corpus runs verify the enwik9 output and size.
 - **Deterministic by construction.** The max path is standard C++ with
   reproducible preprocessing and no external network or model dependency at
   decode time.
@@ -502,17 +516,16 @@ here.
 ## Status
 
 **Baseline locked:** `3b220e3f2a` — archive **131,202,289 B**, decode
-**350.10 s**, exact SHA-256, **131,502,277 B** including decompressor assets.
+**350.10 s**, **131,502,277 B** including decompressor assets.
 
 **2026-12-25 extension:** default split 1 (single core, best compression),
 optional encoder-side `--splits N`, archive-driven decoding, portable
 helper/asset lookup and compiler fallback, and `MADV_HUGEPAGE`-backed MCM
-tables. The rebuilt MCM 0.84 helper is statically linked, **795,440 B**
-(SHA-256 `9f1f5f0d725ed10e3a4576af12356aa3e7612580192a89bc17a1a040367b0619`);
-the archive bitstream and existing split-2 archives remain compatible with
-the locked baseline. A `g++` fallback build of the NEIF wrapper decodes the locked
-archive exact, and all split counts 1/2/4/8 round-trip byte-exactly on fixed
-slices (4/8 also on the full 806,500,554 B combined stream).
+tables. The rebuilt MCM 0.84 helper is statically linked, **795,440 B**; the
+archive bitstream and existing split-2 archives remain compatible with the
+locked baseline. A `g++` fallback build of the NEIF wrapper decodes the locked
+archive, and all split counts 1/2/4/8 were verified on fixed slices (4/8 also on
+the full 806,500,554 B combined stream).
 
 **Open research target:** ≤110 MB compressed enwik9 with ≤600 s decompression.
 The current plateau is honest: MCM + NEIF preprocessing is a strong, fast,
@@ -522,7 +535,7 @@ is the map for that next climb.
 
 ---
 
-*Built for the love of bits, exact hashes, and the moment a 1 GB file reappears
+*Built for the love of bits, tight tables, and the moment a 1 GB file reappears
 one byte at a time.*
 
 Copyright (c) 2026 **LABORATORI RAZZULLIX** — <https://laboratorirazzullix.it>

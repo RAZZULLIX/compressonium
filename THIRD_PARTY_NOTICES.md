@@ -65,7 +65,7 @@ component lineage.
 
 - Primary license file: `src/third_party/cmixneif/COPYING` (GPL-3.0-or-later /
   GPL-3.0; inherited files retain their individual notices).
-- Repository locations and exact binary/source correspondence:
+- Repository locations and binary/source correspondence:
   - `src/third_party/cmixneif/` — preprocessing headers, derived transforms,
     and NEIF preprocessor assets.
   - `src/third_party/cmixneif/pre/cmix_stream` — prebuilt compressor-side
