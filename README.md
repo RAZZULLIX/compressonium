@@ -35,11 +35,11 @@ The fast path is a different animal: **160,759,570 bytes**, compressed in
 
 | Splits `N` | MCM payload | NEIF archive | Archive + assets | Ratio vs enwik9 | Encode | Decode | Helper RSS |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| **1 (default single stream)** | 129,480,893 B | **129,480,905 B** | **130,480,145 B** | **12.948%** | 622.87 s* | **484.11 s*** | 6.3 GB |
-| 2 (classic, `--primer-mb 0`) | 131,202,277 B | 131,202,289 B | 132,201,529 B | 13.120% | 455.96 s† | 350.10 s† | 12.6 GB |
-| **3 (communicating, default for N > 1)** | 130,139,260 B | **130,139,272 B** | **131,138,512 B** | **13.014%** | 366.67 s | **278.61 s** | ~17.5 GB |
-| 4 (classic) | 133,242,039 B | 133,242,051 B | 134,241,291 B | 13.324% | 149.20 s | 145.55 s | 25.2 GB |
-| 8 (classic) | 135,531,044 B | 135,531,056 B | 136,530,296 B | 13.553% | 89.65 s | 84.69 s | 50.4 GB |
+| **1 (default single stream)** | 129,480,893 B | **129,480,905 B** | **130,498,093 B** | **12.948%** | 622.87 s* | **484.11 s*** | 6.3 GB |
+| 2 (classic, `--primer-mb 0`) | 131,202,277 B | 131,202,289 B | 132,219,477 B | 13.120% | 455.96 s† | 350.10 s† | 12.6 GB |
+| **3 (communicating, default for N > 1)** | 130,139,260 B | **130,139,272 B** | **131,156,460 B** | **13.014%** | 366.67 s | **278.61 s** | ~17.5 GB |
+| 4 (classic) | 133,242,039 B | 133,242,051 B | 134,259,239 B | 13.324% | 149.20 s | 145.55 s | 25.2 GB |
+| 8 (classic) | 135,531,044 B | 135,531,056 B | 136,548,244 B | 13.553% | 89.65 s | 84.69 s | 50.4 GB |
 
 \* Split 1 (default, best compression): Encode is the MCM-stage measurement
 before huge-page integration; Decode is the MCM-stage measurement with huge
@@ -51,6 +51,9 @@ wrapper. All four splits were exercised on the full combined stream; splits
 1/2/4/8 were also verified on fixed slices. With the current helper and huge
 pages, the same classic split-2 archive decodes full-pipeline in **257.05 s**;
 that is the speed reference for the communicating-split rows below.
+Archive + assets in this table uses the shipped NEIF wrapper (191,420 B, which
+includes optional WRT support) plus the MCM helper (825,768 B) = 1,017,188 B;
+the optional WRT dictionary asset is accounted separately in the WRT section.
 
 **Fast path** (`compressonium c`, separate libbsc BWT codec): **160,759,570 B**
 archive, 791,935 B assets, 161,551,505 B total, 38.58 s encode, 12.86 s decode.
