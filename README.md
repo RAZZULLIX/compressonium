@@ -51,26 +51,26 @@ Latest full-enwik9 measurements on the current build, 1,000,000,000 bytes each,
 byte-exact where timing is shown. "—" means the measurement has not been
 completed for the current version and is not carried over from older baselines.
 
-| Path | Configuration | Archive | Archive + assets | Ratio vs enwik9 | Encode | Decode | Max RSS enc / dec |
+| Path | Configuration | Archive | Archive + assets | Ratio vs enwik9 | Encode | Decode | Total process RSS enc / dec |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Fast | `N=1` | 160,759,570 B | — | 16.0760% | 34.41 s | 9.54 s | 7,474,688 / 4,947,872 KB |
-| Fast | `N=2` | 165,806,798 B | — | 16.5807% | 24.21 s | 6.84 s | 3,773,060 / 2,520,308 KB |
-| Fast | `N=4` | 171,054,426 B | — | 17.1054% | 19.32 s | 5.46 s | 1,909,412 / 1,289,500 KB |
-| Fast | `N=8` | 176,459,448 B | — | 17.6459% | 16.86 s | 4.73 s | 960,484 / 656,576 KB |
+| Fast | `N=1` | 160,759,570 B | — | 16.0760% | 34.41 s | 9.54 s | **7.65 GB / 5.07 GB** |
+| Fast | `N=2` | 165,806,798 B | — | 16.5807% | 24.21 s | 6.84 s | **7.73 GB / 5.16 GB** |
+| Fast | `N=4` | 171,054,426 B | — | 17.1054% | 19.32 s | 5.46 s | **7.82 GB / 5.28 GB** |
+| Fast | `N=8` | 176,459,448 B | — | 17.6459% | 16.86 s | 4.73 s | **7.87 GB / 5.38 GB** |
 | Max | **Default split 1** | **129,480,905 B** | **130,554,701 B** | **12.948%** | — | — | — |
 | Max | **CMS5 experimental split 4** (`--splits 4`) | 129,468,520 B | 130,542,316 B | 12.947% | **427.29 s** (7:07.29) | **317.47 s** (5:17.47) | **≈58 GB / ≈39 GB total process RSS** |
 
 Fast-path rows are exact full-enwik9 runs of `build/compressonium` with
 external chunk splits: `N` parallel workers, `OMP_NUM_THREADS = 32 / N`,
-total thread budget 32. Times are wall seconds; RSS is the sum of worker peaks
-in KB (7,474,688 KB ≈ 7.13 GiB, 4,947,872 KB ≈ 4.72 GiB for `N=1`). Splitting
-trades ratio for wall-time speed; the fast path has no split container or CLI
-switch yet, so these are external chunk splits. For CMS5, the RSS column is the
-sum of per-process peak RSS across the workflow: about 58 GB for encode (a0,
-a1, fork parent and four fork children) and about 39 GB for decode (worker 0
-plus the fork parent and three fork children). This sums maxima and counts
-copy-on-write shared pages per process; it is not a measured simultaneous
-physical-memory peak.
+total thread budget 32. Times are wall seconds. Fast-path RSS values are total
+process RSS across all `N` workers (sum of the per-worker peak RSS values,
+converted from KB). Splitting trades ratio for wall-time speed; the fast path
+has no split container or CLI switch yet, so these are external chunk splits.
+For CMS5, the RSS column is the sum of per-process peak RSS across the workflow:
+about 58 GB for encode (a0, a1, fork parent and four fork children) and about
+39 GB for decode (worker 0 plus the fork parent and three fork children). This
+sums maxima and counts copy-on-write shared pages per process; it is not a
+measured simultaneous physical-memory peak.
 
 Max-path assets are the current NEIF wrapper (221,348 B) plus MCM helper
 (852,448 B) = 1,073,796 B. Ratio is archive size / 1,000,000,000 B. The CMS5
