@@ -2588,7 +2588,24 @@ inline int SeiteKreisname(const char* p, long n, long* outn, const char** ob) {
   kreisname.Setze(kreis_zaehler, std::string(p + a + 7, (size_t)(b - a - 7)));
   return 0;
 }
-inline bool Setze(const char* pfad, const char* seitenpfad) {
+inline page_fn sete_after = nullptr;
+inline int SeiteDekChain(const char* p, long n, long* outn, const char** ob) {
+  long ol = 0;
+  const char* ob1 = 0;
+  int r = SeiteDek(p, n, &ol, &ob1);
+  if (r < 0) return -1;
+  const char* pin;
+  long nin;
+  if (r > 0) { pin = ob1; nin = ol; } else { pin = p; nin = n; }
+  long ol2 = 0;
+  const char* ob2 = 0;
+  int r2 = sete_after(pin, nin, &ol2, &ob2);
+  if (r2 < 0) return -1;
+  if (r2 > 0) { *outn = ol2; *ob = ob2; return 1; }
+  if (r > 0) { *outn = ol; *ob = ob1; return 1; }
+  return 0;
+}
+inline bool Setze(const char* pfad, const char* seitenpfad, page_fn after = nullptr) {
   std::unique_ptr<Leser> LP(new Leser());
   Leser& L = *LP;
   {
@@ -2612,10 +2629,8 @@ inline bool Setze(const char* pfad, const char* seitenpfad) {
     kreis_zaehler = -1;
     kreis_seiten = &ks;
     FILE* in0 = fopen(pfad, "rb");
-    FILE* nul = fopen("/dev/null", "wb");
-    const int ok0 = in0 && nul ? page_stream_each(in0, nul, SeiteKreisname) : 0;
+    const int ok0 = in0 ? page_stream_each(in0, 0, SeiteKreisname) : 0;
     if (in0) fclose(in0);
-    if (nul) fclose(nul);
     kreis_seiten = nullptr;
     if (!ok0) return false;
     kreisglieder.clear();
@@ -2631,7 +2646,9 @@ inline bool Setze(const char* pfad, const char* seitenpfad) {
   const std::string tmp = std::string(pfad, strlen(pfad)) + ".cb";
   FILE* out = fopen(tmp.c_str(), "wb");
   if (!in || !out) { ls = nullptr; return false; }
-  const int ok = page_stream_each(in, out, SeiteDek);
+  sete_after = after;
+  const int ok = page_stream_each(in, out, after ? SeiteDekChain : SeiteDek);
+  sete_after = nullptr;
   fclose(in);
   const bool zu = fclose(out) == 0;
   ls = nullptr;

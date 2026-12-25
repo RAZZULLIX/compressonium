@@ -9,6 +9,10 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <sys/file.h>
+#include <fcntl.h>
 #include "CM-inl.hpp"
 #include "Dict.hpp"
 
@@ -28,6 +32,13 @@ public:
   void put(int c) override { fputc((uint8_t)c, f_); }
   void write(const uint8_t* buf, size_t n) override { fwrite(buf, 1, n, f_); }
 };
+
+// MCM body I/O is already buffered at 4 KiB; disable stdio double-buffering on
+// fork-path files and flush before fork so children inherit no pending buffers.
+static inline void mcm_unbuffered(FILE* f) {
+  if (f) setvbuf(f, nullptr, _IONBF, 0);
+}
+static inline void mcm_prefork_flush() { fflush(nullptr); }
 
 static inline bool mcm_read_file(const char* path, std::vector<uint8_t>& out) {
   std::ifstream f(path, std::ios::binary);
@@ -140,17 +151,25 @@ static inline int mcm_dictunfilter(const char* header_path, const char* body_pat
   return 0;
 }
 
-static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& prime) {
+static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& prime,
+                                                bool tuned = false) {
   FrequencyCounter<256> freq;
-  cm::CM<13, true>* cm = new cm::CM<13, true>(freq, 11, true, Detector::kProfileText);
+  uint32_t mem_level = 12;
+  if (const char* ml = getenv("MCM_BODY_MEM_LEVEL")) {
+    int v = atoi(ml);
+    if (v >= 11 && v <= 16) mem_level = (uint32_t)v;
+  }
+  cm::CM<13, true>* cm = new cm::CM<13, true>(freq, mem_level, true, Detector::kProfileText);
   cm->setOpt(0);
   static size_t opts[256] = {};
   cm->setOpts(opts);
   cm->setPrimeBytes(prime);
+  cm->setBodyTuned(tuned);
   return cm;
 }
 
-static inline int mcm_bodyenc(const char* prime_path, const char* input, const char* output) {
+static inline int mcm_bodyenc(const char* prime_path, const char* input, const char* output,
+                              bool tuned = false) {
   std::vector<uint8_t> prime;
   if (std::strcmp(prime_path, "-") != 0 && !mcm_read_file(prime_path, prime)) return 1;
   FILE* fi = fopen(input, "rb");
@@ -159,7 +178,7 @@ static inline int mcm_bodyenc(const char* prime_path, const char* input, const c
   if (!fo) { fclose(fi); return 1; }
   MCMFileReadStream in(fi);
   MCMFileWriteStream out(fo);
-  cm::CM<13, true>* cm = mcm_make_body_cm(prime);
+  cm::CM<13, true>* cm = mcm_make_body_cm(prime, tuned);
   cm->compress_body(&in, &out, UINT64_MAX);
   delete cm;
   fclose(fi);
@@ -168,7 +187,8 @@ static inline int mcm_bodyenc(const char* prime_path, const char* input, const c
 }
 
 static inline int mcm_bodydec(const char* prime_path, const char* prev_path, uint64_t prefix_count,
-                              const char* input, const char* output, uint64_t out_count) {
+                              const char* input, const char* output, uint64_t out_count,
+                              bool tuned = false) {
   std::vector<uint8_t> prime;
   if (std::strcmp(prime_path, "-") != 0 && !mcm_read_file(prime_path, prime)) return 1;
   FILE* fp = nullptr;
@@ -183,7 +203,7 @@ static inline int mcm_bodydec(const char* prime_path, const char* prev_path, uin
   MCMFileReadStream* pstream = fp ? new MCMFileReadStream(fp) : nullptr;
   MCMFileReadStream in(fi);
   MCMFileWriteStream out(fo);
-  cm::CM<13, true>* cm = mcm_make_body_cm(prime);
+  cm::CM<13, true>* cm = mcm_make_body_cm(prime, tuned);
   cm->decompress_body(pstream, prefix_count, &in, &out, out_count);
   delete cm;
   delete pstream;
@@ -191,6 +211,369 @@ static inline int mcm_bodydec(const char* prime_path, const char* prev_path, uin
   fclose(fi);
   fclose(fo);
   return 0;
+}
+
+static inline int mcm_bodydec_chain_tuned(
+    const char* prime_path, const char* p1_path, uint64_t p1_count,
+    const char* p2_path, uint64_t p2_count, const char* input,
+    const char* output, uint64_t out_count) {
+  std::vector<uint8_t> prime;
+  if (std::strcmp(prime_path, "-") != 0 && !mcm_read_file(prime_path, prime)) return 1;
+  FILE* fp1 = nullptr; FILE* fp2 = nullptr;
+  if (std::strcmp(p1_path, "-") != 0 && !(fp1 = fopen(p1_path, "rb"))) return 1;
+  if (std::strcmp(p2_path, "-") != 0 && !(fp2 = fopen(p2_path, "rb"))) {
+    if (fp1) fclose(fp1); return 1;
+  }
+  FILE* fi = fopen(input, "rb");
+  if (!fi) { if (fp1) fclose(fp1); if (fp2) fclose(fp2); return 1; }
+  FILE* fo = fopen(output, "wb");
+  if (!fo) { if (fp1) fclose(fp1); if (fp2) fclose(fp2); fclose(fi); return 1; }
+  MCMFileReadStream* s1 = fp1 ? new MCMFileReadStream(fp1) : nullptr;
+  MCMFileReadStream* s2 = fp2 ? new MCMFileReadStream(fp2) : nullptr;
+  MCMFileReadStream in(fi);
+  MCMFileWriteStream out(fo);
+  cm::CM<13, true>* cm = mcm_make_body_cm(prime, true);
+  cm->decompress_body_chain(s1, p1_count, s2, p2_count, &in, &out, out_count);
+  delete cm; delete s1; delete s2;
+  if (fp1) fclose(fp1); if (fp2) fclose(fp2); fclose(fi); fclose(fo);
+  return 0;
+}
+
+// Hard resource gate for fork-after-prime jobs. Each forked child carries a
+// copy-on-write snapshot of the ~6.4 GB model state. Keep at most 8 children,
+// require headroom for every process plus margin, and serialize fork jobs.
+struct ForkGuard {
+  int fd = -1;
+  bool ok = false;
+  explicit ForkGuard(int total_processes) {
+    long long avail_kb = -1;
+    {
+      std::ifstream mi("/proc/meminfo");
+      std::string key;
+      long long val = 0;
+      std::string unit;
+      while (mi >> key >> val >> unit) {
+        if (key == "MemAvailable:") { avail_kb = val; break; }
+      }
+    }
+    const long long need_kb = (long long)total_processes * 7000000LL;
+    if (avail_kb < 0 || avail_kb < need_kb) {
+      std::cerr << "mcm fork refused: MemAvailable=" << avail_kb
+                << " kB < required " << need_kb << " kB for "
+                << total_processes << " processes" << std::endl;
+      return;
+    }
+    fd = open("/tmp/.mcm_fork_resource.lock", O_CREAT | O_RDWR, 0600);
+    if (fd < 0) {
+      std::cerr << "mcm fork refused: cannot open resource lock" << std::endl;
+      return;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+      std::cerr << "mcm fork refused: another fork job holds the lock" << std::endl;
+      close(fd);
+      fd = -1;
+      return;
+    }
+    ok = true;
+  }
+  ~ForkGuard() {
+    if (fd >= 0) {
+      flock(fd, LOCK_UN);
+      close(fd);
+    }
+  }
+};
+
+static inline int mcm_bodydec_fork_tuned(int argc, char** argv) {
+  if (argc < 13) return 2;
+  int m = atoi(argv[9]);
+  if (m < 0 || m > 8 || argc != 10 + 3 * m) {
+    std::cerr << "mcm fork refused: invalid child count m=" << m
+              << " (max 8)" << std::endl;
+    return 3;
+  }
+  auto parse_u64 = [&](const char* s, uint64_t& v) -> bool {
+    char* end = nullptr;
+    unsigned long long x = strtoull(s, &end, 10);
+    if (!end || *end) return false;
+    v = x;
+    return true;
+  };
+  uint64_t p1_count = 0, p2_count = 0, c2out_count = 0;
+  if (!parse_u64(argv[4], p1_count) || !parse_u64(argv[6], p2_count) ||
+      !parse_u64(argv[8], c2out_count)) return 2;
+  std::vector<uint64_t> piece_counts(m);
+  for (int j = 0; j < m; ++j) {
+    if (!parse_u64(argv[12 + 3 * j], piece_counts[j])) return 2;
+  }
+  ForkGuard guard(m + 2);
+  if (!guard.ok) return 4;
+  std::vector<uint8_t> prime;
+  if (std::strcmp(argv[2], "-") != 0 && !mcm_read_file(argv[2], prime)) return 1;
+  FILE* fp1 = fopen(argv[3], "rb");
+  FILE* fp2 = fopen(argv[5], "rb");
+  FILE* fo2 = fopen(argv[7], "wb");
+  mcm_unbuffered(fp1);
+  mcm_unbuffered(fp2);
+  mcm_unbuffered(fo2);
+  if (!fp1 || !fp2 || !fo2) {
+    if (fp1) fclose(fp1);
+    if (fp2) fclose(fp2);
+    if (fo2) fclose(fo2);
+    return 1;
+  }
+  MCMFileReadStream* s1 = new MCMFileReadStream(fp1);
+  MCMFileReadStream* s2 = new MCMFileReadStream(fp2);
+  MCMFileWriteStream* o2s = new MCMFileWriteStream(fo2);
+  cm::CM<13, true>* cm = mcm_make_body_cm(prime, true);
+  cm->decompress_body_chain_prime(s1, p1_count, s2, p2_count,
+                                  c2out_count ? o2s : nullptr);
+  delete s1; delete s2; delete o2s;
+  fclose(fp1); fclose(fp2); fclose(fo2);
+  mcm_prefork_flush();
+  std::vector<pid_t> pids;
+  pids.reserve(m > 0 ? m - 1 : 0);
+  for (int j = 1; j < m; ++j) {
+    const char* arc = argv[10 + 3 * j];
+    const char* outpath = argv[11 + 3 * j];
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0) {
+      FILE* fi = fopen(arc, "rb");
+      FILE* fo = fopen(outpath, "wb");
+      if (!fi || !fo) _exit(1);
+      mcm_unbuffered(fi);
+      mcm_unbuffered(fo);
+      MCMFileReadStream in(fi);
+      MCMFileWriteStream out(fo);
+      cm->decompress_body_continuation(&in, &out, piece_counts[j]);
+      fclose(fi);
+      fclose(fo);
+      _exit(0);
+    }
+    pids.push_back(pid);
+  }
+  bool ok = true;
+  if (m > 0) {
+    FILE* fi = fopen(argv[10], "rb");
+    FILE* fo = fopen(argv[11], "wb");
+    if (!fi || !fo) {
+      if (fi) fclose(fi);
+      if (fo) fclose(fo);
+      ok = false;
+    } else {
+      mcm_unbuffered(fi);
+      mcm_unbuffered(fo);
+      MCMFileReadStream in(fi);
+      MCMFileWriteStream out(fo);
+      cm->decompress_body_continuation(&in, &out, piece_counts[0]);
+      fclose(fi);
+      fclose(fo);
+    }
+  }
+  int status = 0;
+  for (pid_t pid : pids) {
+    if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) ok = false;
+  }
+  delete cm;
+  return ok ? 0 : 1;
+}
+
+static inline int mcm_bodydec_fork1_tuned(int argc, char** argv) {
+  if (argc < 11) return 2;
+  int m = atoi(argv[7]);
+  if (m < 0 || m > 8 || argc != 8 + 3 * m) {
+    std::cerr << "mcm fork refused: invalid child count m=" << m
+              << " (max 8)" << std::endl;
+    return 3;
+  }
+  auto parse_u64 = [&](const char* s, uint64_t& v) -> bool {
+    char* end = nullptr;
+    unsigned long long x = strtoull(s, &end, 10);
+    if (!end || *end) return false;
+    v = x;
+    return true;
+  };
+  uint64_t t_count = 0, t_out_count = 0;
+  if (!parse_u64(argv[4], t_count) || !parse_u64(argv[6], t_out_count)) return 2;
+  std::vector<uint64_t> piece_counts(m);
+  for (int j = 0; j < m; ++j) {
+    if (!parse_u64(argv[10 + 3 * j], piece_counts[j])) return 2;
+  }
+  ForkGuard guard(m + 2);
+  if (!guard.ok) return 4;
+  std::vector<uint8_t> prime;
+  if (std::strcmp(argv[2], "-") != 0 && !mcm_read_file(argv[2], prime)) return 1;
+  FILE* ft = fopen(argv[3], "rb");
+  FILE* fot = fopen(argv[5], "wb");
+  if (!ft || !fot) {
+    if (ft) fclose(ft);
+    if (fot) fclose(fot);
+    return 1;
+  }
+  MCMFileReadStream* ts = new MCMFileReadStream(ft);
+  MCMFileWriteStream* tos = new MCMFileWriteStream(fot);
+  cm::CM<13, true>* cm = mcm_make_body_cm(prime, true);
+  cm->decompress_body_prime_one(ts, t_count, t_out_count ? tos : nullptr);
+  delete ts; delete tos;
+  fclose(ft); fclose(fot);
+  std::vector<pid_t> pids;
+  pids.reserve(m);
+  for (int j = 0; j < m; ++j) {
+    const char* arc = argv[8 + 3 * j];
+    const char* outpath = argv[9 + 3 * j];
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0) {
+      FILE* fi = fopen(arc, "rb");
+      FILE* fo = fopen(outpath, "wb");
+      if (!fi || !fo) _exit(1);
+      MCMFileReadStream in(fi);
+      MCMFileWriteStream out(fo);
+      cm->decompress_body_continuation(&in, &out, piece_counts[j]);
+      fclose(fi);
+      fclose(fo);
+      _exit(0);
+    }
+    pids.push_back(pid);
+  }
+  int status = 0;
+  bool ok = true;
+  for (pid_t pid : pids) {
+    if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) ok = false;
+  }
+  delete cm;
+  return ok ? 0 : 1;
+}
+
+static inline int mcm_bodydec_stage_tuned(int argc, char** argv) {
+  if (argc < 17) return 2;
+  int m = atoi(argv[13]);
+  if (m < 0 || m > 8 || argc != 14 + 3 * m) {
+    std::cerr << "mcm fork refused: invalid child count m=" << m
+              << " (max 8)" << std::endl;
+    return 3;
+  }
+  auto parse_u64 = [&](const char* s, uint64_t& v) -> bool {
+    char* end = nullptr;
+    unsigned long long x = strtoull(s, &end, 10);
+    if (!end || *end) return false;
+    v = x;
+    return true;
+  };
+  uint64_t t_count = 0, t_out_count = 0, a0_count = 0, c1_count = 0;
+  if (!parse_u64(argv[4], t_count) || !parse_u64(argv[6], t_out_count) ||
+      !parse_u64(argv[9], a0_count) || !parse_u64(argv[12], c1_count)) return 2;
+  std::vector<uint64_t> c2_counts(m);
+  for (int j = 0; j < m; ++j) {
+    if (!parse_u64(argv[16 + 3 * j], c2_counts[j])) return 2;
+  }
+  ForkGuard guard(m + 3);
+  if (!guard.ok) return 4;
+  std::vector<uint8_t> prime;
+  if (std::strcmp(argv[2], "-") != 0 && !mcm_read_file(argv[2], prime)) return 1;
+  FILE* ft = fopen(argv[3], "rb");
+  FILE* fot = fopen(argv[5], "wb");
+  if (!ft || !fot) { if (ft) fclose(ft); if (fot) fclose(fot); return 1; }
+  MCMFileReadStream* ts = new MCMFileReadStream(ft);
+  MCMFileWriteStream* tos = new MCMFileWriteStream(fot);
+  cm::CM<13, true>* cm = mcm_make_body_cm(prime, true);
+  cm->decompress_body_prime_one(ts, t_count, t_out_count ? tos : nullptr);
+  delete ts; delete tos;
+  fclose(ft); fclose(fot);
+  // A0 child runs concurrently with the parent's C1 decode.
+  std::vector<pid_t> pids;
+  pid_t pa0 = fork();
+  if (pa0 < 0) return 1;
+  if (pa0 == 0) {
+    FILE* fi = fopen(argv[7], "rb");
+    FILE* fo = fopen(argv[8], "wb");
+    if (!fi || !fo) _exit(1);
+    MCMFileReadStream in(fi);
+    MCMFileWriteStream out(fo);
+    cm->decompress_body_continuation(&in, &out, a0_count);
+    fclose(fi); fclose(fo);
+    _exit(0);
+  }
+  pids.push_back(pa0);
+  // Parent continues from the post-T state to decode C1.
+  {
+    FILE* fi = fopen(argv[10], "rb");
+    FILE* fo = fopen(argv[11], "wb");
+    if (!fi || !fo) { if (fi) fclose(fi); if (fo) fclose(fo); return 1; }
+    MCMFileReadStream in(fi);
+    MCMFileWriteStream out(fo);
+    cm->decompress_body_continuation(&in, &out, c1_count);
+    fclose(fi); fclose(fo);
+  }
+  // Fork C2 children from the post-T+C1 state.
+  for (int j = 0; j < m; ++j) {
+    const char* arc = argv[14 + 3 * j];
+    const char* outpath = argv[15 + 3 * j];
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0) {
+      FILE* fi = fopen(arc, "rb");
+      FILE* fo = fopen(outpath, "wb");
+      if (!fi || !fo) _exit(1);
+      MCMFileReadStream in(fi);
+      MCMFileWriteStream out(fo);
+      cm->decompress_body_continuation(&in, &out, c2_counts[j]);
+      fclose(fi); fclose(fo);
+      _exit(0);
+    }
+    pids.push_back(pid);
+  }
+  int status = 0;
+  bool ok = true;
+  for (pid_t pid : pids) {
+    if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) ok = false;
+  }
+  delete cm;
+  return ok ? 0 : 1;
+}
+
+static inline int mcm_bodyenc_fork_tuned(int argc, char** argv) {
+  if (argc < 6) return 2;
+  int m = atoi(argv[3]);
+  if (m < 0 || m > 8 || argc != 4 + 2 * m) {
+    std::cerr << "mcm fork refused: invalid child count m=" << m
+              << " (max 8)" << std::endl;
+    return 3;
+  }
+  ForkGuard guard(m + 3);
+  if (!guard.ok) return 4;
+  std::vector<uint8_t> prime;
+  if (std::strcmp(argv[2], "-") != 0 && !mcm_read_file(argv[2], prime)) return 1;
+  cm::CM<13, true>* cm = mcm_make_body_cm(prime, true);
+  cm->compress_body_prime_only();
+  std::vector<pid_t> pids;
+  pids.reserve(m);
+  for (int j = 0; j < m; ++j) {
+    const char* inpath = argv[4 + 2 * j];
+    const char* outpath = argv[5 + 2 * j];
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0) {
+      FILE* fi = fopen(inpath, "rb");
+      FILE* fo = fopen(outpath, "wb");
+      if (!fi || !fo) _exit(1);
+      MCMFileReadStream in(fi);
+      MCMFileWriteStream out(fo);
+      cm->compress_body_continuation(&in, &out, UINT64_MAX);
+      fclose(fi);
+      fclose(fo);
+      _exit(0);
+    }
+    pids.push_back(pid);
+  }
+  int status = 0;
+  bool ok = true;
+  for (pid_t pid : pids) {
+    if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) ok = false;
+  }
+  delete cm;
+  return ok ? 0 : 1;
 }
 
 // Returns 1000 if argv does not name an extra mode, else the exit code.
@@ -206,16 +589,40 @@ static inline int mcm_extra_main(int argc, char** argv) {
   if (mode == "dictunfilter" && argc == 5) {
     return mcm_dictunfilter(argv[2], argv[3], argv[4]);
   }
-  if (mode == "bodyenc" && argc == 5) {
-    return mcm_bodyenc(argv[2], argv[3], argv[4]);
+  if ((mode == "bodyenc" || mode == "bodyenc_tuned") && argc == 5) {
+    return mcm_bodyenc(argv[2], argv[3], argv[4], mode == "bodyenc_tuned");
   }
-  if (mode == "bodydec" && argc == 8) {
+  if (mode == "bodyenc_tuned_fork" && argc >= 6) {
+    return mcm_bodyenc_fork_tuned(argc, argv);
+  }
+  if (mode == "bodydec_tuned_fork_stage" && argc >= 17) {
+    return mcm_bodydec_stage_tuned(argc, argv);
+  }
+  if (mode == "bodydec_tuned_fork1" && argc >= 11) {
+    return mcm_bodydec_fork1_tuned(argc, argv);
+  }
+  if (mode == "bodydec_tuned_fork" && argc >= 13) {
+    return mcm_bodydec_fork_tuned(argc, argv);
+  }
+  if (mode == "bodydec_tuned_chain" && argc == 10) {
+    char* end = nullptr;
+    unsigned long long c1 = strtoull(argv[4], &end, 10);
+    if (!end || *end) return 2;
+    unsigned long long c2 = strtoull(argv[6], &end, 10);
+    if (!end || *end) return 2;
+    unsigned long long oc = strtoull(argv[9], &end, 10);
+    if (!end || *end) return 2;
+    return mcm_bodydec_chain_tuned(argv[2], argv[3], c1, argv[5], c2,
+                                   argv[7], argv[8], oc);
+  }
+  if ((mode == "bodydec" || mode == "bodydec_tuned") && argc == 8) {
     char* end = nullptr;
     unsigned long long pc = strtoull(argv[4], &end, 10);
     if (!end || *end) return 2;
     unsigned long long oc = strtoull(argv[7], &end, 10);
     if (!end || *end) return 2;
-    return mcm_bodydec(argv[2], argv[3], pc, argv[5], argv[6], oc);
+    return mcm_bodydec(argv[2], argv[3], pc, argv[5], argv[6], oc,
+                       mode == "bodydec_tuned");
   }
   return 1000;
 }

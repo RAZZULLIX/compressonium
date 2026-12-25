@@ -280,6 +280,105 @@ static void g1_expand(void) {
   g1_en = o; g1_epos = 0;
 }
 
+struct PageFormExpandCtx {
+  char* eb = 0;
+  size_t cap = 0, len = 0;
+  long long rc_dec[7] = {0, 0, 0, 0, 0, 0, 0};
+  long long seiten = 0, self = 0, leerkom = 0, nlkom = 0;
+  ~PageFormExpandCtx() { free(eb); }
+  void need(size_t n) {
+    if (n <= cap) return;
+    size_t c = cap ? cap : 65536;
+    while (c < n) c *= 2;
+    char* q = (char*)realloc(eb, c);
+    if (!q) exit(1);
+    eb = q; cap = c;
+  }
+};
+
+// The page-form decoder, per-page state in C (thread safe): expands the coded
+// page b[0..dn) into XML in C.eb and sets C.len.  Same checks and constants
+// as g1_expand() above.
+static void g1_expand_par(const char* b, size_t dn, long long page_idx,
+                          PageFormExpandCtx& C) {
+  if (dn < 10 || memcmp(b + dn - 10, "  </page>\n", 10) != 0) {
+    exit(1);
+  }
+  size_t e = dn - 10;
+  const char *titel = 0, *body = 0, *kom = 0, *flag = 0, *mark = 0;
+  size_t titell = 0, bodyl = 0, koml = 0, flagl = 0, markl = 0;
+  {
+    long nl = -1;
+    for (size_t i = 0; i < e; ++i) if (b[i] == '\n') { nl = (long)i; break; }
+    if (nl < 0) exit(1);
+    titel = b; titell = (size_t)nl;
+    const char* rest = b + nl + 1;
+    size_t restl = e - (size_t)nl - 1;
+
+    long l = g1_rfind(rest, restl, '\n');
+    if (l < 0) exit(1);
+    flag = rest + l + 1; flagl = restl - (size_t)l - 1;
+    restl = (size_t)l;
+
+    l = g1_rfind(rest, restl, '\n');
+    if (l >= 0 && (size_t)l + 1 < restl && rest[l + 1] == 0x02 &&
+        !((size_t)l + 2 < restl && rest[l + 2] == 0x02)) {
+      mark = rest + l + 1; markl = restl - (size_t)l - 1;
+      restl = (size_t)l;
+    }
+    l = g1_rfind(rest, restl, '\n');
+    if (l < 0) exit(1);
+    body = rest; bodyl = (size_t)l;
+    kom = rest + l + 1; koml = restl - (size_t)l - 1;
+    if (koml) {
+      if ((unsigned char)kom[0] != (unsigned char)3) exit(1);
+      ++kom; --koml;
+    }
+  }
+  const int textda = bodyl != 0;
+  const char* rc_vor = 0;
+  if (redirect_block(page_idx)) {
+    size_t rc_drop = 0;
+    rc_vor = redirect_decode(body, bodyl, &rc_drop, C.rc_dec);
+    body += rc_drop;
+    bodyl -= rc_drop;
+  }
+  C.need(dn * 2 + 8192);
+  size_t o = 0;
+  char* ob = C.eb;
+#define G1_PUTS(str) do { size_t _l = strlen(str); memcpy(ob + o, str, _l); o += _l; } while (0)
+#define G1_PUT(p, l) do { memcpy(ob + o, (p), (l)); o += (l); } while (0)
+  G1_PUTS("  <page>\n    <title>");
+  G1_PUT(titel, titell);
+  G1_PUTS("</title>\n");
+  if (flagl) G1_PUTS("      <minor />\n");
+  if (koml) {
+    G1_PUTS("      <comment>");
+    if (!(koml == 1 && kom[0] == 0x02)) {
+      for (size_t i = 0; i < koml; ++i) {
+        if (kom[i] == 0x02 && i + 1 < koml && kom[i + 1] == 0x02) { ob[o++] = '\n'; ++i; }
+        else ob[o++] = kom[i];
+      }
+    }
+    G1_PUTS("</comment>\n");
+  }
+  if (textda) {
+    G1_PUTS("      <text xml:space=\"preserve\">");
+    if (rc_vor) G1_PUTS(rc_vor);
+    G1_PUT(body, bodyl);
+    G1_PUTS("</text>\n");
+  } else {
+    G1_PUTS("      <text xml:space=\"preserve\" />\n");
+  }
+  G1_PUTS("    </revision>\n");
+  if (markl) { G1_PUT(mark, markl); ob[o++] = '\n'; }
+  G1_PUTS("  </page>\n");
+#undef G1_PUTS
+#undef G1_PUT
+  C.len = o;
+  ++C.seiten;
+}
+
 static int g1_dec_getline(char *s, FILE *in, U64 tsize) {
   if (g1_epos >= g1_en) {
     if ((U64)curpos(in) >= tsize) { s[0] = 0; return 0; }

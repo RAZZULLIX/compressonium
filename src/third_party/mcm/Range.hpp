@@ -61,13 +61,11 @@ public:
 
   ALWAYS_INLINE uint32_t getDecodedBit(uint32_t p, uint32_t shift) {
     const uint32_t mid = (Range >> shift) * p;
-    uint32_t bit = Code < mid;
-    if (bit) {
-      Range = mid;
-    } else {
-      Code -= mid;
-      Range -= mid;
-    }
+    const uint32_t bit = Code < mid;
+    const uint32_t mask = 0u - bit;
+    Code -= mid & ~mask;
+    const uint32_t rest = Range - mid;
+    Range = rest + ((mid - rest) & mask);
     return bit;
   }
 

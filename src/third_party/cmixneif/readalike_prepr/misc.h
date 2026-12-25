@@ -1,6 +1,10 @@
 // Based on STARLIT (Artemiy Margaritov, github.com/amargaritov/starlit,
 // GPL-3.0), src/readalike_prepr/; inherited through fx2-cmix and cmix-lex.
 
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+
 // The comment-index transform inserts one line per affected page into .main
 // (an index mark behind "</text>"), so the fixed cut lines of split4Decomp
 // move by exactly that count; it follows from the total line count of the
@@ -72,7 +76,84 @@ void split4Comp(char const *enwik9_filename) {
   fclose(ofile3);
 }
 
+static bool split_copy_range(int ifd, int ofd, long long start, long long len) {
+  long long done = 0;
+  while (done < len) {
+    off_t so = (off_t)(start + done), dof = (off_t)done;
+    size_t want = (size_t)(len - done > (long long)(1 << 30) ? (1 << 30) : len - done);
+    ssize_t n = copy_file_range(ifd, &so, ofd, &dof, want, 0);
+    if (n > 0) { done += n; continue; }
+    break;
+  }
+  if (done == len) return true;
+  const size_t B = 1u << 22;
+  char* b = (char*)malloc(B);
+  if (!b) return false;
+  while (done < len) {
+    size_t want = (size_t)(len - done > (long long)B ? B : len - done);
+    ssize_t r = pread(ifd, b, want, (off_t)(start + done));
+    if (r <= 0) { free(b); return false; }
+    size_t off = 0;
+    while (off < (size_t)r) {
+      ssize_t w = pwrite(ofd, b + off, (size_t)r - off, (off_t)(done + (long long)off));
+      if (w <= 0) { free(b); return false; }
+      off += (size_t)w;
+    }
+    done += r;
+  }
+  free(b);
+  return true;
+}
+
 void split4Decomp() {
+  int ifd = open(".input_decomp", O_RDONLY);
+  if (ifd >= 0) {
+    struct stat st;
+    if (fstat(ifd, &st) == 0 && st.st_size > 0) {
+      const long long size = (long long)st.st_size;
+      // The two cut lines sit a fixed distance from the end: first_end =
+      // total_lines - 122, second_end = total_lines - 93.  The split offsets
+      // are therefore behind the 123rd and 94th line feed from the end.
+      long long off1 = -1, off2 = -1, cnt = 0;
+      const long long RS = 1 << 20;
+      char* rb = (char*)malloc((size_t)RS);
+      if (rb) {
+        long long cur = size;
+        while (cur > 0 && cnt < 123) {
+          long long start = cur > RS ? cur - RS : 0;
+          size_t want = (size_t)(cur - start);
+          ssize_t got = pread(ifd, rb, want, (off_t)start);
+          if (got <= 0) break;
+          for (long long i = (long long)got - 1; i >= 0; --i) {
+            if (rb[i] == '\n') {
+              ++cnt;
+              if (cnt == 94) off2 = start + i + 1;
+              if (cnt == 123) { off1 = start + i + 1; break; }
+            }
+          }
+          cur = start;
+        }
+        free(rb);
+        if (off1 >= 0 && off2 >= 0 && off1 <= off2 && off2 <= size) {
+          int mfd = open(".main_decomp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+          int ifd2 = open(".intro_decomp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+          int cfd = open(".coda_decomp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+          if (mfd >= 0 && ifd2 >= 0 && cfd >= 0 &&
+              split_copy_range(ifd, mfd, 0, off1) &&
+              split_copy_range(ifd, ifd2, off1, off2 - off1) &&
+              split_copy_range(ifd, cfd, off2, size - off2)) {
+            close(mfd); close(ifd2); close(cfd);
+            close(ifd);
+            return;
+          }
+          if (mfd >= 0) { close(mfd); unlink(".main_decomp"); }
+          if (ifd2 >= 0) { close(ifd2); unlink(".intro_decomp"); }
+          if (cfd >= 0) { close(cfd); unlink(".coda_decomp"); }
+        }
+      }
+    }
+    close(ifd);
+  }
   FILE* ifile = fopen(".input_decomp", "rb");
   FILE* ofile1 = fopen(".intro_decomp", "wb");
   FILE* ofile2 = fopen(".main_decomp", "wb");

@@ -28,6 +28,7 @@ namespace cm {
 template <size_t kInputs, bool kUseSSE, typename HistoryType>
 inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   const auto start = clock();
+  markup_depth_ = 0;
   // Simple model.
   {
     size_t idx = 0;
@@ -70,9 +71,9 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
     if (kInputs > idx++) text_profile_.EnableModel(kModelInterval2);
     if (kInputs > idx++) text_profile_.EnableModel(kModelOrder0);
     if (kInputs > idx++) text_profile_.EnableModel(kModelOrder1);
-    if (kInputs > idx++) text_profile_.EnableModel(kModelSparse2);
-    if (kInputs > idx++) text_profile_.EnableModel(kModelSparse3);
-    if (kInputs > idx++) text_profile_.EnableModel(kModelSparse4);
+    if (kInputs > idx++) text_profile_.EnableModel(body_tuned_ ? kModelSparse23 : kModelSparse2);
+    if (kInputs > idx++) text_profile_.EnableModel(body_tuned_ ? kModelOrder7 : kModelSparse3);
+    if (kInputs > idx++) text_profile_.EnableModel(body_tuned_ ? kModelOrder6 : kModelSparse4);
     if (kInputs > idx++) text_profile_.EnableModel(kModelSparse34);
     // text_profile_ = CMProfile();
     text_profile_.SetMatchModelOrder(text_mm_order);
@@ -102,9 +103,9 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
     if (kInputs > idx++) text_match_profile_.EnableModel(kModelOrder5);
     if (kInputs > idx++) text_match_profile_.EnableModel(kModelOrder2);
     if (kInputs > idx++) text_match_profile_.EnableModel(kModelOrder1);
-    if (kInputs > idx++) text_match_profile_.EnableModel(kModelSparse2);
-    if (kInputs > idx++) text_match_profile_.EnableModel(kModelSparse3);
-    if (kInputs > idx++) text_match_profile_.EnableModel(kModelSparse4);
+    if (kInputs > idx++) text_match_profile_.EnableModel(body_tuned_ ? kModelSparse23 : kModelSparse2);
+    if (kInputs > idx++) text_match_profile_.EnableModel(body_tuned_ ? kModelOrder9 : kModelSparse3);
+    if (kInputs > idx++) text_match_profile_.EnableModel(body_tuned_ ? kModelOrder6 : kModelSparse4);
     if (kInputs > idx++) text_match_profile_.EnableModel(kModelSparse34);
     // text_match_profile_ = CMProfile();
     text_match_profile_.SetMatchModelOrder(text_mm_order);
@@ -710,6 +711,40 @@ inline void CM<kInputs, kUseSSE, HistoryType>::compress_body(Stream* in_stream, 
 }
 
 template <size_t kInputs, bool kUseSSE, typename HistoryType>
+inline void CM<kInputs, kUseSSE, HistoryType>::compress_body_prime_only() {
+  init();
+  ent = Range7();
+  if (force_profile_ && !prime_bytes_.empty()) {
+    VoidWriteStream pvws;
+    BufferedStreamWriter<4 * KB> pdummy(&pvws);
+    for (uint8_t pb : prime_bytes_) {
+      uint32_t pc = reorder_[pb];
+      processByte<false>(pdummy, pc);
+      update(pc);
+    }
+    ent = Range7();
+  }
+}
+
+template <size_t kInputs, bool kUseSSE, typename HistoryType>
+inline void CM<kInputs, kUseSSE, HistoryType>::compress_body_continuation(
+    Stream* in_stream, Stream* out_stream, uint64_t max_count) {
+  BufferedStreamReader<4 * KB> sin(in_stream);
+  BufferedStreamWriter<4 * KB> sout(out_stream);
+  ent = Range7();
+  for (uint64_t i = 0; i < max_count; ++i) {
+    int ci = sin.get();
+    if (ci == EOF) break;
+    uint32_t c = static_cast<uint32_t>(static_cast<uint8_t>(ci));
+    c = reorder_[c];
+    processByte<false>(sout, c);
+    update(c);
+  }
+  ent.flush(sout);
+  sout.flush();
+}
+
+template <size_t kInputs, bool kUseSSE, typename HistoryType>
 inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body(Stream* prefix_stream, uint64_t prefix_count,
                                                                Stream* in_stream, Stream* out_stream, uint64_t out_count) {
   init();
@@ -731,6 +766,131 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body(Stream* prefix_st
       update(c);
     }
   }
+  BufferedStreamReader<4 * KB> sin(in_stream);
+  BufferedStreamWriter<4 * KB> sout(out_stream);
+  ent.initDecoder(sin);
+  for (uint64_t i = 0; i < out_count; ++i) {
+    size_t c = processByte<true>(sin);
+    update(c);
+    sout.put(reorder_.Backward(c));
+  }
+  sout.flush();
+}
+
+template <size_t kInputs, bool kUseSSE, typename HistoryType>
+inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_prime_one(
+    Stream* prefix_stream, uint64_t prefix_count, Stream* out_prefix) {
+  init();
+  if (force_profile_ && !prime_bytes_.empty()) {
+    ent = Range7();
+    VoidWriteStream pvws;
+    BufferedStreamWriter<4 * KB> pdummy(&pvws);
+    for (uint8_t pb : prime_bytes_) {
+      uint32_t pc = reorder_[pb];
+      processByte<false>(pdummy, pc);
+      update(pc);
+    }
+  }
+  if (prefix_stream != nullptr && prefix_count > 0) {
+    BufferedStreamReader<4 * KB> psin(prefix_stream);
+    ent.initDecoder(psin);
+    if (out_prefix != nullptr) {
+      BufferedStreamWriter<4 * KB> sout(out_prefix);
+      for (uint64_t i = 0; i < prefix_count; ++i) {
+        size_t c = processByte<true>(psin);
+        update(c);
+        sout.put(reorder_.Backward(c));
+      }
+      sout.flush();
+    } else {
+      for (uint64_t i = 0; i < prefix_count; ++i) {
+        size_t c = processByte<true>(psin);
+        update(c);
+      }
+    }
+  }
+}
+
+template <size_t kInputs, bool kUseSSE, typename HistoryType>
+inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_chain_prime(
+    Stream* prefix1_stream, uint64_t prefix1_count,
+    Stream* prefix2_stream, uint64_t prefix2_count,
+    Stream* out_prefix2) {
+  init();
+  if (force_profile_ && !prime_bytes_.empty()) {
+    ent = Range7();
+    VoidWriteStream pvws;
+    BufferedStreamWriter<4 * KB> pdummy(&pvws);
+    for (uint8_t pb : prime_bytes_) {
+      uint32_t pc = reorder_[pb];
+      processByte<false>(pdummy, pc);
+      update(pc);
+    }
+  }
+  auto decode_prefix = [&](Stream* ps, uint64_t count, Stream* outs) {
+    if (ps == nullptr || count == 0) return;
+    BufferedStreamReader<4 * KB> psin(ps);
+    ent.initDecoder(psin);
+    if (outs != nullptr) {
+      BufferedStreamWriter<4 * KB> sout(outs);
+      for (uint64_t i = 0; i < count; ++i) {
+        size_t c = processByte<true>(psin);
+        update(c);
+        sout.put(reorder_.Backward(c));
+      }
+      sout.flush();
+    } else {
+      for (uint64_t i = 0; i < count; ++i) {
+        size_t c = processByte<true>(psin);
+        update(c);
+      }
+    }
+  };
+  decode_prefix(prefix1_stream, prefix1_count, nullptr);
+  decode_prefix(prefix2_stream, prefix2_count, out_prefix2);
+}
+
+template <size_t kInputs, bool kUseSSE, typename HistoryType>
+inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_continuation(
+    Stream* in_stream, Stream* out_stream, uint64_t out_count) {
+  BufferedStreamReader<4 * KB> sin(in_stream);
+  BufferedStreamWriter<4 * KB> sout(out_stream);
+  ent.initDecoder(sin);
+  for (uint64_t i = 0; i < out_count; ++i) {
+    size_t c = processByte<true>(sin);
+    update(c);
+    sout.put(reorder_.Backward(c));
+  }
+  sout.flush();
+}
+
+template <size_t kInputs, bool kUseSSE, typename HistoryType>
+inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_chain(
+    Stream* prefix1_stream, uint64_t prefix1_count,
+    Stream* prefix2_stream, uint64_t prefix2_count,
+    Stream* in_stream, Stream* out_stream, uint64_t out_count) {
+  init();
+  if (force_profile_ && !prime_bytes_.empty()) {
+    ent = Range7();
+    VoidWriteStream pvws;
+    BufferedStreamWriter<4 * KB> pdummy(&pvws);
+    for (uint8_t pb : prime_bytes_) {
+      uint32_t pc = reorder_[pb];
+      processByte<false>(pdummy, pc);
+      update(pc);
+    }
+  }
+  auto decode_prefix = [&](Stream* ps, uint64_t count) {
+    if (ps == nullptr || count == 0) return;
+    BufferedStreamReader<4 * KB> psin(ps);
+    ent.initDecoder(psin);
+    for (uint64_t i = 0; i < count; ++i) {
+      size_t c = processByte<true>(psin);
+      update(c);
+    }
+  };
+  decode_prefix(prefix1_stream, prefix1_count);
+  decode_prefix(prefix2_stream, prefix2_count);
   BufferedStreamReader<4 * KB> sin(in_stream);
   BufferedStreamWriter<4 * KB> sout(out_stream);
   ent.initDecoder(sin);

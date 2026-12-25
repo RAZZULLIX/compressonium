@@ -25,27 +25,14 @@ static bool copy_file(const char* a, const char* b) {
     while ((n = fread(buf, 1, sizeof buf, in)) > 0) if (fwrite(buf, 1, n, out) != n) return false;
     fclose(in); fclose(out); return true;
 }
-static bool cat3(const char* a, const char* b, const char* c, const char* out) {
-    FILE* o = fopen(out, "wb"); if (!o) return false;
-    for (const char* p : {a, b, c}) {
-        FILE* i = fopen(p, "rb"); if (!i) return false;
-        char buf[1<<20]; size_t n;
-        while ((n = fread(buf, 1, sizeof buf, i)) > 0) if (fwrite(buf, 1, n, o) != n) return false;
-        fclose(i);
-    }
-    fclose(o); return true;
-}
 static bool post_process(const char* ready, const char* side, const char* out) {
     if (!copy_isbn_unpack(ready, ".input_decomp")) return false;
     split4Decomp();
     phda9_resto();
     if (!copy_file(side, ".censblock")) return false;
-    if (!census_block::Setze(".main_decomp_restored", ".censblock")) return false;
-    if (!comment_form::Dekodiere(".main_decomp_restored")) return false;
+    if (!census_block::Setze(".main_decomp_restored", ".censblock", comment_form::DekodiereCb)) return false;
     sort();
-    if (!cmtidx_inplace<0>(".main_decomp_restored_sorted", ".cmtidx_resto")) return false;
-    if (!cat3(".intro_decomp", ".main_decomp_restored_sorted", ".coda_decomp", ".census_resto")) return false;
-    if (!census_file<0>(".census_resto", out)) return false;
+    if (!census_file_chained(".intro_decomp", ".main_decomp_restored_sorted", ".coda_decomp", out)) return false;
     return true;
 }
 static inline void put_u64(vector<uint8_t>& o, uint64_t v) { for (int i=0;i<8;++i) o.push_back((uint8_t)(v>>(8*i))); }
@@ -116,7 +103,16 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
         }
     } else {
         bool comm_done = false;
-        if (splits > 1 && primer_mb != 0) {
+        if (splits == 4 && primer_mb < 0) {
+            if (mcmcomm::encode_comm4(comb, payload)) {
+                comm_done = true;
+            } else {
+                cerr << "CMS5 communicating split encode failed\n";
+                system(("rm -rf \"" + dir + "\"").c_str());
+                return false;
+            }
+        }
+        if (!comm_done && splits > 1 && primer_mb != 0) {
             if (mcmcomm::encode_comm(comb, payload, splits, primer_mb)) {
                 comm_done = true;
             } else if (primer_mb > 0) {

@@ -33,6 +33,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <vector>
 
 namespace isbn_check {
 
@@ -191,90 +196,227 @@ __attribute__((noinline, minsize, cold)) inline void Pack() {
   free(d);
 }
 
-// Buffered inverse of Pack(): same byte filter as Put() with an = 1,
-// {kw = 5} initial state and the final Put(-1) flush, without per-byte stdio.
-inline void UnpackFile(const char* inpath, const char* outpath) {
-  FILE* f = fopen(inpath, "rb");
-  if (!f) exit(3);
-  FILE* o = fopen(outpath, "wb");
-  if (!o) { fclose(f); exit(3); }
-  static const size_t kBuf = 1u << 20;
-  unsigned char* in = (unsigned char*)malloc(kBuf);
-  unsigned char* out = (unsigned char*)malloc(kBuf + 16);
-  if (!in || !out) exit(3);
+// One newline-aligned chunk: after a line feed the recognizer state is
+// always (zu = 0, kw = 0), so chunks cut behind a '\n' are independent.  The
+// first chunk starts with the file's initial state (kw = 5); the last one
+// performs the final Put(-1) flush.
+static inline void UnpackRange(const unsigned char* in, size_t n,
+                               std::vector<unsigned char>& outv,
+                               size_t* outn, bool first, bool last) {
+  outv.resize(n + n / 8 + 256);
+  unsigned char* out = outv.data();
   size_t on = 0;
-  unsigned char zu = 0, kw = 5, nd = 0, gap = 0, sep = 0, hold = 0;
+  unsigned char zu = 0, kw = first ? 5 : 0, nd = 0, gap = 0, sep = 0, hold = 0;
   int s = 0;
-  size_t n;
-  while ((n = fread(in, 1, kBuf, f)) > 0) {
-    for (size_t i = 0; i < n; ++i) {
-      const unsigned char u = in[i];
-      if (zu >= 3) {
-        const unsigned char z = zu;
+  for (size_t i = 0; i < n; ++i) {
+    const unsigned char u = in[i];
+    if (zu >= 3) {
+      const unsigned char z = zu;
+      zu = 0;
+      if (z == 3 && u == kMarke) continue;
+      if (z == 3 && Trenner(u)) { zu = 4; hold = u; continue; }
+      if (!Zehnt(u)) {
+        if (on + 16 > outv.size()) { outv.resize(outv.size() * 2); out = outv.data(); }
+        out[on++] = (unsigned char)s;
+      }
+      if (z == 4) {
+        if (on + 16 > outv.size()) { outv.resize(outv.size() * 2); out = outv.data(); }
+        out[on++] = hold;
+      }
+    }
+    if (on + 16 > outv.size()) { outv.resize(outv.size() * 2); out = outv.data(); }
+    out[on++] = u;
+    if (Buchst(u)) {
+      kw = (kw < 4 && (u | 0x20u) == (unsigned char)"isbn"[kw]) ? kw + 1 : 5;
+      zu = 0;
+      continue;
+    }
+    if (kw == 4) {
+      zu = 1;
+      nd = gap = sep = 0;
+      s = 0;
+    }
+    kw = 0;
+    if (zu == 2) {
+      zu = Trenner(u) ? 3 : 0;
+    } else if (zu == 1) {
+      if (Ziffer(u)) {
+        s += ++nd * (int)(u - '0');
+        gap = 0;
+        if (nd == 9) {
+          zu = sep ? 2 : 3;
+          s %= 11;
+          s = s == 10 ? 'X' : '0' + s;
+        }
+      } else if (Trenner(u) || (!nd && (u == ':' || u == '=' || u == '\t'))) {
+        sep |= nd;
+        if (++gap > 3) zu = 0;
+      } else {
         zu = 0;
-        if (z == 3 && u == kMarke) continue;
-        if (z == 3 && Trenner(u)) { zu = 4; hold = u; continue; }
-        if (!Zehnt(u)) {
-          if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
-          out[on++] = (unsigned char)s;
-        }
-        if (z == 4) {
-          if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
-          out[on++] = hold;
-        }
-      }
-      if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
-      out[on++] = u;
-      if (Buchst(u)) {
-        kw = (kw < 4 && (u | 0x20u) == (unsigned char)"isbn"[kw]) ? kw + 1 : 5;
-        zu = 0;
-        continue;
-      }
-      if (kw == 4) {
-        zu = 1;
-        nd = gap = sep = 0;
-        s = 0;
-      }
-      kw = 0;
-      if (zu == 2) {
-        zu = Trenner(u) ? 3 : 0;
-      } else if (zu == 1) {
-        if (Ziffer(u)) {
-          s += ++nd * (int)(u - '0');
-          gap = 0;
-          if (nd == 9) {
-            zu = sep ? 2 : 3;
-            s %= 11;
-            s = s == 10 ? 'X' : '0' + s;
-          }
-        } else if (Trenner(u) || (!nd && (u == ':' || u == '=' || u == '\t'))) {
-          sep |= nd;
-          if (++gap > 3) zu = 0;
-        } else {
-          zu = 0;
-        }
       }
     }
   }
-  // The final Put(-1): flush a pending check character / held separator.
-  if (zu >= 3) {
+  if (last && zu >= 3) {
     const unsigned char z = zu;
     zu = 0;
     if (z == 4) {
-      if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
+      if (on + 16 > outv.size()) { outv.resize(outv.size() * 2); out = outv.data(); }
       out[on++] = (unsigned char)s;
-      if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
+      if (on + 16 > outv.size()) { outv.resize(outv.size() * 2); out = outv.data(); }
       out[on++] = hold;
     } else {
-      if (on + 8 > kBuf + 16) { fwrite(out, 1, on, o); on = 0; }
+      if (on + 16 > outv.size()) { outv.resize(outv.size() * 2); out = outv.data(); }
       out[on++] = (unsigned char)s;
     }
   }
-  if (on) fwrite(out, 1, on, o);
-  free(in);
-  free(out);
-  fclose(f);
-  if (fclose(o)) exit(3);
+  *outn = on;
+}
+
+static inline int isbn_post_threads() {
+  int nt = 16;
+  const char* e = getenv("POST_THREADS");
+  if (e && *e) nt = atoi(e);
+  if (nt < 1) nt = 1;
+  if (nt > 32) nt = 32;
+  return nt;
+}
+
+// Position behind the first '\n' at or after pos (or size).
+static long long isbn_next_line(int fd, long long pos, long long size) {
+  if (pos >= size) return size;
+  char b[65536];
+  long long cur = pos;
+  while (cur < size) {
+    size_t want = (size_t)(size - cur < (long long)sizeof b ? size - cur : (long long)sizeof b);
+    ssize_t got = pread(fd, b, want, (off_t)cur);
+    if (got <= 0) return size;
+    const void* p = memchr(b, '\n', (size_t)got);
+    if (p) return cur + (long long)((const char*)p - b) + 1;
+    cur += got;
+  }
+  return size;
+}
+
+struct IsbnTask {
+  int fd;
+  long long start, len;
+  bool first, last;
+  std::vector<unsigned char> in, out;
+  size_t outn;
+  int rc;
+};
+
+static void* isbn_task_run(void* arg) {
+  IsbnTask* t = (IsbnTask*)arg;
+  t->in.resize((size_t)t->len);
+  size_t got = 0;
+  while (got < (size_t)t->len) {
+    ssize_t r = pread(t->fd, t->in.data() + got, (size_t)t->len - got,
+                      (off_t)(t->start + (long long)got));
+    if (r <= 0) { t->rc = 1; t->outn = 0; return 0; }
+    got += (size_t)r;
+  }
+  if (t->len > 0) UnpackRange(t->in.data(), (size_t)t->len, t->out, &t->outn, t->first, t->last);
+  else { t->out.clear(); t->outn = 0; }
+  t->rc = 0;
+  return 0;
+}
+
+static bool isbn_write_all(int fd, const unsigned char* p, size_t n) {
+  size_t off = 0;
+  while (off < n) {
+    ssize_t w = write(fd, p + off, n - off);
+    if (w <= 0) return false;
+    off += (size_t)w;
+  }
+  return true;
+}
+
+// Buffered inverse of Pack(): same byte filter as Put() with an = 1,
+// {kw = 5} initial state and the final Put(-1) flush, without per-byte stdio.
+// Parallel: the file is cut behind line feeds into independent chunks and the
+// transformed chunks are written in order.
+inline void UnpackFile(const char* inpath, const char* outpath) {
+  const int nthreads = isbn_post_threads();
+  int fd = open(inpath, O_RDONLY);
+  if (fd < 0) exit(3);
+  struct stat st;
+  if (fstat(fd, &st) != 0) { close(fd); exit(3); }
+  const long long size = (long long)st.st_size;
+  int ofd = open(outpath, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  if (ofd < 0) { close(fd); exit(3); }
+  if (size < (1 << 20)) {
+    // Small file / single thread: one chunk (same state machine).
+    std::vector<unsigned char> in((size_t)size), out;
+    size_t got = 0;
+    while (got < in.size()) {
+      ssize_t r = pread(fd, in.data() + got, in.size() - got, (off_t)got);
+      if (r <= 0) { close(fd); close(ofd); exit(3); }
+      got += (size_t)r;
+    }
+    size_t on = 0;
+    UnpackRange(in.data(), in.size(), out, &on, true, true);
+    if (!isbn_write_all(ofd, out.data(), on)) { close(fd); close(ofd); exit(3); }
+    close(fd);
+    if (close(ofd) != 0) exit(3);
+    return;
+  }
+  const long long chunk_target = 4LL << 20;
+  const long long batch_target = chunk_target * nthreads;
+  std::vector<IsbnTask> tasks((size_t)nthreads);
+  std::vector<pthread_t> tids((size_t)nthreads);
+  std::vector<long long> bounds((size_t)nthreads + 1);
+  for (int i = 0; i < nthreads; ++i) {
+    tasks[(size_t)i].fd = fd;
+    tasks[(size_t)i].out.reserve((size_t)(chunk_target + chunk_target / 8 + 1024));
+    tasks[(size_t)i].in.reserve((size_t)chunk_target);
+  }
+  long long bstart = 0;
+  while (bstart < size) {
+    long long target_end = bstart + batch_target;
+    long long bend = target_end >= size ? size : isbn_next_line(fd, target_end, size);
+    bounds[0] = bstart;
+    for (int i = 1; i < nthreads; ++i) {
+      long long target = bstart + (bend - bstart) * i / nthreads;
+      long long from = target;
+      if (bounds[(size_t)i - 1] > from) from = bounds[(size_t)i - 1];
+      long long b = from >= bend ? bend : isbn_next_line(fd, from, bend);
+      if (b > bend) b = bend;
+      bounds[(size_t)i] = b;
+    }
+    bounds[(size_t)nthreads] = bend;
+    int live = 0;
+    for (int i = 0; i < nthreads; ++i) {
+      IsbnTask& t = tasks[(size_t)i];
+      t.start = bounds[(size_t)i];
+      t.len = bounds[(size_t)i + 1] - t.start;
+      t.first = (i == 0 && t.start == 0);
+      t.last = (bounds[(size_t)i + 1] == size);
+      t.outn = 0; t.rc = 0;
+      if (t.len == 0) {
+        // Empty chunk: only the EOF flush may matter (always a no-op from zu=0).
+        t.out.clear();
+        continue;
+      }
+      if (pthread_create(&tids[(size_t)i], 0, isbn_task_run, &t) != 0) {
+        close(fd); close(ofd); exit(3);
+      }
+      ++live;
+    }
+    for (int i = 0; i < nthreads; ++i) {
+      if (tasks[(size_t)i].len == 0) continue;
+      if (pthread_join(tids[(size_t)i], 0) != 0) { close(fd); close(ofd); exit(3); }
+    }
+    (void)live;
+    for (int i = 0; i < nthreads; ++i) {
+      IsbnTask& t = tasks[(size_t)i];
+      if (t.rc != 0) { close(fd); close(ofd); exit(3); }
+      if (t.outn && !isbn_write_all(ofd, t.out.data(), t.outn)) { close(fd); close(ofd); exit(3); }
+    }
+    bstart = bend;
+  }
+  close(fd);
+  if (close(ofd) != 0) exit(3);
 }
 
 }  // namespace isbn_check

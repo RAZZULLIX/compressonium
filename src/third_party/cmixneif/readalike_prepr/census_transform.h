@@ -5,6 +5,7 @@
 #include "../enc_only.h"
 #include "page_stream.h"
 #include "censblock_seite.h"
+#include "cmtidx_transform.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1241,6 +1242,136 @@ static DIR_INLINE int census_file(const char* inpath, const char* outpath) {
 // The encoder direction (compression path only), see enc_only.h.
 static ENC_ONLY int census_file_enc(const char* inpath, const char* outpath) {
   return census_file<1>(inpath, outpath);
+}
+
+// Fused post-processing of the three restored parts: the comment-index
+// decoder (which the separate pipeline runs on the main part in place) and
+// the census decoder (run on intro + main + coda) in one page pass, so the
+// two 1 GB intermediate files and the cat3 copy disappear.  Pages are handed
+// to the post-census page function; only pages fully inside the main part go
+// through the comment decoder, exactly as in the separate stages.
+static DIR_INLINE int census_file_chained(const char* intro_path,
+                                          const char* main_path,
+                                          const char* coda_path,
+                                          const char* outpath) {
+  const char* paths[3] = {intro_path, main_path, coda_path};
+  FILE* parts[3] = {0, 0, 0};
+  long long begin[3] = {0, 0, 0}, endp[3] = {0, 0, 0};
+  long long total = 0;
+  bool open_ok = true;
+  for (int i = 0; i < 3; ++i) {
+    parts[i] = fopen(paths[i], "rb");
+    if (!parts[i]) { open_ok = false; break; }
+    if (fseek(parts[i], 0, SEEK_END) != 0) { open_ok = false; break; }
+    long long sz = ftell(parts[i]);
+    if (sz < 0 || fseek(parts[i], 0, SEEK_SET) != 0) { open_ok = false; break; }
+    begin[i] = total;
+    total += sz;
+    endp[i] = total;
+  }
+  FILE* out = fopen(outpath, "wb");
+  if (!open_ok || !out) {
+    for (int i = 0; i < 3; ++i) if (parts[i]) fclose(parts[i]);
+    if (out) fclose(out);
+    msg_note(116);
+    return 0;
+  }
+  const long long main_begin = begin[1], main_end = endp[1];
+  const long CH = 1 << 22;
+  const size_t OB = 1u << 22;
+  long cap = 2 * CH, n = 0, pos;
+  char* buf = (char*)malloc((size_t)cap);
+  char* obuf = (char*)malloc(OB);
+  size_t on = 0;
+  if (!buf || !obuf) { free(buf); free(obuf); fclose(out);
+    for (int i = 0; i < 3; ++i) if (parts[i]) fclose(parts[i]); return 0; }
+  #define PS_FLUSH() do { if (on) { if (fwrite(obuf, 1, on, out) != on) { \
+      free(buf); free(obuf); for (int i = 0; i < 3; ++i) if (parts[i]) fclose(parts[i]); return 0; } on = 0; } } while (0)
+  #define PS_EMIT(ptr_, len_) do { \
+      const char* _p = (ptr_); size_t _l = (size_t)(len_); \
+      if (_l) { \
+        if (_l >= OB) { PS_FLUSH(); if (fwrite(_p, 1, _l, out) != _l) { \
+          free(buf); free(obuf); for (int i = 0; i < 3; ++i) if (parts[i]) fclose(parts[i]); return 0; } } \
+        else { if (on + _l > OB) PS_FLUSH(); memcpy(obuf + on, _p, _l); on += _l; } \
+      } \
+    } while (0)
+  int cur = 0, inside = 0, eof = 0, err = 0;
+  long long buf_abs = 0;
+  while (!eof) {
+    if (n + CH > cap) {
+      long nc = (n + CH) * 2;
+      char* q = (char*)realloc(buf, (size_t)nc);
+      if (!q) { free(buf); free(obuf); fclose(out);
+        for (int i = 0; i < 3; ++i) if (parts[i]) fclose(parts[i]); return 0; }
+      buf = q; cap = nc;
+    }
+    size_t got = 0;
+    while (got < (size_t)CH && cur < 3) {
+      FILE* f = parts[cur];
+      size_t g = fread(buf + n + got, 1, (size_t)CH - got, f);
+      got += g;
+      if (g == 0) {
+        fclose(f); parts[cur] = 0; ++cur;
+      }
+    }
+    if (got == 0) eof = 1;
+    n += (long)got;
+    pos = 0;
+    for (;;) {
+      if (!inside) {
+        long s = page_find(buf, n, pos, "<page>", 6);
+        if (s < 0) {
+          long keep = eof ? 0 : 5;
+          long upto = n - keep;
+          if (upto < pos) upto = pos;
+          if (upto > pos) PS_EMIT(buf + pos, upto - pos);
+          pos = upto;
+          break;
+        }
+        if (s > pos) PS_EMIT(buf + pos, s - pos);
+        pos = s;
+        inside = 1;
+      } else {
+        long e = page_find(buf, n, pos, "</page>", 7);
+        if (e < 0) break;
+        e += 7;
+        long pl = e - pos, ol = 0;
+        const char* ob = 0;
+        int changed = 0;
+        const long long abs_s = buf_abs + pos, abs_e = buf_abs + e;
+        if (abs_s >= main_begin && abs_e <= main_end) {
+          int rc = cmt_decode_page(buf + pos, pl, &ol);
+          if (rc < 0) { err = 1; }
+          else if (rc > 0) { changed = 1; ob = cmt_ob; }
+        }
+        const char* p2 = changed ? ob : (buf + pos);
+        long n2 = changed ? ol : pl;
+        long ol2 = 0;
+        const char* ob2 = 0;
+        int rc2 = cen_dec_cb(p2, n2, &ol2, &ob2);
+        if (rc2 < 0) { err = 1; rc2 = 0; }
+        if (rc2 > 0) PS_EMIT(ob2, ol2);
+        else if (changed) PS_EMIT(ob, ol);
+        else PS_EMIT(buf + pos, pl);
+        pos = e;
+        inside = 0;
+      }
+    }
+    if (pos > 0) {
+      memmove(buf, buf + pos, (size_t)(n - pos));
+      buf_abs += pos;
+      n -= pos;
+    }
+  }
+  if (n > 0) PS_EMIT(buf, n);
+  PS_FLUSH();
+  #undef PS_EMIT
+  #undef PS_FLUSH
+  free(buf);
+  free(obuf);
+  bool close_ok = fclose(out) == 0;
+  for (int i = 0; i < 3; ++i) if (parts[i]) fclose(parts[i]);
+  return (err ? 0 : 1) && close_ok;
 }
 
 #if defined(__clang__)

@@ -6,7 +6,7 @@
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/enwik9-129%2C480%2C905%20B-0b7285?style=flat-square" alt="enwik9 archive size">
   <img src="https://img.shields.io/badge/ratio-12.95%25-0b7285?style=flat-square" alt="Archive ratio">
-  <img src="https://img.shields.io/badge/decode-484.11%20s-2b8a3e?style=flat-square" alt="Decode time">
+  <img src="https://img.shields.io/badge/decode-484.11%20s%20(split%201)-2b8a3e?style=flat-square" alt="Decode time">
   <img src="https://img.shields.io/badge/splits-1%20%2F%202%20%2F%204%20%2F%208-6c757d?style=flat-square" alt="Supported split counts">
 </p>
 
@@ -27,6 +27,14 @@ baseline (`3b220e3`) was 131,202,289 bytes with a 350.10 s full-pipeline decode.
 The fast path is a different animal: **160,759,570 bytes**, compressed in
 **38.58 s**, decompressed in **12.86 s**.
 
+An experimental fixed-layout communicating split-4 codec (**CMS5**, selected with
+`--splits 4`) reaches **129,468,520 B** and reconstructs enwik9 exactly through
+the full wrapper. It is **not the default and not yet promoted to the speed
+target**: the first full-wrapper decode measured **313.67 s** (above the
++10% budget relative to the 278.61 s communicating split-3 reference), and the
+expanded wrapper/helper assets currently offset the 12,385 B archive saving in
+archive+assets accounting. Details are in the CMS5 section below.
+
 > This repository is a working research codebase, not a product fork. The
 > benchmark target that drove the work — **≤110 MB archive and ≤600 s decode**
 > — is still open; the current plateau is documented honestly below.
@@ -38,6 +46,7 @@ The fast path is a different animal: **160,759,570 bytes**, compressed in
 | **1 (default single stream)** | 129,480,893 B | **129,480,905 B** | **130,498,093 B** | **12.948%** | 622.87 s* | **484.11 s*** | 6.3 GB |
 | 2 (classic, `--primer-mb 0`) | 131,202,277 B | 131,202,289 B | 132,219,477 B | 13.120% | 455.96 s† | 350.10 s† | 12.6 GB |
 | **3 (communicating, default for N > 1)** | 130,139,260 B | **130,139,272 B** | **131,156,460 B** | **13.014%** | 366.67 s | **278.61 s** | ~17.5 GB |
+| 4 (experimental CMS5 communicating; `--splits 4`) | 129,468,372 B | **129,468,520 B** | 130,542,316 B | **12.947%** | full raw verification pending | **313.67 s** full wrapper | ~7.5 GB / helper + parent |
 | 4 (classic) | 133,242,039 B | 133,242,051 B | 134,259,239 B | 13.324% | 149.20 s | 145.55 s | 25.2 GB |
 | 8 (classic) | 135,531,044 B | 135,531,056 B | 136,548,244 B | 13.553% | 89.65 s | 84.69 s | 50.4 GB |
 
@@ -79,6 +88,16 @@ split container or CLI switch yet, so these are external chunk splits.
 
 Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux x86-64.
 
+> **2026-12-25 CMS5 / speed update:** experimental `--splits 4` selects a fixed
+> asymmetric communicating layout (`T||A0`, `C1`, and four `C2` pieces; primer
+> replay once, then fork children on the shared post-primer state). It reaches
+> **129,468,520 B** (12.947%) and full-wrapper decode is byte-exact, but the
+> current full-wrapper timing is **313.67 s**. The decoder path also includes
+> parallelised inverse stages, branchless range decoding, a guarded Order-7
+> skip, a match-profile Order-9 swap, and mem-level-12 body hash tables; these
+> are under verification for final speed/asset accounting. Split 1 remains the
+> default and the safe ratio path.
+>
 > **2026-12-25 extension:** the max backend now defaults to **split 1** (single
 > core, best compression) and accepts an optional encoder-side `--splits N`
 > argument (the decoder reads `N` from the archive). For `N > 1` the default
@@ -97,6 +116,38 @@ Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 
 | Decode throughput | 2.86 MB/s |
 | Peak RSS | 6.30 GB per MCM helper; two concurrent helpers ≈12.6 GB |
 | CPU usage | 2 cores peak (two parallel MCM helpers); 1 core during preprocessing/inverse |
+
+### Experimental CMS5 split-4 codec (`--splits 4`)
+
+The encoder can select a fixed communicating layout for `N=4`:
+
+```
+T (202 MB) || A0 (228 MB)  |  C1 (178 MB)  |  C2 (198.5 MB) → 4 equal pieces
+```
+
+`T\|\|A0` is encoded as one `a0` stream. `C1` is primed by `H+T`. The four
+`C2` pieces are encoded after one shared prime pass `H+T+C1`; the decoder
+replays the primer once and forks the remaining pieces from that model state.
+The wrapper stores the layout lengths and archives in a `CMS5` payload; the
+decoder identifies it automatically.
+
+Measured on full enwik9:
+
+| Item | Value |
+|---|---:|
+| NEIF archive (`CMS5`) | **129,468,520 B** |
+| Split-1 reference archive | 129,480,905 B |
+| Archive delta | **−12,385 B** |
+| Full-wrapper decode | **313.67 s** (exact enwik9 SHA-256) |
+| Worker path | worker 0: 259.2 MB filtered; fork master: T 120.0 + C1 106.9 + 31.3 MB piece |
+| Peak worker RSS | 7.57 GB |
+| Status | experimental; speed budget and asset accounting still under review |
+
+The archive is smaller than split 1, but the first full-wrapper timing is slower
+than the communicating split-3 reference and the larger wrapper/helper binaries
+make archive+assets larger. Do not treat CMS5 as the default or as a
+goal-complete claim until the full raw encode, clean timing, and size
+accounting are finished.
 
 ## How the max path works
 
@@ -247,7 +298,7 @@ were verified. Times are wall seconds for the MCM payload only
 Full-enwik9 split scaling is the first table under **At a glance** above. The
 64 MiB slice table above gives the same split ladder on a fixed smaller input.
 
-#### Communicating splits
+#### Communicating splits (split 3 / classic) and CMS5
 
 For `N > 1`, `--primer-mb 0` selects the classic layout (independent equal
 chunks). The default automatically enables the communicating codec
@@ -286,6 +337,12 @@ default split 3 archive is within **0.51%** of split 1 while decoding at
 roughly the split-2 speed. Raising `--primer-mb` shrinks the gap monotonically
 at the cost of linear decode time; lowering it buys speed back.
 
+> **CMS5 split 4 (`--splits 4`)** is the new experimental fixed-layout branch
+> described above. It reconstructs the combined stream exactly through the
+> wrapper and produces a 129,468,520 B archive; its first full-wrapper decode is
+> 313.67 s. Split 1 remains the default, and split 3 remains the communicated
+> speed reference until CMS5's full raw encode and timing cleanup complete.
+>
 Full-enwik9 measurements (all exact, full pipeline; classic split-2 reference
 uses the current helper at 257.05 s):
 

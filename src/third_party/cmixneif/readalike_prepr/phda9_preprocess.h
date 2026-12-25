@@ -5,6 +5,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <assert.h>
+#include <errno.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <pthread.h>
+#include <atomic>
+#include <vector>
 
 typedef unsigned char  U8;
 typedef unsigned short U16;
@@ -734,6 +743,375 @@ void decode_txt_wit(FILE*in,  FILE*out1,U64 size){
     free(h1);
 }
 
+// ---------------------------------------------------------------------------
+// Parallel inverse of the WIT body.  The coded body is a sequence of pages
+// ending in "  </page>\n" and the header metadata holds one record per page
+// (a page-id delta line, timestamp, contributor lines, "/contributor>").  Both
+// sides are page-local: after every page the line filter state (tf) is 0, the
+// metadata cursor and lastID advance by one record, and the redirect decoder
+// only depends on the page ordinal.  We parse the header records and page
+// boundaries once, then expand and line-filter pages in parallel, writing the
+// transformed chunks in order.
+// ---------------------------------------------------------------------------
+struct Phda9HdrRec { uint64_t off, end; int32_t lastid; };
+
+static inline int phda9_atoi_mem(const char* p, const char* e) {
+  while (p < e && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' ||
+                   *p == '\f' || *p == '\v')) ++p;
+  int sign = 1;
+  if (p < e && (*p == '+' || *p == '-')) { if (*p == '-') sign = -1; ++p; }
+  long v = 0;
+  while (p < e && *p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); ++p; }
+  return (int)(sign * v);
+}
+
+static int phda9_wfgets_mem(const char* d, size_t size, size_t& pos, int count, char* out) {
+  if (count <= 0) return 0;
+  int maxc = count - 1, i = 0;
+  while (i < maxc && pos < size) {
+    char c = d[pos++];
+    out[i++] = c;
+    if (c == '\n') break;
+  }
+  out[i] = 0;
+  return i;
+}
+
+static inline void phda9_out_add(std::vector<char>& out, const char* p, size_t n) {
+  out.insert(out.end(), p, p + n);
+}
+
+// Emit one page's metadata header; exact copy of the sequential header block
+// (including its reuse of j, which the title check below observes).
+static void phda9_emit_header(std::vector<char>& out, const char* h1,
+                              const Phda9HdrRec& rec, char* o, int& j) {
+  const char* h1p = h1 + rec.off;
+  int lastID = rec.lastid;
+  int n = 0;
+  int cont = 0;
+  do {
+    *(int*)o = 0x20202020;
+    j = 4;
+    if (*(int*)&h1p[0] != 0x69646572 && *(int*)&h1p[0] != 0x69766572 &&
+        *(int*)&h1p[0] != 0x74736572 && n != 0)
+      *(int*)(o + j) = 0x20202020, j = j + 2;
+    if (cont == 1) *(int*)(o + j) = 0x20202020, j = j + 2;
+    if (*(int*)&h1p[0] == 0x6E6F632F) cont = 0;
+    int k = (int)(strchr(h1p, 10) + 1 - (char*)h1p);
+    if (n == 0) {
+      n++;
+      lastID = lastID + atoi(&h1p[1]);
+      sprintf(o + j, "<id>%d</id>%c", lastID, 10);
+      phda9_out_add(out, o, strlen(o));
+    } else if (*(int*)&h1p[0] == 0x656D6974) {
+      const char* p = strchr(h1p, ':');
+      int d = atoi(&h1p[19 - 7]), hms = atoi(p + 1), h = hms / 3600;
+      o[0] = h1p[17 - 7], o[1] = h1p[18 - 7], o[2] = ' ';
+      int y = atoi(&o[0]);
+      sprintf(o, "      <timestamp>%d-%02d-%02dT%02d:%02d:%02dZ</timestamp>%c",
+              y + 2001, d / 31 + 1, d % 31 + 1, h, hms / 60 - h * 60, hms % 60, 10);
+      phda9_out_add(out, o, strlen(o));
+    } else if (n || cont == 1) {
+      o[j] = '<';
+      memcpy(o + j + 1, h1p, k);
+      int e = (strchr(h1p, '>') - h1p) + 2;
+      if (e != k || cont == 1) {
+        o[k + j++] = '<';
+        o[k + j++] = '/';
+        memcpy(o + j + k, h1p, k);
+        j = j + (strchr(h1p, '>') - h1p) + 1;
+      }
+      o[k + j++] = 10;
+      o[k + j] = 0;
+      phda9_out_add(out, o, strlen(o));
+      if (*(int*)&h1p[0] == 0x746E6F63) cont = 1;
+    }
+    h1p = h1p + k;
+  } while (memcmp(&h1p[0], "/contributor>", 13));
+  *(int*)o = 0x20202020;
+  j = 4;
+  *(int*)(o + j) = 0x20202020, j = j + 2;
+  int k = (int)(strchr(h1p, 10) + 1 - (char*)h1p);
+  o[j] = '<';
+  memcpy(o + j + 1, h1p, k);
+  o[k + j++] = 10;
+  o[k + j] = 0;
+  phda9_out_add(out, o, strlen(o));
+  h1p = h1p + k;
+  (void)h1p;
+}
+
+struct Phda9Chunk { size_t p0, p1; std::vector<char>* out; };
+struct Phda9Job {
+  const char* data;
+  const char* h1;
+  uint64_t bodystart;
+  const uint64_t* ends;
+  const Phda9HdrRec* recs;
+  Phda9Chunk* chunks;
+  size_t nchunks;
+  std::atomic<size_t> next;
+};
+struct Phda9Worker {
+  Phda9Job* job = 0;
+  PageFormExpandCtx pfx;
+  char s[65536];
+  char o[65536];
+};
+
+static void* phda9_worker_run(void* arg) {
+  Phda9Worker* w = (Phda9Worker*)arg;
+  Phda9Job* J = w->job;
+  for (;;) {
+    const size_t k = J->next.fetch_add(1);
+    if (k >= J->nchunks) break;
+    const Phda9Chunk& ch = J->chunks[k];
+    std::vector<char>& out = *ch.out;
+    for (size_t p = ch.p0; p < ch.p1; ++p) {
+      const uint64_t pstart = p == 0 ? J->bodystart : J->ends[p - 1];
+      const uint64_t pend = J->ends[p];
+      g1_expand_par(J->data + pstart, (size_t)(pend - pstart), (long long)p, w->pfx);
+      const char* eb = w->pfx.eb;
+      const size_t elen = w->pfx.len;
+      size_t lpos = 0;
+      int tf = 0;
+      int header = 0;
+      while (lpos < elen) {
+        const char* nl = (const char*)memchr(eb + lpos, '\n', elen - lpos);
+        const size_t l = nl ? (size_t)(nl - (eb + lpos)) + 1 : elen - lpos;
+        if (l >= 65536) exit(1);
+        memcpy(w->s, eb + lpos, l);
+        w->s[l] = 0;
+        int j = (int)l;
+        if (header == 1) {
+          phda9_emit_header(out, J->h1, J->recs[p], w->o, j);
+          header = 0;
+        }
+        if (tf == 0 && j >= 9 && memcmp(&w->s[j - 9], "</title>", 8) == 0 &&
+            *(int*)w->s == 0x20202020)
+          header = 1;
+        hent9(w->s, w->o);
+        int skip = 0;
+        char* q = strstr(w->s, "<text ");
+        if (q) {
+          tf = 1;
+          q = strchr(q, '>');
+          skip = (char*)q + 1 - (char*)w->s;
+          if (q[-1] == '/') tf = 0;
+        }
+        if (strstr(w->s, "</text>") || strstr(w->s, "</revision>") ||
+            strstr(w->s, "</page>"))
+          tf = 0;
+        if (tf) {
+          restoreamp(w->s, w->o, skip);
+          skipline(w->o, w->s);
+        }
+        hent6(w->s, w->o);
+        hent1(w->o, w->s);
+        hent3(w->s, w->o);
+        phda9_out_add(out, w->o, strlen(w->o));
+        lpos += l;
+      }
+    }
+  }
+  return 0;
+}
+
+static int phda9_post_threads() {
+  int nt = 16;
+  const char* e = getenv("POST_THREADS");
+  if (e && *e) nt = atoi(e);
+  if (nt < 1) nt = 1;
+  if (nt > 32) nt = 32;
+  return nt;
+}
+
+static int phda9_resto_legacy() {
+  FILE* in = fopen(".main_decomp", "rb");
+  FILE* out = fopen(".main_decomp_restored", "wb");
+  if (!in || !out) {
+    if (in) fclose(in);
+    if (out) fclose(out);
+    return 0;
+  }
+  fseek(in, 0, SEEK_END);
+  U64 isize = ftell(in);
+  fseek(in, 0, SEEK_SET);
+  decode_txt_wit(in, out, isize);
+  fclose(in);
+  fclose(out);
+  return 0;
+}
+
+static int phda9_resto_parallel() {
+  int fd = open(".main_decomp", O_RDONLY);
+  struct stat st;
+  if (fd < 0 || fstat(fd, &st) != 0 || st.st_size <= 0) {
+    if (fd >= 0) close(fd);
+    return phda9_resto_legacy();
+  }
+  const size_t size = (size_t)st.st_size;
+  const char* data = (const char*)mmap(0, size, PROT_READ, MAP_PRIVATE, fd, 0);
+  if (data == MAP_FAILED) { close(fd); return phda9_resto_legacy(); }
+
+  char s[8192 * 8];
+  size_t pos = 0;
+  phda9_wfgets_mem(data, size, pos, 22, s);
+  U64 winfo = (U64)atoll(s);
+  size_t inset = pos;
+  pos = inset + 1;
+  if (pos > size) { munmap((void*)data, size); close(fd); return phda9_resto_legacy(); }
+  phda9_wfgets_mem(data, size, pos, 16, s);
+  int headerlenght = atoi(s);
+  phda9_wfgets_mem(data, size, pos, 16, s);
+  if (atoi(s) != 0 || headerlenght <= 0 || pos + (size_t)headerlenght > size) {
+    munmap((void*)data, size); close(fd);
+    return phda9_resto_legacy();
+  }
+  char* h1 = (char*)calloc((size_t)headerlenght + 1, 1);
+  if (!h1) { munmap((void*)data, size); close(fd); exit(1); }
+  memcpy(h1, data + pos, (size_t)headerlenght);
+  pos += (size_t)headerlenght;
+  const U64 bodystart = (U64)pos;
+  if (bodystart != (U64)inset + 1 + winfo || bodystart > size) {
+    free(h1); munmap((void*)data, size); close(fd);
+    return phda9_resto_legacy();
+  }
+  {
+    char* rs = (char*)malloc(5 * (size_t)headerlenght + 4096);
+    if (!rs) { free(h1); munmap((void*)data, size); close(fd); exit(1); }
+    int rslen = (int)header_sort_apply<0>(h1, (size_t)headerlenght, rs);
+    free(h1);
+    h1 = rs;
+    headerlenght = rslen;
+  }
+  {
+    char* cf = (char*)malloc(2 * (size_t)headerlenght + 4096);
+    if (!cf) { free(h1); munmap((void*)data, size); close(fd); exit(1); }
+    int cflen = (int)hcf_apply(h1, (size_t)headerlenght, cf, 0);
+    free(h1);
+    h1 = cf;
+    headerlenght = cflen;
+  }
+  // Split the metadata block into per-page records.
+  std::vector<Phda9HdrRec> hrecs;
+  hrecs.reserve(260 * 1024);
+  const char* hp = h1;
+  const char* hend = h1 + headerlenght;
+  int lastID = 0;
+  bool hdr_bad = false;
+  while (hp < hend) {
+    uint64_t roff = (uint64_t)(hp - h1);
+    int32_t base = lastID;
+    const char* nl = (const char*)memchr(hp, '\n', (size_t)(hend - hp));
+    if (!nl || nl == hp || hp[0] != '>') { hdr_bad = true; break; }
+    lastID += phda9_atoi_mem(hp + 1, nl);
+    hp = nl + 1;
+    while (hp < hend) {
+      if ((size_t)(hend - hp) >= 13 && memcmp(hp, "/contributor>", 13) == 0) break;
+      const char* nl2 = (const char*)memchr(hp, '\n', (size_t)(hend - hp));
+      if (!nl2) { hdr_bad = true; break; }
+      hp = nl2 + 1;
+    }
+    if (hdr_bad) break;
+    const char* nl2 = (const char*)memchr(hp, '\n', (size_t)(hend - hp));
+    if (!nl2) { hdr_bad = true; break; }
+    hp = nl2 + 1;
+    hrecs.push_back(Phda9HdrRec{roff, (uint64_t)(hp - h1), base});
+  }
+  if (hdr_bad || hp != hend || hrecs.empty()) {
+    free(h1); munmap((void*)data, size); close(fd);
+    return phda9_resto_legacy();
+  }
+  // Page ends in the coded body.
+  std::vector<uint64_t> ends;
+  ends.reserve(hrecs.size() + 16);
+  const char* bp = data + bodystart;
+  const size_t blen = size - (size_t)bodystart;
+  size_t i = 0;
+  while (i < blen) {
+    const char* q = (const char*)memchr(bp + i, '<', blen - i);
+    if (!q) break;
+    const size_t p = (size_t)(q - bp);
+    if (p >= 2 && blen - p >= 8 &&
+        bp[p - 2] == ' ' && bp[p - 1] == ' ' &&
+        memcmp(q, "</page>\n", 8) == 0) {
+      ends.push_back((uint64_t)(bodystart + p + 8));
+    }
+    i = p + 1;
+  }
+  if (ends.empty() || ends.back() != size || ends.size() != hrecs.size()) {
+    free(h1); munmap((void*)data, size); close(fd);
+    return phda9_resto_legacy();
+  }
+  const size_t npages = ends.size();
+  int ofd = open(".main_decomp_restored", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  if (ofd < 0) { free(h1); munmap((void*)data, size); close(fd); exit(1); }
+  const int nt = phda9_post_threads();
+  const size_t CHUNK_PAGES = 32;
+  const size_t MAX_CHUNKS = 4096 / CHUNK_PAGES + 4;
+  std::vector<Phda9Worker> workers((size_t)nt);
+  std::vector<std::vector<char>> cbufs(MAX_CHUNKS);
+  std::vector<Phda9Chunk> chunks(MAX_CHUNKS);
+  std::vector<pthread_t> tids((size_t)nt);
+  Phda9Job job;
+  job.data = data; job.h1 = h1; job.bodystart = bodystart;
+  job.ends = ends.data(); job.recs = hrecs.data();
+  job.chunks = chunks.data();
+  for (int t = 0; t < nt; ++t) workers[(size_t)t].job = &job;
+  size_t b0 = 0;
+  while (b0 < npages) {
+    size_t b1 = b0;
+    const uint64_t batch_start = b0 == 0 ? bodystart : ends[b0 - 1];
+    while (b1 < npages && b1 - b0 < 4096 &&
+           ends[b1] - batch_start < (32ULL << 20))
+      ++b1;
+    if (b1 == b0) ++b1;
+    size_t nchunks = 0;
+    for (size_t p = b0; p < b1; p += CHUNK_PAGES) {
+      size_t p1 = p + CHUNK_PAGES < b1 ? p + CHUNK_PAGES : b1;
+      std::vector<char>& out = cbufs[nchunks];
+      out.clear();
+      const uint64_t in_bytes = ends[p1 - 1] - (p == 0 ? bodystart : ends[p - 1]);
+      const size_t est = (size_t)(in_bytes * 3 / 2 + (p1 - p) * 512 + 256);
+      if (out.capacity() < est) out.reserve(est);
+      chunks[nchunks] = Phda9Chunk{p, p1, &out};
+      ++nchunks;
+    }
+    job.nchunks = nchunks;
+    job.next.store(0);
+    const int live = (int)(nchunks < (size_t)nt ? nchunks : (size_t)nt);
+    int made = 0;
+    for (int t = 0; t < live; ++t) {
+      if (pthread_create(&tids[(size_t)t], 0, phda9_worker_run, &workers[(size_t)t]) != 0)
+        break;
+      ++made;
+    }
+    for (int t = 0; t < made; ++t) pthread_join(tids[(size_t)t], 0);
+    if (made == 0) { close(ofd); exit(1); }
+    if (made < live) {
+      // Fall back to the calling thread for the remaining chunks.
+      phda9_worker_run(&workers[0]);
+    }
+    for (size_t k = 0; k < nchunks; ++k) {
+      const std::vector<char>& out = cbufs[k];
+      size_t done = 0;
+      while (done < out.size()) {
+        ssize_t w = write(ofd, out.data() + done, out.size() - done);
+        if (w < 0) { if (errno == EINTR) continue; close(ofd); exit(1); }
+        if (w == 0) { close(ofd); exit(1); }
+        done += (size_t)w;
+      }
+    }
+    b0 = b1;
+  }
+  close(ofd);
+  free(h1);
+  munmap((void*)data, size);
+  close(fd);
+  return 0;
+}
+
 void encode_txt_wit(FILE* in, FILE* out) {
     char s[8192*8];
     char o[8192*8];
@@ -941,20 +1319,6 @@ int phda9_prepr() {
 }
 
 int phda9_resto() {
-
-  FILE *in=fopen(".main_decomp", "rb");
-  //if (!in)  exit(1);
-  FILE *out=fopen(".main_decomp_restored", "wb");
-  //if (!out)  exit(1);
-
-  // get size
-  fseek(in, 0, SEEK_END);
-  U64 insize=ftell(in);
-  fseek(in, 0, SEEK_SET);
-  // process file
-  decode_txt_wit(in,out,insize);
-  fclose(in) ;
-  fclose(out);
-  return 0;
+  return phda9_resto_parallel();
 }
 #endif // PREPR_H

@@ -27,10 +27,22 @@ static long page_find(const char* h, long n, long from, const char* nd, long m) 
 }
 
 static int page_stream_each(FILE* in, FILE* out, page_fn page) {
-  const long CH = 1 << 20;
-  long cap = 4 * CH, n = 0, pos;
+  const long CH = 1 << 22;
+  const size_t OB = 1u << 22;
+  long cap = 2 * CH, n = 0, pos;
   char* buf = (char*)malloc((size_t)cap);
-  if (!buf) return 0;
+  char* obuf = out ? (char*)malloc(OB) : 0;
+  size_t on = 0;
+  if (!buf || (out && !obuf)) { free(buf); free(obuf); return 0; }
+  // Flush the large output buffer; emit() keeps the syscall count per GB low.
+  #define PS_FLUSH() do { if (on && out) { if (fwrite(obuf, 1, on, out) != on) { free(buf); free(obuf); return 0; } on = 0; } } while (0)
+  #define PS_EMIT(ptr_, len_) do { \
+      const char* _p = (ptr_); size_t _l = (size_t)(len_); \
+      if (out && _l) { \
+        if (_l >= OB) { PS_FLUSH(); if (fwrite(_p, 1, _l, out) != _l) { free(buf); free(obuf); return 0; } } \
+        else { if (on + _l > OB) PS_FLUSH(); memcpy(obuf + on, _p, _l); on += _l; } \
+      } \
+    } while (0)
   int inside = 0, eof = 0, err = 0;
   while (!eof) {
     if (n + CH > cap) {
@@ -50,11 +62,11 @@ static int page_stream_each(FILE* in, FILE* out, page_fn page) {
           long keep = eof ? 0 : 5;
           long upto = n - keep;
           if (upto < pos) upto = pos;
-          if (upto > pos && out) fwrite(buf + pos, 1, (size_t)(upto - pos), out);
+          if (upto > pos) PS_EMIT(buf + pos, upto - pos);
           pos = upto;
           break;
         }
-        if (s > pos && out) fwrite(buf + pos, 1, (size_t)(s - pos), out);
+        if (s > pos) PS_EMIT(buf + pos, s - pos);
         pos = s;
         inside = 1;
       } else {
@@ -66,8 +78,8 @@ static int page_stream_each(FILE* in, FILE* out, page_fn page) {
         int changed = page(buf + pos, pl, &ol, &ob);
         if (changed < 0) { err = 1; changed = 0; }
         if (out) {
-          if (changed) fwrite(ob, 1, (size_t)ol, out);
-          else         fwrite(buf + pos, 1, (size_t)pl, out);
+          if (changed) PS_EMIT(ob, ol);
+          else         PS_EMIT(buf + pos, pl);
         }
         pos = e;
         inside = 0;
@@ -75,8 +87,12 @@ static int page_stream_each(FILE* in, FILE* out, page_fn page) {
     }
     if (pos > 0) { memmove(buf, buf + pos, (size_t)(n - pos)); n -= pos; }
   }
-  if (n > 0 && out) fwrite(buf, 1, (size_t)n, out);
+  if (n > 0) PS_EMIT(buf, n);
+  PS_FLUSH();
+  #undef PS_EMIT
+  #undef PS_FLUSH
   free(buf);
+  free(obuf);
   return err ? 0 : 1;
 }
 

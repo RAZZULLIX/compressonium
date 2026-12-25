@@ -46,6 +46,13 @@
 #include "WordModel.hpp"
 #include "SSE.hpp"
 
+// Selected gating variant: skip the text-profile Order7 hash lookup on
+// non-markup, no-match bytes (equivalent to the tested mask 256).
+// Build with -DMCM_SKIP_TEXT_ORDER7=0 to reproduce the original behavior.
+#ifndef MCM_SKIP_TEXT_ORDER7
+#define MCM_SKIP_TEXT_ORDER7 1
+#endif
+
 namespace cm {
   // Flags for which models are enabled.
   enum ModelType {
@@ -338,6 +345,8 @@ namespace cm {
 
     // If force profile is true then we dont use a detector.
     bool force_profile_;
+    bool body_tuned_ = false;
+    uint32_t markup_depth_ = 0;
 
     // CM profiles.
     CMProfile text_profile_;
@@ -435,9 +444,24 @@ namespace cm {
     void setPrimeBytes(const std::vector<uint8_t>& b) {
       prime_bytes_ = b;
     }
+    void setBodyTuned(bool v) {
+      body_tuned_ = v;
+    }
     void compress_body(Stream* in_stream, Stream* out_stream, uint64_t max_count);
+    void compress_body_prime_only();
+    void compress_body_continuation(Stream* in_stream, Stream* out_stream, uint64_t max_count);
     void decompress_body(Stream* prefix_stream, uint64_t prefix_count,
                          Stream* in_stream, Stream* out_stream, uint64_t out_count);
+    void decompress_body_chain(Stream* prefix1_stream, uint64_t prefix1_count,
+                               Stream* prefix2_stream, uint64_t prefix2_count,
+                               Stream* in_stream, Stream* out_stream, uint64_t out_count);
+    void decompress_body_chain_prime(Stream* prefix1_stream, uint64_t prefix1_count,
+                                     Stream* prefix2_stream, uint64_t prefix2_count,
+                                     Stream* out_prefix2);
+    void decompress_body_prime_one(Stream* prefix_stream, uint64_t prefix_count,
+                                   Stream* out_prefix);
+    void decompress_body_continuation(Stream* in_stream, Stream* out_stream,
+                                      uint64_t out_count);
 
     CM(const FrequencyCounter<256>& freq,
        uint32_t mem_level = 8,
@@ -521,7 +545,7 @@ namespace cm {
       return hashify(model);
     }
 
-		template <const bool kDecode, BitType kBitType, size_t kBits, typename TStream>
+		template <const bool kDecode, BitType kBitType, size_t kBits, bool kSkipOrder7 = false, typename TStream>
 		size_t ProcessBits(TStream& stream, const size_t c, size_t* base_contexts, size_t ctx_add) {
 			uint32_t code = 0;
 			if (!kDecode) {
@@ -583,7 +607,7 @@ namespace cm {
 				if (kInputs > 5) s5 = *(sp5 = &ht[base_contexts[5] ^ ctx_xor]);
 				if (kInputs > 6) s6 = *(sp6 = &ht[base_contexts[6] ^ ctx_xor]);
 				if (kInputs > 7) s7 = *(sp7 = &ht[base_contexts[7] ^ ctx_xor]);
-				if (kInputs > 8) s8 = *(sp8 = &ht[base_contexts[8] ^ ctx_xor]);
+				if (kInputs > 8 && !kSkipOrder7) s8 = *(sp8 = &ht[base_contexts[8] ^ ctx_xor]);
 				if (kInputs > 9) s9 = *(sp9 = &ht[base_contexts[9] ^ ctx_xor]);
 				if (kInputs > 10) s10 = *(sp10 = &ht[base_contexts[10] ^ ctx_xor]);
 				if (kInputs > 11) s11 = *(sp11 = &ht[base_contexts[11] ^ ctx_xor]);
@@ -599,7 +623,7 @@ namespace cm {
 				if (kInputs > 5) p5 = GetSTP(s5, 5);
 				if (kInputs > 6) p6 = GetSTP(s6, 6);
 				if (kInputs > 7) p7 = GetSTP(s7, 7);
-				if (kInputs > 8) p8 = GetSTP(s8, 8);
+				if (kInputs > 8 && !kSkipOrder7) p8 = GetSTP(s8, 8);
 				if (kInputs > 9) p9 = GetSTP(s9, 9);
 				if (kInputs > 10) p10 = GetSTP(s10, 10);
 				if (kInputs > 11) p11 = GetSTP(s11, 11);
@@ -647,8 +671,18 @@ namespace cm {
 					sse3 = true;
 				}
 
+				size_t next_ctx = cur_ctx;
 				if (kDecode) {
 					bit = ent.getDecodedBit(p, kShift);
+					if (kBits == kBitsPerByte) {
+						next_ctx = ctx_state_.Next(cur_ctx, bit);
+						if (bits > 1) {
+							const size_t next_ctx_off = next_ctx + ctx_add;
+							for (size_t i = 0; i < kInputs; ++i) {
+								Prefetch(hash_table_ + (base_contexts[i] ^ next_ctx_off));
+							}
+						}
+					}
 				}
 				dcheck(bit < 2);
 
@@ -676,7 +710,7 @@ namespace cm {
 					if (kInputs > 5) *sp5 = NextState(sp5 - hash_table_, s5, bit, updater, 5, kOptP ? opts_[5] : 9);
 					if (kInputs > 6) *sp6 = NextState(sp6 - hash_table_, s6, bit, updater, 6, kOptP ? opts_[6] : 9);
 					if (kInputs > 7) *sp7 = NextState(sp7 - hash_table_, s7, bit, updater, 7, kOptP ? opts_[7] : 9);
-					if (kInputs > 8) *sp8 = NextState(sp8 - hash_table_, s8, bit, updater, 8, kOptP ? opts_[8] : 9);
+					if (kInputs > 8 && !kSkipOrder7) *sp8 = NextState(sp8 - hash_table_, s8, bit, updater, 8, kOptP ? opts_[8] : 9);
 					if (kInputs > 9) *sp9 = NextState(sp9 - hash_table_, s9, bit, updater, 9, kOptP ? opts_[9] : 9);
 					if (kInputs > 10) *sp10 = NextState(sp10 - hash_table_, s10, bit, updater, 10, kOptP ? opts_[10] : 9);
 					if (kInputs > 11) *sp11 = NextState(sp11 - hash_table_, s11, bit, updater, 11, kOptP ? opts_[11] : 9);
@@ -710,7 +744,11 @@ namespace cm {
         if (bits == 1) {
           // ++ctx_count_[cur_ctx];  // Only for last context.
         }
-        cur_ctx = ctx_state_.Next(cur_ctx, bit);
+        if (kDecode && kBits == kBitsPerByte) {
+          cur_ctx = next_ctx;
+        } else {
+          cur_ctx = ctx_state_.Next(cur_ctx, bit);
+        }
         if (kDecode) {
           code = (code << 1) | bit;
         }
@@ -1044,9 +1082,13 @@ namespace cm {
         return c;
       }
       // Non match, do normal encoding.
+      const bool skip_text_order7 =
+        (MCM_SKIP_TEXT_ORDER7 != 0) && body_tuned_ && mm_len == 0 && markup_depth_ == 0;
       size_t n = (sse_ctx_ != 0) ?
-        ProcessBits<decode, kBitTypeNormalSSE, kBitsPerByte>(stream, c, base_contexts, 0) :
-				ProcessBits<decode, kBitTypeNormal, kBitsPerByte>(stream, c, base_contexts, 0);
+        ProcessBits<decode, kBitTypeNormalSSE, kBitsPerByte, false>(stream, c, base_contexts, 0) :
+        (skip_text_order7 ?
+          ProcessBits<decode, kBitTypeNormal, kBitsPerByte, true>(stream, c, base_contexts, 0) :
+          ProcessBits<decode, kBitTypeNormal, kBitsPerByte, false>(stream, c, base_contexts, 0));
       if (decode) {
 				c = n;
       }
@@ -1123,6 +1165,12 @@ namespace cm {
     }
 
     void update(uint32_t c) {
+      if (c == reorder_['['] || c == reorder_['{'] || c == reorder_['<']) {
+        ++markup_depth_;
+      } else if (c == reorder_[']'] || c == reorder_['}'] || c == reorder_['>']) {
+        if (markup_depth_ != 0) --markup_depth_;
+      }
+      if (c == reorder_['\n']) markup_depth_ = 0;
       if (cur_profile_.ModelEnabled(kModelWord1) ||
         cur_profile_.ModelEnabled(kModelWord2) ||
         cur_profile_.ModelEnabled(kModelWord12) ||
