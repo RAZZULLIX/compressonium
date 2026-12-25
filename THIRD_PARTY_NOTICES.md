@@ -39,18 +39,27 @@ copyright notices retained in the source headers.
     `src/third_party/mcm083/upstream/` (upstream MCM commit
     `02b4e7d50a39f94d17ab3bf3d49a597a10b1f4a1`, with its `COPYING`).
   - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, statically linked
-    generic x86-64, UPX-packed (795,440 B), SHA-256
-    `9f1f5f0d725ed10e3a4576af12356aa3e7612580192a89bc17a1a040367b0619`.
+    generic x86-64, UPX-packed (825,768 B), SHA-256
+    `3daa48a297ad611d2631dea5952ca0b72e18fbc39350d7525925b39723e50593`.
     Corresponding modified source is `src/third_party/mcm/`;
     build recipe: `src/third_party/mcm084/build.sh`.
+    This helper adds the shared-dictionary filter and primed-body modes used by
+    communicating splits (`mcm_extra.hpp` in the source tree), the cache/TLB
+    alignment buffer tweaks, and a batching probe in the mixer update.
 - Compressonium modifications in `src/third_party/mcm/`:
   - `BracketModel.hpp` — FLZ-inspired tabular line/column/above-byte context,
     gated to tabular lines.
   - `Memory.cpp` — `mmap` + `madvise(MADV_HUGEPAGE)` for the large context and
     match hash tables (bitstream-compatible; large TLB win).
   - Detector adjustments for the NEIF stream.
+  - `CyclicBuffer.hpp`, `Mixer.hpp` — cache/TLB-aligned buffer allocation and
+    batched mixer updates (bitstream-compatible speedups).
+  - `CM.hpp`, `CM-inl.hpp`, `mcm_extra.hpp` — primed-body compress/decompress
+    entry points, shared-dictionary filter tooling, and the communicating-split
+    helper modes.
   - Max-profile wiring (`CM<13, true>`) and split-count wrapper/decoder in
-    `src/mcm084_par.hpp` (encoder chooses `--splits N`; decoder reads `N` from
+    `src/mcm084_par.hpp` plus the communicating-split container in
+    `src/mcm_comm.hpp` (encoder chooses `--splits N`; decoder reads `N` from
     the stream header).
   - MCM helper binaries are built from this GPL-3.0 source and are distributed
     under the same license.

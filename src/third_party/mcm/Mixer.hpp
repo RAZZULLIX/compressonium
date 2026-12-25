@@ -25,6 +25,10 @@
 #define _MIXER_HPP_
 
 #include <emmintrin.h>
+#include <cstdint>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 #include "Util.hpp"
 #include "Compressor.hpp"
 
@@ -344,9 +348,54 @@ private:
   }
 };
 
+template <typename T>
+class THPAllocator {
+public:
+  typedef T value_type;
+  THPAllocator() {}
+  template <typename U> THPAllocator(const THPAllocator<U>&) {}
+  T* allocate(size_t n) {
+    size_t bytes = n * sizeof(T);
+#if defined(__linux__)
+    if (bytes >= 2 * 1024 * 1024) {
+      const size_t kAlign = 2 * 1024 * 1024;
+      const size_t len = (bytes + kAlign - 1) & ~(kAlign - 1);
+      const size_t reserve = len + kAlign;
+      void* raw = ::mmap(nullptr, reserve, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (raw != MAP_FAILED) {
+        uintptr_t base = reinterpret_cast<uintptr_t>(raw);
+        uintptr_t start = (base + kAlign - 1) & ~static_cast<uintptr_t>(kAlign - 1);
+        if (start > base) ::munmap(raw, start - base);
+        uintptr_t end = base + reserve;
+        uintptr_t astart = start + len;
+        if (astart < end) ::munmap(reinterpret_cast<void*>(astart), end - astart);
+        (void)::madvise(reinterpret_cast<void*>(start), len, MADV_HUGEPAGE);
+        return reinterpret_cast<T*>(start);
+      }
+    }
+#endif
+    return static_cast<T*>(::operator new(bytes));
+  }
+  void deallocate(T* p, size_t n) {
+    size_t bytes = n * sizeof(T);
+#if defined(__linux__)
+    if (bytes >= 2 * 1024 * 1024) {
+      const size_t kAlign = 2 * 1024 * 1024;
+      const size_t len = (bytes + kAlign - 1) & ~(kAlign - 1);
+      ::munmap(p, len);
+      return;
+    }
+#endif
+    ::operator delete(p);
+  }
+  template <typename U> bool operator==(const THPAllocator<U>&) const { return true; }
+  template <typename U> bool operator!=(const THPAllocator<U>&) const { return false; }
+};
+
 template <typename Mixer>
 class MixerArray {
-  std::vector<Mixer> mixers_;
+  std::vector<Mixer, THPAllocator<Mixer> > mixers_;
   Mixer* cur_mixers_;
 public:
   template <typename... Args>

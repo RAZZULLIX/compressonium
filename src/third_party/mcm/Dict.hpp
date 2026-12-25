@@ -444,6 +444,10 @@ public:
     // 2b count
     // 3b count
 
+    const std::vector<uint8_t>& GetDictionaryBuffer() const {
+      return dict_buffer_;
+    }
+
     FrequencyCounter<256> GetFrequencies() OVERRIDE {
       return freq_;
     }

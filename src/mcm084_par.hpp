@@ -36,7 +36,7 @@ static inline bool run(const vector<uint8_t>& in, vector<uint8_t>& out, bool dec
     string hp = path();
     char resolved[PATH_MAX];
     if (realpath(hp.c_str(), resolved)) hp = resolved;
-    string cmd = "cd \"" + dir + "\" && \"" + hp + "\" ";
+    string cmd = "cd \"" + dir + "\" && GLIBC_TUNABLES=glibc.malloc.hugetlb=1 \"" + hp + "\" ";
     if (!decompress) { cmd += enc_args; cmd += "data.bin archive.mcm "; }
     else cmd += "d archive.mcm out ";
     cmd += ">/dev/null 2>&1";

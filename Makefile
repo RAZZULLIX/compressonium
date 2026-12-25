@@ -54,7 +54,7 @@ neif: $(NEIFBIN)
 
 NEIF_FLAGS := -O2 -march=native -ffp-contract=off -fno-exceptions -fno-rtti -fno-math-errno -fno-builtin -std=c++17 -w -I src -I src/third_party/cmixneif -I src/third_party/cmixneif/readalike_prepr -I src/third_party/cmixneif/preprocess
 
-$(NEIFBIN): src/compressonium_neif.cpp src/mcm084_par.hpp src/repo_paths.hpp src/third_party/cmixneif/preprocess/dict_derive.cpp src/third_party/cmixneif/detmath.cpp $(SFS_OBJ) | $(BUILD)
+$(NEIFBIN): src/compressonium_neif.cpp src/mcm084_par.hpp src/mcm_comm.hpp src/repo_paths.hpp src/third_party/cmixneif/preprocess/dict_derive.cpp src/third_party/cmixneif/detmath.cpp $(SFS_OBJ) | $(BUILD)
 	$(NEIF_CXX) $(NEIF_FLAGS) -c src/compressonium_neif.cpp -o $(BUILD)/neif_wrap.o
 	$(NEIF_CXX) $(NEIF_FLAGS) -c src/third_party/cmixneif/preprocess/dict_derive.cpp -o $(BUILD)/neif_dictderive.o
 	$(NEIF_CXX) -O2 -march=native -ffp-contract=off -fno-math-errno -fno-builtin -std=c++17 -w -c src/third_party/cmixneif/detmath.cpp -o $(BUILD)/neif_detmath.o

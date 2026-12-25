@@ -681,4 +681,65 @@ inline void CM<kInputs, kUseSSE, HistoryType>::OptimalCtxState() {
   SetStates(ctx_map);
 }
 
+template <size_t kInputs, bool kUseSSE, typename HistoryType>
+inline void CM<kInputs, kUseSSE, HistoryType>::compress_body(Stream* in_stream, Stream* out_stream, uint64_t max_count) {
+  BufferedStreamReader<4 * KB> sin(in_stream);
+  BufferedStreamWriter<4 * KB> sout(out_stream);
+  init();
+  ent = Range7();
+  if (force_profile_ && !prime_bytes_.empty()) {
+    VoidWriteStream pvws;
+    BufferedStreamWriter<4 * KB> pdummy(&pvws);
+    for (uint8_t pb : prime_bytes_) {
+      uint32_t pc = reorder_[pb];
+      processByte<false>(pdummy, pc);
+      update(pc);
+    }
+    ent = Range7();
+  }
+  for (uint64_t i = 0; i < max_count; ++i) {
+    int ci = sin.get();
+    if (ci == EOF) break;
+    uint32_t c = static_cast<uint32_t>(static_cast<uint8_t>(ci));
+    c = reorder_[c];
+    processByte<false>(sout, c);
+    update(c);
+  }
+  ent.flush(sout);
+  sout.flush();
+}
+
+template <size_t kInputs, bool kUseSSE, typename HistoryType>
+inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body(Stream* prefix_stream, uint64_t prefix_count,
+                                                               Stream* in_stream, Stream* out_stream, uint64_t out_count) {
+  init();
+  if (force_profile_ && !prime_bytes_.empty()) {
+    ent = Range7();
+    VoidWriteStream pvws;
+    BufferedStreamWriter<4 * KB> pdummy(&pvws);
+    for (uint8_t pb : prime_bytes_) {
+      uint32_t pc = reorder_[pb];
+      processByte<false>(pdummy, pc);
+      update(pc);
+    }
+  }
+  if (prefix_stream != nullptr && prefix_count > 0) {
+    BufferedStreamReader<4 * KB> psin(prefix_stream);
+    ent.initDecoder(psin);
+    for (uint64_t i = 0; i < prefix_count; ++i) {
+      size_t c = processByte<true>(psin);
+      update(c);
+    }
+  }
+  BufferedStreamReader<4 * KB> sin(in_stream);
+  BufferedStreamWriter<4 * KB> sout(out_stream);
+  ent.initDecoder(sin);
+  for (uint64_t i = 0; i < out_count; ++i) {
+    size_t c = processByte<true>(sin);
+    update(c);
+    sout.put(reorder_.Backward(c));
+  }
+  sout.flush();
+}
+
 }

@@ -411,6 +411,7 @@ namespace cm {
     uint64_t fast_bytes_;
 
     size_t mem_level_ = 0;
+    std::vector<uint8_t> prime_bytes_;
 
     HistoryType* out_history_ = nullptr;
 
@@ -430,6 +431,13 @@ namespace cm {
     void SetOutHistory(HistoryType* out_history) {
       out_history_ = out_history;
     }
+
+    void setPrimeBytes(const std::vector<uint8_t>& b) {
+      prime_bytes_ = b;
+    }
+    void compress_body(Stream* in_stream, Stream* out_stream, uint64_t max_count);
+    void decompress_body(Stream* prefix_stream, uint64_t prefix_count,
+                         Stream* in_stream, Stream* out_stream, uint64_t out_count);
 
     CM(const FrequencyCounter<256>& freq,
        uint32_t mem_level = 8,

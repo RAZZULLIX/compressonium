@@ -4,6 +4,7 @@
 #include <limits.h>
 using namespace std;
 #include "mcm084_par.hpp"
+#include "mcm_comm.hpp"
 #include "readalike_prepr/misc.h"
 #include "readalike_prepr/phda9_preprocess.h"
 #include "readalike_prepr/censblock_seite.h"
@@ -74,7 +75,7 @@ static string pre_dir() {
         "src/third_party/cmixneif/pre");
     return abs_path(d);
 }
-static bool encode_neif(const string& input, const string& output, uint32_t splits) {
+static bool encode_neif(const string& input, const string& output, uint32_t splits, int64_t primer_mb) {
     string pre = pre_dir();
     if (access((pre + "/cmix_stream").c_str(), X_OK) != 0) { cerr << "missing cmix_stream preprocessor: " << pre << "\n"; return false; }
     char tmpl[] = "/tmp/cmpneifXXXXXX";
@@ -98,7 +99,17 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
     comb.insert(comb.end(), side2.begin(), side2.end());
     uint64_t side_len = (uint64_t)side1.size() + side2.size();
     vector<uint8_t> payload;
-    if (!mcm084p::encode_parallel(comb, payload, splits)) return false;
+    bool comm_done = false;
+    if (splits > 1 && primer_mb != 0) {
+        if (mcmcomm::encode_comm(comb, payload, splits, primer_mb)) {
+            comm_done = true;
+        } else if (primer_mb > 0) {
+            cerr << "communicating split encode failed\n";
+            system(("rm -rf \"" + dir + "\"").c_str());
+            return false;
+        }
+    }
+    if (!comm_done && !mcm084p::encode_parallel(comb, payload, splits)) return false;
     vector<uint8_t> arc;
     arc.reserve(12 + payload.size());
     arc.insert(arc.end(), {'N','E','I','F'});
@@ -116,7 +127,11 @@ static bool decode_neif(const string& input, const string& output) {
     if (!get_u64(arc, p, side_len)) return false;
     vector<uint8_t> payload(arc.begin() + p, arc.end());
     vector<uint8_t> comb;
-    if (!mcm084p::decode_parallel(payload, comb)) { cerr << "MCM decode failed\n"; return false; }
+    if (mcmcomm::is_comm_payload(payload)) {
+        if (!mcmcomm::decode_comm(payload, comb)) { cerr << "communicating split decode failed\n"; return false; }
+    } else if (!mcm084p::decode_parallel(payload, comb)) {
+        cerr << "MCM decode failed\n"; return false;
+    }
     if (side_len > comb.size() || comb.size() - side_len < 2) { cerr << "bad side length\n"; return false; }
     size_t ready_len = comb.size() - (size_t)side_len;
     char tmpl[] = "/tmp/cmpneifdXXXXXX";
@@ -138,7 +153,9 @@ static bool decode_neif(const string& input, const string& output) {
 int main(int argc, char** argv) {
     vector<string> pos;
     uint32_t splits = mcm084p::splits_from_env(1);
+    int64_t primer_mb = -1; // <0: auto (communicating splits); 0: classic independent chunks
     bool splits_cli = false;
+    bool primer_cli = false;
     for (int i = 1; i < argc; ++i) {
         string a = argv[i];
         if (a == "--splits" || a == "-splits") {
@@ -158,21 +175,40 @@ int main(int argc, char** argv) {
             }
             splits = v;
             splits_cli = true;
+        } else if (a == "--primer-mb" || a == "-primer-mb") {
+            if (i + 1 >= argc) { cerr << "missing value for --primer-mb\n"; return 2; }
+            char* end = nullptr;
+            long long v = strtoll(argv[++i], &end, 10);
+            if (!end || *end || v < 0 || v > 100000) {
+                cerr << "invalid --primer-mb (expected 0..100000)\n";
+                return 2;
+            }
+            primer_mb = (int64_t)v;
+            primer_cli = true;
+        } else if (a.rfind("--primer-mb=", 0) == 0) {
+            char* end = nullptr;
+            long long v = strtoll(a.substr(12).c_str(), &end, 10);
+            if (!end || *end || v < 0 || v > 100000) {
+                cerr << "invalid --primer-mb (expected 0..100000)\n";
+                return 2;
+            }
+            primer_mb = (int64_t)v;
+            primer_cli = true;
         } else {
             pos.push_back(a);
         }
     }
     if (pos.size() != 3) {
-        cerr << "usage: compressonium.neif c [--splits N] in out | d in out\n";
+        cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] in out | d in out\n";
         return 2;
     }
     const string& cmd = pos[0];
     bool ok = false;
     if (cmd == "c" || cmd == "neif") {
-        ok = encode_neif(abs_path(pos[1]), pos[2], splits);
+        ok = encode_neif(abs_path(pos[1]), pos[2], splits, primer_mb);
     } else if (cmd == "d") {
-        if (splits_cli) {
-            cerr << "--splits is encode-only; decoder reads the split count from the archive\n";
+        if (splits_cli || primer_cli) {
+            cerr << "--splits/--primer-mb are encode-only; decoder reads the split count from the archive\n";
             return 2;
         }
         ok = decode_neif(abs_path(pos[1]), pos[2]);

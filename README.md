@@ -35,10 +35,11 @@ The fast path is a different animal: **160,759,570 bytes**, compressed in
 
 | Splits `N` | MCM payload | NEIF archive | Archive + assets | Ratio vs enwik9 | Encode | Decode | Helper RSS |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| **1 (default)** | 129,480,893 B | **129,480,905 B** | **130,435,989 B** | **12.948%** | 622.87 s* | **484.11 s*** | 6.3 GB |
-| 2 | 131,202,277 B | 131,202,289 B | 132,157,373 B | 13.120% | 455.96 s† | 350.10 s† | 12.6 GB |
-| 4 | 133,242,039 B | 133,242,051 B | 134,197,135 B | 13.324% | 149.20 s | 145.55 s | 25.2 GB |
-| 8 | 135,531,044 B | 135,531,056 B | 136,486,140 B | 13.553% | 89.65 s | 84.69 s | 50.4 GB |
+| **1 (default single stream)** | 129,480,893 B | **129,480,905 B** | **130,480,145 B** | **12.948%** | 622.87 s* | **484.11 s*** | 6.3 GB |
+| 2 (classic, `--primer-mb 0`) | 131,202,277 B | 131,202,289 B | 132,201,529 B | 13.120% | 455.96 s† | 350.10 s† | 12.6 GB |
+| **3 (communicating, default for N > 1)** | 130,139,260 B | **130,139,272 B** | **131,138,512 B** | **13.014%** | 366.67 s | **278.61 s** | ~17.5 GB |
+| 4 (classic) | 133,242,039 B | 133,242,051 B | 134,241,291 B | 13.324% | 149.20 s | 145.55 s | 25.2 GB |
+| 8 (classic) | 135,531,044 B | 135,531,056 B | 136,530,296 B | 13.553% | 89.65 s | 84.69 s | 50.4 GB |
 
 \* Split 1 (default, best compression): Encode is the MCM-stage measurement
 before huge-page integration; Decode is the MCM-stage measurement with huge
@@ -47,7 +48,9 @@ pages (`MADV_HUGEPAGE`); the NEIF wrapper adds preprocessing/inverse-chain time.
 inverse chain included). Splits 4/8 are MCM-stage measurements on the full
 806,500,554 B combined stream; add preprocessing/inverse-chain time for the full
 wrapper. All four splits were exercised on the full combined stream; splits
-1/2/4/8 were also verified on fixed slices.
+1/2/4/8 were also verified on fixed slices. With the current helper and huge
+pages, the same classic split-2 archive decodes full-pipeline in **257.05 s**;
+that is the speed reference for the communicating-split rows below.
 
 **Fast path** (`compressonium c`, separate libbsc BWT codec): **160,759,570 B**
 archive, 791,935 B assets, 161,551,505 B total, 38.58 s encode, 12.86 s decode.
@@ -75,10 +78,13 @@ Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 
 
 > **2026-12-25 extension:** the max backend now defaults to **split 1** (single
 > core, best compression) and accepts an optional encoder-side `--splits N`
-> argument (the decoder reads `N` from the archive). MCM's multi-GB hash tables
-> now request transparent huge pages (`mmap` + `MADV_HUGEPAGE`). The baseline
-> measurements above remain the `3b220e3` reference; see the split and huge-page
-> tables below.
+> argument (the decoder reads `N` from the archive). For `N > 1` the default
+> is the **communicating split** codec (shared dictionary + shared primer);
+> split 3 lands at 130,139,272 B / 278.61 s decode. MCM's multi-GB hash tables
+> request transparent huge pages (`mmap` + `MADV_HUGEPAGE`), and the current
+> helper adds aligned buffers and a huge-page malloc tunable launch, cutting
+> split-2 decode from 350.10 s to 257.05 s. The baseline measurements above
+> remain the `3b220e3` reference; see the split and huge-page tables below.
 
 | Metric | Baseline split-2 max path (`enwik9`) |
 |---|---:|
@@ -167,6 +173,12 @@ payload stores the stream count and each stream length, and the decoder
 launches that many helpers. Existing two-stream archives decode
 unchanged.
 
+For `N > 1`, the default encode path uses the **communicating split** codec
+described below. `--primer-mb 0` restores the classic independent chunk layout;
+`--primer-mb MB` chooses an explicit shared-primer budget (values above the
+default use more decode time for a smaller archive). The decoder detects the
+payload format from its magic and never takes a split or primer option.
+
 `-x11` selects the max context-mixing profile with memory level 11 (~4 GB hash
 table plus model state; measured helper RSS ≈6.3 GB). The text profile uses 13
 layer-0 context inputs:
@@ -206,6 +218,16 @@ transparent-hugepage path via `glibc.malloc.hugetlb=1` on the baseline helper;
 the slice rows were measured with the rebuilt source (`mmap` + `MADV_HUGEPAGE`)
 and no environment tunable.
 
+The current helper adds cache/TLB-aligned buffers (`CyclicBuffer.hpp`),
+batched mixer updates (`Mixer.hpp`), and a `glibc.malloc.hugetlb=1` launch
+wrapper in `mcm084_par.hpp`. On the same 64 MiB decode slice this helper takes
+**34.22 s** (down from 42.43 s, −19.4% wall, helper RSS 5.78 GB vs 6.33 GB);
+the 16 MiB slice drops from 11.59 s to 9.93 s. A full single-core unsplit
+decode with this helper completed in **8:36.09** wall including the complete
+inverse chain while three other workers were active (4.6 GB of competing
+decodes), and **8:04.11** for the MCM stage alone before the latest helper
+changes. Both are under the 600 s budget.
+
 #### Split scaling — fixed 64 MiB slice
 
 Input slice: 67,108,864 bytes from the production combined stream. All rows
@@ -221,6 +243,64 @@ were verified. Times are wall seconds for the MCM payload only
 
 Full-enwik9 split scaling is the first table under **At a glance** above. The
 64 MiB slice table above gives the same split ladder on a fixed smaller input.
+
+#### Communicating splits
+
+For `N > 1`, `--primer-mb 0` selects the classic layout (independent equal
+chunks). The default automatically enables the communicating codec
+(`src/mcm_comm.hpp`). Given the combined stream `S` of length `L`:
+
+```text
+S = A0 | T | C1 | ... | C_{N-1}
+```
+
+`T` is a shared primer of `W` bytes; `A0` and `C1..C_{N-1}` are equal chunks of
+the remaining stream. The wrapper computes one shared word-code dictionary from
+`S` and externalizes its binary header `H` once:
+
+1. Chunk 0 is filtered as `F(T || A0)` and compressed by a CM body primed with
+   `H` (the dictionary header itself is compressed as its own primed body).
+2. Chunk `i > 0` is filtered as `F(C_i)` and compressed by a CM body primed
+   with `H + F(T)`.
+3. On decode, worker 0 decodes `F(T)` and `F(A0)` from archive 0. Every other
+   worker reads archive 0 directly and decodes the same `F(T)` prefix through
+   its own CM model, then switches to its own archive. Workers do not share a
+   lockstep loop and do not wait for each other; the common prefix effectively
+   costs one extra small chunk of decode work per worker.
+
+The primer replayed by each worker is raw stream context, so it is
+filtered like the chunk. The default automatic budget targets a constant
+per-worker raw workload of `0.52 * L` (about 4% above the classic two-stream
+work per worker): for split 3 that selects about 215 MiB of primer; for split
+4 about 290 MiB; for split 8 about 364 MiB. `--primer-mb MB` overrides it;
+`--primer-mb 0` disables communicating splits. The decoder reads the format
+from the `CMS1` payload magic and needs no options.
+
+Because primer bytes must be replayed by every worker, the communicating
+archive cannot be byte-identical to split 1: the remaining gap is the
+warm-up/state difference not paid for in the primer. At the speed target the
+default split 3 archive is within **0.5%** of split 1 while decoding at roughly
+the split-2 speed. Raising `--primer-mb` shrinks the gap monotonically at the
+cost of linear decode time; lowering it buys speed back.
+
+Full-enwik9 measurements (all exact, full pipeline; classic split-2 reference
+uses the current helper at 257.05 s):
+
+| Configuration | Archive | Gap vs split 1 | Encode | Decode | vs split-2 speed |
+|---|---:|---:|---:|---:|---:|
+| Split 1 (best ratio) | 129,480,905 B | — | 622.87 s* | 484.11 s* | — |
+| Classic split 2, current helper | 131,202,289 B | +1,721,384 B | 455.96 s† | 257.05 s | 0% |
+| **Split 3, default communicating** (`--splits 3`) | **130,139,272 B** | **+658,367 B (+0.51%)** | 366.67 s | **278.61 s** | **+8.4%** |
+| Split 3, `--primer-mb 224` | 130,128,154 B | +647,249 B (+0.50%) | 372.47 s | 282.91 s | +10.1% |
+
+The default split 3 row is the tradeoff landed for the 10-minute budget:
+single-core split 1 remains the ratio winner, classic split 2 remains the fast
+parallel layout, and communicating split 3 closes **62%** of the split-1 ratio
+gap at only **+8.4%** decode time versus classic split 2. The residual 0.51%
+gap is structural (each independent worker only sees the shared primer, not
+the full preceding stream); making it zero requires replaying a much larger
+context per worker, which moves decode time linearly toward split-1 decode.
+The codec exposes that trade directly through `--primer-mb`.
 
 ### 3. Container and inverse chain
 
@@ -382,8 +462,12 @@ environment overrides.
 
 # Explicit encoder split count (decoder reads N from the archive)
 ./build/compressonium.neif c --splits 1 /path/to/enwik9 archive-1.neif
-./build/compressonium.neif c --splits 4 /path/to/enwik9 archive-4.neif
-./build/compressonium.neif d archive-4.neif restored.enwik9
+./build/compressonium.neif c --splits 3 /path/to/enwik9 archive-3.neif
+./build/compressonium.neif d archive-3.neif restored.enwik9
+
+# Communicating split is the default for N > 1; tune its primer explicitly
+./build/compressonium.neif c --splits 3 --primer-mb 224 /path/to/enwik9 archive-3-224.neif
+./build/compressonium.neif c --splits 3 --primer-mb 0 /path/to/enwik9 archive-3-classic.neif
 # COMPRESSONIUM_SPLITS=8 can also set the encode default
 
 cmp /path/to/enwik9 restored.enwik9

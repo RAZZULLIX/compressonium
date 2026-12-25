@@ -28,6 +28,9 @@
 #include <algorithm>
 #include <cassert>
 #include <memory>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 #include "Util.hpp"
 
@@ -35,8 +38,10 @@ template <typename T>
 class CyclicBuffer {
 protected:
   size_t pos_ = 0, mask_ = 0, alloc_size_ = 0;
-  std::unique_ptr<T[]> storage_;
-  T *data_;
+  T* storage_ = nullptr;
+  size_t alloc_bytes_ = 0;
+  bool mapped_ = false;
+  T *data_ = nullptr;
 public:
 
   ALWAYS_INLINE size_t Pos() const { return pos_; }
@@ -83,7 +88,19 @@ public:
   virtual void release() {
     pos_ = alloc_size_ = 0;
     mask_ = static_cast<size_t>(-1);
-    storage_.reset();
+    if (storage_ != nullptr) {
+#if defined(__linux__)
+      if (mapped_) {
+        ::munmap(storage_, alloc_bytes_);
+      } else
+#endif
+      {
+        delete[] storage_;
+      }
+    }
+    storage_ = nullptr;
+    alloc_bytes_ = 0;
+    mapped_ = false;
     data_ = nullptr;
   }
   void Fill(T d) {
@@ -104,11 +121,36 @@ public:
   void Resize(size_t new_size, size_t padding = sizeof(uint32_t)) {
     // Ensure power of 2.
     assert((new_size & (new_size - 1)) == 0);
-    storage_.release();
+    release();
     mask_ = new_size - 1;
     alloc_size_ = new_size + padding * 2;
-    storage_.reset(new T[alloc_size_]());
-    data_ = storage_.get() + padding;
+    alloc_bytes_ = alloc_size_ * sizeof(T);
+    mapped_ = false;
+#if defined(__linux__)
+    if (alloc_bytes_ >= 2 * MB) {
+      const size_t kAlign = 2 * 1024 * 1024;
+      const size_t len = (alloc_bytes_ + kAlign - 1) & ~(kAlign - 1);
+      const size_t reserve = len + kAlign;
+      void* raw = ::mmap(nullptr, reserve, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (raw != MAP_FAILED) {
+        uintptr_t base = reinterpret_cast<uintptr_t>(raw);
+        uintptr_t start = (base + kAlign - 1) & ~static_cast<uintptr_t>(kAlign - 1);
+        if (start > base) ::munmap(raw, start - base);
+        uintptr_t end = base + reserve;
+        uintptr_t astart = start + len;
+        if (astart < end) ::munmap(reinterpret_cast<void*>(astart), end - astart);
+        (void)::madvise(reinterpret_cast<void*>(start), len, MADV_HUGEPAGE);
+        storage_ = reinterpret_cast<T*>(start);
+        alloc_bytes_ = len;
+        mapped_ = true;
+      }
+    }
+#endif
+    if (!mapped_) {
+      storage_ = new T[alloc_size_]();
+    }
+    data_ = storage_ + padding;
     Restart();
   }
 };

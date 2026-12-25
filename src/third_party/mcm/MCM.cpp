@@ -41,6 +41,7 @@
 #include "Tests.hpp"
 #include "TurboCM.hpp"
 #include "X86Binary.hpp"
+#include "mcm_extra.hpp"
 
 static constexpr bool kReleaseBuild = false;
 
@@ -272,6 +273,8 @@ public:
 
 extern void RunBenchmarks();
 int main(int argc, char* argv[]) {
+  int extra_rc = mcm_extra_main(argc, argv);
+  if (extra_rc != 1000) return extra_rc;
   if (!kReleaseBuild) {
     RunAllTests();
   }
