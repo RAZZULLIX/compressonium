@@ -33,17 +33,24 @@ The fast path is a different animal: **160,759,570 bytes**, compressed in
 
 ## At a glance
 
-| Route | Archive | Decompressor assets | Archive + assets | Encode | Decode | Exact |
-|---|---:|---:|---:|---:|---:|---|
-| **Max (default, split 1)** — `compressonium.neif` | **129,480,905 B** | 955,084 B | **130,435,989 B** | 622.87 s* | **484.11 s*** | yes |
-| **Max baseline (split 2)** — `3b220e3` | 131,202,289 B | 299,988 B | 131,502,277 B | 455.96 s | 350.10 s | yes |
-| **Fast** — `compressonium c` | **160,759,570 B** | 791,935 B | **161,551,505 B** | 38.58 s | **12.86 s** | yes |
+| Splits `N` | MCM payload | NEIF archive | Archive + assets | Ratio vs enwik9 | Encode | Decode | Helper RSS | Exact |
+|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **1 (default)** | 129,480,893 B | **129,480,905 B** | **130,435,989 B** | **12.948%** | 622.87 s* | **484.11 s*** | 6.3 GB | yes |
+| 2 | 131,202,277 B | 131,202,289 B | 132,157,373 B | 13.120% | 455.96 s† | 350.10 s† | 12.6 GB | yes |
+| 4 | 133,242,039 B | 133,242,051 B | 134,197,135 B | 13.324% | 149.20 s | 145.55 s | 25.2 GB | yes |
+| 8 | 135,531,044 B | 135,531,056 B | 136,486,140 B | 13.553% | 89.65 s | 84.69 s | 50.4 GB | yes |
 
-\* Default single-stream max path: archive and full-stream round-trip are exact;
-Encode is the MCM-stage measurement before huge-page integration, and Decode is
-the MCM-stage measurement with huge pages (`MADV_HUGEPAGE`). The NEIF wrapper's
-preprocessing and inverse-chain add wall time on top of the MCM stage. The
-split-2 baseline row is the committed full-pipeline reference (`3b220e3`).
+\* Split 1 (default, best compression): Encode is the MCM-stage measurement
+before huge-page integration; Decode is the MCM-stage measurement with huge
+pages (`MADV_HUGEPAGE`); the NEIF wrapper adds preprocessing/inverse-chain time.
+† Split 2 is the committed baseline full pipeline (`3b220e3`, preprocessing and
+inverse chain included). Splits 4/8 are MCM-stage measurements on the full
+806,500,554 B combined stream; add preprocessing/inverse-chain time for the full
+wrapper. All four splits round-trip byte-exactly at the MCM layer, and splits
+1/2/4/8 were additionally verified on fixed slices.
+
+**Fast path** (`compressonium c`, separate libbsc BWT codec): **160,759,570 B**
+archive, 791,935 B assets, 161,551,505 B total, 38.58 s encode, 12.86 s decode.
 
 Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux x86-64.
 
@@ -195,27 +202,8 @@ round-trip byte-exactly. Times are wall seconds for the MCM payload only
 | 4 | 12,932,428 B | 19.271% | 15.14 s | 14.76 s | 25.2 GB |
 | 8 | 13,334,829 B | 19.870% | 16.51 s | 12.34 s | 50.4 GB |
 
-#### Full enwik9 combined stream
-
-The combined stream is 806,500,554 bytes; adding the 12-byte `NEIF` prefix
-gives the full archive size. `n=4` and `n=8` were measured end-to-end at the
-MCM layer on the full combined stream with the rebuilt helper; the combined
-stream matched byte-for-byte after decode.
-
-| Splits `N` | MCM payload | NEIF archive | Ratio vs enwik9 | MCM encode | MCM decode | Helper RSS |
-|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 129,480,893 B | 129,480,905 B | 12.948% | 622.87 s* | 484.11 s* | 6.3 GB |
-| 2 | 131,202,277 B | **131,202,289 B** | **13.120%** | 455.96 s† | 350.10 s† | 12.6 GB |
-| 4 | 133,242,039 B | 133,242,051 B | 13.324% | 149.20 s | 145.55 s | 25.2 GB |
-| 8 | 135,531,044 B | 135,531,056 B | 13.553% | 89.65 s | 84.69 s | 50.4 GB |
-
-\* Single-stream full-stream values from the single-core baseline/THP tests.
-† Split-2 row is the committed baseline full pipeline (preprocessing and
-inverse chain included); its MCM payload size is the sum of its two streams.
-For splits 4/8, add the NEIF preprocessing and inverse-chain time to obtain the
-full pipeline wall time. All rows preserve the exact enwik9 content: split 2
-was verified end-to-end on enwik9, and splits 1/4/8 round-tripped the full
-combined stream exactly (plus 64 MiB slice verification for all four splits).
+Full-enwik9 split scaling is the first table under **At a glance** above. The
+64 MiB slice table above gives the same split ladder on a fixed smaller input.
 
 ### 3. Container and inverse chain
 
