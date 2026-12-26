@@ -49,6 +49,7 @@ enum CompLevel {
   kCompLevelHigh,
   kCompLevelMax,
   kCompLevelSimple,
+  kCompLevelQz,
 };
 std::ostream& operator<<(std::ostream& os, CompLevel comp_level);
 

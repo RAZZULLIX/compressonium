@@ -101,6 +101,7 @@ public:
     kTypeCMMax,
     kTypeCMSimple,
     kTypeDMC,
+    kTypeCMQz,
   };
 
   class Factory {

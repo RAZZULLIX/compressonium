@@ -31,6 +31,7 @@ class WordModel {
 public:
   // Hashes.
   uint64_t prev;
+  uint64_t prev2 = 0;
   uint64_t h1, h2;
 
   // UTF decoder.
@@ -144,6 +145,7 @@ public:
 
     len = 0;
     prev = 0;
+    prev2 = 0;
     reset();
     decoder.init();
   }
@@ -162,6 +164,10 @@ public:
 
   ALWAYS_INLINE uint32_t getPrevHash() const {
     return prev;
+  }
+
+  ALWAYS_INLINE uint32_t getPrev2Hash() const {
+    return static_cast<uint32_t>(prev2);
   }
 
   ALWAYS_INLINE uint32_t getMixedHash() const {
@@ -188,6 +194,7 @@ public:
       h2 = h1 * 24;
       len += len < 16;
     } else if (len) {
+      prev2 = prev;
       prev = rotate_left(getHash() * 21, 14);
       reset();
       return true;

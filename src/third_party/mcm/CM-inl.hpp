@@ -112,6 +112,25 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
     text_match_profile_.SetMinLZPLen(text_min_lzp_len);
 
   }
+  // QZip-style text context profile: replace the three sparse contexts
+  // with order-2 indirect, word skip-bigram, and previous-word+order-2 contexts.
+  if (kInputs == 13 && !body_tuned_ && qz_text_ext_) {
+    auto swap_qz_text = [](CMProfile& p) {
+      p.DisableModel(kModelSparse2);
+      p.EnableModel(kModelQzInd1);
+      p.DisableModel(kModelSparse3);
+      p.EnableModel(kModelQzWordSkip);
+      p.DisableModel(kModelSparse4);
+      p.EnableModel(kModelQzW1O2);
+    };
+    swap_qz_text(text_profile_);
+    swap_qz_text(text_match_profile_);
+  }
+  qz_ctx_valid_ = false;
+  qz_ind_on_ = text_profile_.ModelEnabled(kModelQzInd1) || text_match_profile_.ModelEnabled(kModelQzInd1);
+  if (qz_ind_on_) {
+    memset(qz_ind1_, 0, sizeof(qz_ind1_));
+  }
   // Binary model.
   size_t binary_mm_order = 6;
   {

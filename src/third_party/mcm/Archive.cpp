@@ -74,6 +74,7 @@ Archive::Algorithm::Algorithm(const CompressionOptions& options, Detector::Profi
     case kCompLevelHigh: algorithm_ = Compressor::kTypeCMHigh; break;
     case kCompLevelMax: algorithm_ = Compressor::kTypeCMMax; break;
     case kCompLevelSimple: algorithm_ = Compressor::kTypeCMSimple; break;
+    case kCompLevelQz: algorithm_ = Compressor::kTypeCMQz; break;
     }
   }
   switch (profile) {
@@ -123,6 +124,11 @@ Compressor* Archive::Algorithm::CreateCompressor(const FrequencyCounter<256>& fr
   case Compressor::kTypeCMHigh: return new cm::CM<10, /*sse*/false>(freq, mem_usage_, lzp_enabled_, profile_);
   case Compressor::kTypeCMMax: return new cm::CM<13, /*sse*/true>(freq, mem_usage_, lzp_enabled_, profile_);
   case Compressor::kTypeCMSimple: return new cm::CM<6, false>(freq, mem_usage_, lzp_enabled_, Detector::kProfileSimple);
+  case Compressor::kTypeCMQz: {
+    auto* c = new cm::CM<13, /*sse*/true>(freq, mem_usage_, lzp_enabled_, profile_);
+    c->qz_text_ext_ = true;
+    return c;
+  }
   }
   return nullptr;
 }
@@ -152,6 +158,7 @@ std::ostream& operator<<(std::ostream& os, CompLevel comp_level) {
   case kCompLevelHigh: return os << "high";
   case kCompLevelMax: return os << "max";
   case kCompLevelSimple: return os << "simple";
+  case kCompLevelQz: return os << "qz";
   }
   return os << "unknown";
 }

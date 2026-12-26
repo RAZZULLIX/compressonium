@@ -87,6 +87,10 @@ namespace cm {
     kModelInterval3,
     kModelSpecialChar,
 
+    kModelQzWordSkip,
+    kModelQzInd1,
+    kModelQzW1O2,
+
     kModelCount,
   };
 
@@ -104,6 +108,11 @@ namespace cm {
 
     ALWAYS_INLINE void EnableModel(ModelType model) {
       enabled_models_ |= 1 << static_cast<size_t>(model);
+      CalculateMaxOrder();
+    }
+
+    ALWAYS_INLINE void DisableModel(ModelType model) {
+      enabled_models_ &= ~(uint64_t(1) << static_cast<size_t>(model));
       CalculateMaxOrder();
     }
 
@@ -346,6 +355,7 @@ namespace cm {
     // If force profile is true then we dont use a detector.
     bool force_profile_;
     bool body_tuned_ = false;
+    bool qz_text_ext_ = false;
     uint32_t markup_depth_ = 0;
 
     // CM profiles.
@@ -354,6 +364,12 @@ namespace cm {
     CMProfile binary_profile_;
     CMProfile binary_match_profile_;
     CMProfile simple_profile_;
+
+    // QZip-style text contexts: order-2 indirect follower table + skip-bigram word contexts.
+    bool qz_ind_on_ = false;
+    bool qz_ctx_valid_ = false;
+    uint32_t qz_ctx_idx_[3] = {};
+    uint16_t qz_ind1_[65536] = {};
 
     // Current (active) profile.
     CMProfile cur_profile_;
@@ -860,6 +876,30 @@ namespace cm {
         auto hash = bracket_.GetHash();
         *(ctx_ptr++) = HashLookup(hashify(hash + 82123123 * 9) + 0x20019412, false);
       }
+      if (cur.ModelEnabled(kModelQzWordSkip, enabled)) {
+        // current word + word two back (skip-bigram)
+        if (qz_ind_on_ && qz_ctx_valid_) {
+          *(ctx_ptr++) = qz_ctx_idx_[0];
+        } else {
+          *(ctx_ptr++) = HashLookup(HashFunc(word_model_.getHash(), word_model_.getPrev2Hash() + 0x0BADF00D), true);
+        }
+      }
+      if (cur.ModelEnabled(kModelQzInd1, enabled)) {
+        // indirect: last byte + the two bytes that followed previous occurrences of this order-2 context
+        if (qz_ind_on_ && qz_ctx_valid_) {
+          *(ctx_ptr++) = qz_ctx_idx_[1];
+        } else {
+          *(ctx_ptr++) = HashLookup(HashFunc((p0 << 16) | qz_ind1_[last_bytes_ & 0xFFFF], 0x3779B97F), true);
+        }
+      }
+      if (cur.ModelEnabled(kModelQzW1O2, enabled)) {
+        // previous word + order 2
+        if (qz_ind_on_ && qz_ctx_valid_) {
+          *(ctx_ptr++) = qz_ctx_idx_[2];
+        } else {
+          *(ctx_ptr++) = HashLookup(HashFunc(last_bytes_ & 0xFFFF, word_model_.getPrevHash() * 7 + 0x6A09E667), true);
+        }
+      }
     }
 
     // Optimal leaf algorithm.
@@ -1187,7 +1227,19 @@ namespace cm {
       interval_model_ = (interval_model_ << 4) | current_interval_map_[c];
       interval_model2_ = (interval_model2_ << 4) | current_interval_map2_[c];
       small_interval_model_ = (small_interval_model_ * 8) + current_small_interval_map_[c];
+      if (qz_ind_on_) {
+        // Order-2 context (the two bytes before c) -> append c to its follower history.
+        uint16_t& slot = qz_ind1_[last_bytes_ & 0xFFFF];
+        slot = static_cast<uint16_t>((slot << 8) | static_cast<uint8_t>(c));
+      }
       last_bytes_ = (last_bytes_ << 8) | static_cast<uint8_t>(c);
+      if (qz_ind_on_) {
+        const uint32_t p0n = static_cast<uint8_t>(last_bytes_);
+        qz_ctx_idx_[0] = HashLookup(HashFunc(word_model_.getHash(), word_model_.getPrev2Hash() + 0x0BADF00D), true);
+        qz_ctx_idx_[1] = HashLookup(HashFunc((p0n << 16) | qz_ind1_[last_bytes_ & 0xFFFF], 0x3779B97F), true);
+        qz_ctx_idx_[2] = HashLookup(HashFunc(last_bytes_ & 0xFFFF, word_model_.getPrevHash() * 7 + 0x6A09E667), true);
+        qz_ctx_valid_ = true;
+      }
       bracket_.Update(c);
       special_char_model_.Update(c);
     }
