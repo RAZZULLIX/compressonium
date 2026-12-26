@@ -67,6 +67,17 @@ Before touching code or launching a test, answer these six questions:
    representative stratum, or a structural change with a credible path to
    multiple megabytes on full enwik9.
 
+## Timing definition
+
+**Encode** means full end-to-end wall time from the raw 1,000,000,000-byte
+enwik9 input to the final maximum-compression archive, including all
+preprocessing, compression, and container assembly. **Decode** means full
+end-to-end wall time from that maximum-compression archive back to the exact
+1,000,000,000-byte output, including all decompression, inverse preprocessing,
+postprocessing, and assembly. Stage-only measurements (for example MCM helper
+time or preprocessing time) must be reported explicitly as stage times, never
+as Encode or Decode.
+
 ## Experiment protocol
 
 1. **Log first.** Write the arm and hypothesis in

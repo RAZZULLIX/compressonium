@@ -45,6 +45,23 @@ section below.
 > benchmark target that drove the work — **≤110 MB archive and ≤600 s decode**
 > — is still open; the current plateau is documented honestly below.
 
+## Timing convention
+
+From now on, **Encode** and **Decode** in this repository mean the complete
+end-to-end wall-clock time:
+
+- **Encode** — time from the uncompressed **1,000,000,000-byte enwik9 input** to
+  the final **maximum-compression archive**. This includes every preprocessing,
+  compression, dictionary, and container/wrapper step.
+- **Decode** — time from the **maximum-compression archive** back to the
+  restored **1,000,000,000-byte enwik9 output**. This includes every model
+  decompression, inverse preprocessing, postprocessing, and assembly step.
+
+Partial timings — preprocessing only, MCM helper stage only, inverse chain
+only, postprocess only, or any other single stage — are **not** Encode or
+Decode and must be labeled explicitly as a stage time. Every Encode/Decode
+number in the tables below follows this full-pipeline definition.
+
 ## At a glance
 
 Latest full-enwik9 measurements on the current build, 1,000,000,000 bytes each,
