@@ -152,7 +152,8 @@ static inline int mcm_dictunfilter(const char* header_path, const char* body_pat
 }
 
 static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& prime,
-                                                bool tuned = false) {
+                                                bool tuned = false,
+                                                bool qz = false) {
   FrequencyCounter<256> freq;
   uint32_t mem_level = 12;
   if (const char* ml = getenv("MCM_BODY_MEM_LEVEL")) {
@@ -165,11 +166,15 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
   cm->setOpts(opts);
   cm->setPrimeBytes(prime);
   cm->setBodyTuned(tuned);
+  if (qz) {
+    cm->qz_text_ext_ = true;
+    cm->sse3_blend_ = 8;
+  }
   return cm;
 }
 
 static inline int mcm_bodyenc(const char* prime_path, const char* input, const char* output,
-                              bool tuned = false) {
+                              bool tuned = false, bool qz = false) {
   std::vector<uint8_t> prime;
   if (std::strcmp(prime_path, "-") != 0 && !mcm_read_file(prime_path, prime)) return 1;
   FILE* fi = fopen(input, "rb");
@@ -178,7 +183,7 @@ static inline int mcm_bodyenc(const char* prime_path, const char* input, const c
   if (!fo) { fclose(fi); return 1; }
   MCMFileReadStream in(fi);
   MCMFileWriteStream out(fo);
-  cm::CM<13, true>* cm = mcm_make_body_cm(prime, tuned);
+  cm::CM<13, true>* cm = mcm_make_body_cm(prime, tuned, qz);
   cm->compress_body(&in, &out, UINT64_MAX);
   delete cm;
   fclose(fi);
@@ -188,7 +193,7 @@ static inline int mcm_bodyenc(const char* prime_path, const char* input, const c
 
 static inline int mcm_bodydec(const char* prime_path, const char* prev_path, uint64_t prefix_count,
                               const char* input, const char* output, uint64_t out_count,
-                              bool tuned = false) {
+                              bool tuned = false, bool qz = false) {
   std::vector<uint8_t> prime;
   if (std::strcmp(prime_path, "-") != 0 && !mcm_read_file(prime_path, prime)) return 1;
   FILE* fp = nullptr;
@@ -203,7 +208,7 @@ static inline int mcm_bodydec(const char* prime_path, const char* prev_path, uin
   MCMFileReadStream* pstream = fp ? new MCMFileReadStream(fp) : nullptr;
   MCMFileReadStream in(fi);
   MCMFileWriteStream out(fo);
-  cm::CM<13, true>* cm = mcm_make_body_cm(prime, tuned);
+  cm::CM<13, true>* cm = mcm_make_body_cm(prime, tuned, qz);
   cm->decompress_body(pstream, prefix_count, &in, &out, out_count);
   delete cm;
   delete pstream;
@@ -589,8 +594,9 @@ static inline int mcm_extra_main(int argc, char** argv) {
   if (mode == "dictunfilter" && argc == 5) {
     return mcm_dictunfilter(argv[2], argv[3], argv[4]);
   }
-  if ((mode == "bodyenc" || mode == "bodyenc_tuned") && argc == 5) {
-    return mcm_bodyenc(argv[2], argv[3], argv[4], mode == "bodyenc_tuned");
+  if ((mode == "bodyenc" || mode == "bodyenc_tuned" || mode == "bodyenc_qz") && argc == 5) {
+    return mcm_bodyenc(argv[2], argv[3], argv[4], mode == "bodyenc_tuned",
+                       mode == "bodyenc_qz");
   }
   if (mode == "bodyenc_tuned_fork" && argc >= 6) {
     return mcm_bodyenc_fork_tuned(argc, argv);
@@ -615,14 +621,14 @@ static inline int mcm_extra_main(int argc, char** argv) {
     return mcm_bodydec_chain_tuned(argv[2], argv[3], c1, argv[5], c2,
                                    argv[7], argv[8], oc);
   }
-  if ((mode == "bodydec" || mode == "bodydec_tuned") && argc == 8) {
+  if ((mode == "bodydec" || mode == "bodydec_tuned" || mode == "bodydec_qz") && argc == 8) {
     char* end = nullptr;
     unsigned long long pc = strtoull(argv[4], &end, 10);
     if (!end || *end) return 2;
     unsigned long long oc = strtoull(argv[7], &end, 10);
     if (!end || *end) return 2;
     return mcm_bodydec(argv[2], argv[3], pc, argv[5], argv[6], oc,
-                       mode == "bodydec_tuned");
+                       mode == "bodydec_tuned", mode == "bodydec_qz");
   }
   return 1000;
 }

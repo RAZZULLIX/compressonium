@@ -858,11 +858,14 @@ static inline bool decode_comm4(const vector<uint8_t>& payload, vector<uint8_t>&
 }
 
 static constexpr uint8_t kMagicWRS1[4] = {0x57u, 0x52u, 0x53u, 0x31u}; // "WRS1"
+static constexpr uint8_t kMagicWRS2[4] = {0x57u, 0x52u, 0x53u, 0x32u}; // "WRS2"
 static constexpr uint8_t kMagicCWR1[4] = {0x43u, 0x57u, 0x52u, 0x31u}; // "CWR1"
 
 static inline bool is_wrt_payload(const vector<uint8_t>& payload) {
     return payload.size() >= 16 &&
-           (memcmp(payload.data(), kMagicWRS1, 4) == 0 || memcmp(payload.data(), kMagicCWR1, 4) == 0);
+           (memcmp(payload.data(), kMagicWRS1, 4) == 0 ||
+            memcmp(payload.data(), kMagicWRS2, 4) == 0 ||
+            memcmp(payload.data(), kMagicCWR1, 4) == 0);
 }
 
 static inline bool encode_wrt_single(const vector<uint8_t>& stream, vector<uint8_t>& payload) {
@@ -875,12 +878,12 @@ static inline bool encode_wrt_single(const vector<uint8_t>& stream, vector<uint8
     auto H = [&](const string& f) { return dir + "/" + f; };
     if (!write_slice(H("in.bin"), stream, 0, stream.size())) { cleanup(); return false; }
     string helper = helper_path();
-    if (!run_helper(helper, dir, {"bodyenc", "-", "in.bin", "out.arc"})) { cleanup(); return false; }
+    if (!run_helper(helper, dir, {"bodyenc_qz", "-", "in.bin", "out.arc"})) { cleanup(); return false; }
     vector<uint8_t> arc;
     if (!read_file_vec(H("out.arc"), arc) || arc.empty()) { cleanup(); return false; }
     payload.clear();
     payload.reserve(12 + arc.size());
-    for (int i = 0; i < 4; ++i) payload.push_back(kMagicWRS1[i]);
+    for (int i = 0; i < 4; ++i) payload.push_back(kMagicWRS2[i]);
     put_u64(payload, (uint64_t)stream.size());
     payload.insert(payload.end(), arc.begin(), arc.end());
     cleanup();
@@ -888,7 +891,10 @@ static inline bool encode_wrt_single(const vector<uint8_t>& stream, vector<uint8
 }
 
 static inline bool decode_wrt_single(const vector<uint8_t>& payload, vector<uint8_t>& out) {
-    if (payload.size() < 12 || memcmp(payload.data(), kMagicWRS1, 4) != 0) return false;
+    if (payload.size() < 12) return false;
+    const bool is_wrs1 = memcmp(payload.data(), kMagicWRS1, 4) == 0;
+    const bool is_wrs2 = memcmp(payload.data(), kMagicWRS2, 4) == 0;
+    if (!is_wrs1 && !is_wrs2) return false;
     size_t p = 4;
     uint64_t raw_len = 0;
     if (!get_u64(payload, p, raw_len) || raw_len == 0 || raw_len > (1ull << 40)) return false;
@@ -902,7 +908,8 @@ static inline bool decode_wrt_single(const vector<uint8_t>& payload, vector<uint
     auto H = [&](const string& f) { return dir + "/" + f; };
     if (!write_slice(H("in.arc"), arc, 0, arc.size())) { cleanup(); return false; }
     string helper = helper_path();
-    if (!run_helper(helper, dir, {"bodydec", "-", "-", "0", "in.arc", "out.raw", to_string(raw_len)})) { cleanup(); return false; }
+    const char* dec_mode = is_wrs2 ? "bodydec_qz" : "bodydec";
+    if (!run_helper(helper, dir, {dec_mode, "-", "-", "0", "in.arc", "out.raw", to_string(raw_len)})) { cleanup(); return false; }
     if (!read_file_vec(H("out.raw"), out)) { cleanup(); return false; }
     cleanup();
     return out.size() == raw_len;
@@ -1061,7 +1068,8 @@ static inline bool decode_comm_raw(const vector<uint8_t>& payload, vector<uint8_
 
 static inline bool decode_wrt_payload(const vector<uint8_t>& payload, vector<uint8_t>& out) {
     if (payload.size() < 16) return false;
-    if (memcmp(payload.data(), kMagicWRS1, 4) == 0) return decode_wrt_single(payload, out);
+    if (memcmp(payload.data(), kMagicWRS1, 4) == 0 ||
+        memcmp(payload.data(), kMagicWRS2, 4) == 0) return decode_wrt_single(payload, out);
     if (memcmp(payload.data(), kMagicCWR1, 4) == 0) return decode_comm_raw(payload, out);
     return false;
 }

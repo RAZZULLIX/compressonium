@@ -12,9 +12,11 @@ Encode/Decode numbers are full-pipeline times. Every version round-trips exact.
 | Version | Commit | Configuration | Archive (B) | Delta vs v1 | Encode | Decode | Peak RSS enc / dec |
 |---|---|---|---:|---:|---:|---:|---:|
 | v1 | `f08a9db` | Qz profile, `-q11` (mem 11), SSE blend 14 | 128,299,803 | — | 420.36 s (7:00.36) | 413.83 s (6:53.83) | 6.28 / 6.27 GB |
-| v2 (default baseline) | this commit | Qz profile, `-q12` (mem 12), SSE blend 8, encode-side bit prefetch | **128,011,121** | **-288,682 B (-0.225%)** | **415.52 s (6:55.52)** | **408.85 s (6:48.85)** | 7.82 / 7.81 GB |
+| v2 (default baseline) | `9efab04` | Qz profile, `-q12` (mem 12), SSE blend 8, encode-side bit prefetch | **128,011,121** | **-288,682 B (-0.225%)** | **415.52 s (6:55.52)** | **408.85 s (6:48.85)** | 7.82 / 7.81 GB |
+| v3 (`--wrt` opt-in) | this commit | WRT transform + Qz `bodyenc_qz`/`bodydec_qz` (mem 12, SSE blend 8, encode prefetch), `WRS2` | **127,401,463** | **-898,340 B (-0.700%) vs v1; -609,658 B (-0.476%) vs v2** | **412.93 s (6:52.93)** (WRT 21.53 s + bodyenc 391.40 s) | **426.44 s (7:06.44)** (bodydec 410.32 s + WRT inverse 16.12 s) | 7.80 / 7.81 GB (+1.29 GB WRT pass) |
 
 Notes:
 - v2 is faster on both encode and decode and 288,682 B smaller; it is the new baseline.
 - Legacy `kTypeCMQz` archives (v1) still decode exactly with the new helper.
 - `-q12` raises memory level to 12 (4 GB -> 8 GB hash area); RSS grows ~1.5 GB.
+- v3 is opt-in: `--wrt` (or `COMPRESSONIUM_WRT=1`) now emits `WRS2` with the Qz profile; legacy `WRS1` archives still decode through the old body path. v3 is 0.48% smaller than v2 and its encode is 2.6 s faster, but its decode is 17.6 s slower (+4.3%) due to the WRT inverse pass, so v2 remains the default.
