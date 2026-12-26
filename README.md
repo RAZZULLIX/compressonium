@@ -6,7 +6,7 @@
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/enwik9-127%2C951%2C454%20B-0b7285?style=flat-square" alt="enwik9 archive size">
   <img src="https://img.shields.io/badge/ratio-12.795%25-0b7285?style=flat-square" alt="Archive ratio">
-  <img src="https://img.shields.io/badge/max%20path-8%3A51.90%20encode%20%2F%207%3A01.69%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
+  <img src="https://img.shields.io/badge/max%20path-531.90%20s%20encode%20%2F%20421.69%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
   <img src="https://img.shields.io/badge/fast%20path%20N%3D1-34.83%20s%20encode%20%2F%2012.08%20s%20decode-2b8a3e?style=flat-square" alt="Fast path timing">
 </p>
 
@@ -22,8 +22,8 @@ The current maximum-compression path defaults to a **single unsplit MCM stream**
 with the Qz text profile, memory level 12, SSE blend 8, and encode-side bit
 prefetching. It turns the 1,000,000,000-byte `enwik9` benchmark into a
 **127,951,454-byte archive** — **12.795%** of the input, or about **1.024 bits per
-byte**. On the local reference machine the full pipeline encodes in **8:51.90**
-and decodes in **7:01.69**, restoring enwik9 byte-exact. Decompressor program
+byte**. On the local reference machine the full pipeline encodes in **531.90 s**
+and decodes in **421.69 s**, restoring enwik9 byte-exact. Decompressor program
 sizes are listed separately below.
 
 The fast path spans **160,759,570 bytes** (34.83 s encode / 12.08 s decode with
@@ -63,10 +63,10 @@ enwik9 byte-exact.
 
 | Configuration | Compressed size | Encode | Decode | Max RAM |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default** (single stream, Qz profile) | **127,951,454 B** | **531.90 s** (8:51.90) | **421.69 s** (7:01.69) | **9.64 GB** |
-| Max — `N=4` (`--splits 4`) | 129,468,520 B | 377.63 s (6:17.63) | 270.74 s (4:30.74) | 58.16 GB |
-| Max — `N=2` (`--splits 2`) | 129,971,786 B | 345.15 s (5:45.15) | 245.91 s (4:05.91) | 17.15 GB |
-| Max — `N=8` (`--splits 8`) | 130,021,573 B | 408.92 s (6:48.92) | 312.22 s (5:12.22) | 66.54 GB |
+| **Max — `N=1` default** (single stream, Qz profile) | **127,951,454 B** | **531.90 s** | **421.69 s** | **9.64 GB** |
+| Max — `N=4` (`--splits 4`) | 129,468,520 B | 377.63 s | 270.74 s | 58.16 GB |
+| Max — `N=2` (`--splits 2`) | 129,971,786 B | 345.15 s | 245.91 s | 17.15 GB |
+| Max — `N=8` (`--splits 8`) | 130,021,573 B | 408.92 s | 312.22 s | 66.54 GB |
 | Fast — `N=1` | 160,759,570 B | 34.83 s | 12.08 s | 7.65 GB |
 | Fast — `N=2` | 165,806,798 B | 24.15 s | 8.07 s | 7.66 GB |
 | Fast — `N=4` | 171,054,426 B | 18.70 s | 5.85 s | 7.68 GB |
@@ -471,8 +471,8 @@ The route, in order:
 9. **Core v2 (`9efab04`): memory level 12, SSE blend 8, encode prefetch.** On
    the 806,500,554 B combined stream this cut the core archive from 128,299,803 B
    to 128,011,121 B while making both encode and decode faster (415.52 s /
-   408.85 s). Full-pipeline enwik9 verification: 127,951,454 B, 8:51.90 encode,
-   7:01.69 decode, byte-exact.
+   408.85 s). Full-pipeline enwik9 verification: 127,951,454 B, 531.90 s
+   encode, 421.69 s decode, byte-exact.
 10. **Core v3 (`d5dc5db`): opt-in WRT + Qz (`WRS2`).** The `--wrt` path now uses
     the Qz profile through `bodyenc_qz`/`bodydec_qz`; core archive drops to
     127,401,463 B with a faster encode but a 4.3% slower decode, so it stays
@@ -542,10 +542,10 @@ here.
 memory level 12, SSE blend 8, and encode-side bit prefetching. The full enwik9
 archive is **127,951,454 B**; decompressor programs are the NEIF wrapper
 (221,520 B) plus MCM helper (859,352 B) = **1,080,872 B**. Full-pipeline
-local-reference timings are **531.90 s (8:51.90) encode** and **421.69 s
-(7:01.69) decode**, with measured peak workflow RAM **9.64 GB**, restoring
-enwik9 byte-exact. The fast path spans **160,759,570 B** (34.83 s / 12.08 s,
-one chunk) to **176,459,448 B** (15.89 s / 4.82 s, eight parallel chunks).
+local-reference timings are **531.90 s encode** and **421.69 s decode**, with
+measured peak workflow RAM **9.64 GB**, restoring enwik9 byte-exact. The fast
+path spans **160,759,570 B** (34.83 s / 12.08 s, one chunk) to **176,459,448 B**
+(15.89 s / 4.82 s, eight parallel chunks).
 
 Optional split, communicating-split, and WRT payload formats remain supported
 by the wrapper for experiments; they are not part of the default baseline.
