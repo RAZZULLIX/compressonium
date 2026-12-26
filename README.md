@@ -63,7 +63,10 @@ enwik9 byte-exact.
 
 | Configuration | Compressed size | Encode | Decode | Max RAM |
 |---|---:|---:|---:|---:|
-| **Max — default** (single stream, Qz profile) | **127,951,454 B** | **531.90 s** (8:51.90) | **421.69 s** (7:01.69) | **9.64 GB** |
+| **Max — `N=1` default** (single stream, Qz profile) | **127,951,454 B** | **531.90 s** (8:51.90) | **421.69 s** (7:01.69) | **9.64 GB** |
+| Max — `N=4` (`--splits 4`) | 129,468,520 B | 377.63 s (6:17.63) | 270.74 s (4:30.74) | 58.16 GB |
+| Max — `N=2` (`--splits 2`) | 129,971,786 B | 345.15 s (5:45.15) | 245.91 s (4:05.91) | 17.15 GB |
+| Max — `N=8` (`--splits 8`) | 130,021,573 B | 408.92 s (6:48.92) | 312.22 s (5:12.22) | 66.54 GB |
 | Fast — `N=1` | 160,759,570 B | 34.83 s | 12.08 s | 7.65 GB |
 | Fast — `N=2` | 165,806,798 B | 24.15 s | 8.07 s | 7.66 GB |
 | Fast — `N=4` | 171,054,426 B | 18.70 s | 5.85 s | 7.68 GB |
@@ -74,13 +77,14 @@ program size manually: the Max path needs the NEIF wrapper (221,520 B) plus
 MCM helper (859,352 B) = **1,080,872 B** (plus the optional 229,709 B WRT
 dictionary when `--wrt` is used); the Fast path binary is **1,743,048 B**.
 Max RAM is the measured peak total process-tree RSS of the workflow (wrapper
-plus workers). Fast-path rows are exact full-enwik9 runs of `build/compressonium`
-with external chunk splits: `N` parallel workers, `OMP_NUM_THREADS = 32 / N`,
-total thread budget 32. Splitting trades ratio for wall-time speed; the fast
-path has no split container or CLI switch yet, so these are external chunk
-splits. All timings were measured locally on the reference machine: AMD
-Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux x86-64.
-Restored enwik9 SHA-256:
+plus workers). Max `N=1` is the default single stream; Max `N>1` uses the
+communicating split payload selected with `--splits N` (the decoder reads the
+layout from the archive). Fast-path rows are exact full-enwik9 runs of
+`build/compressonium` with external chunk splits: `N` parallel workers,
+`OMP_NUM_THREADS = 32 / N`, total thread budget 32; the fast path has no split
+container or CLI switch yet, so these are external chunk splits. All timings
+were measured locally on the reference machine: AMD Ryzen 9 5950X, 32 logical
+CPUs (16 physical cores), 125 GB RAM, Linux x86-64. Restored enwik9 SHA-256:
 `159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc`.
 
 The optional WRT path (`--wrt`) encodes the combined stream through the fx2 WRT
