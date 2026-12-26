@@ -102,6 +102,7 @@ public:
     kTypeCMSimple,
     kTypeDMC,
     kTypeCMQz,
+    kTypeCMQzS,
   };
 
   class Factory {

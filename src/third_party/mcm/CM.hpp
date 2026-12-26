@@ -407,6 +407,7 @@ namespace cm {
     // APM2 sse3_;
     size_t sse_ctx_;
     size_t mixer_sse_ctx_;
+    uint32_t sse3_blend_ = 14;
 
     // Reorder
     ReorderMap<uint8_t, 256> reorder_;
@@ -574,9 +575,17 @@ namespace cm {
         const size_t mixer_ctx = base_ctx + cur_ctx;
         const size_t ctx = mixer_ctx + ctx_add;
 				size_t bit = 0;
+        size_t next_ctx = cur_ctx;
 				if (!kDecode) {
           bit = code >> (sizeof(uint32_t) * 8 - 1);
           code <<= 1;
+          if (kBits == kBitsPerByte && bits > 1) {
+            next_ctx = ctx_state_.Next(cur_ctx, bit);
+            const size_t next_ctx_off = next_ctx + ctx_add;
+            for (size_t i = 0; i < kInputs; ++i) {
+              Prefetch(hash_table_ + (base_contexts[i] ^ next_ctx_off));
+            }
+          }
 				}
 				const auto mm_l = match_model_.getLength();
 				uint8_t
@@ -667,7 +676,7 @@ namespace cm {
             } else if (kUseSSE) {
               stp = Clamp(stp, kMinST, kMaxST - 1);
               constexpr uint32_t kDiv = 32;
-              const uint32_t blend = 14;
+              const uint32_t blend = sse3_blend_;
               int input_p = stp + kMaxValue / 2;
 							p = (p * blend + sse3_.p(input_p, (last_bytes_ & 0xFF) * 256 + mixer_ctx) * (kDiv - blend)) / kDiv;
 							// p = (p * opt_var_ + sse3_.p(stp + kMaxValue / 2, (interval_model_ & 0xFF) * 256 + mixer_ctx) * (kDiv - opt_var_)) / kDiv;
@@ -687,7 +696,6 @@ namespace cm {
 					sse3 = true;
 				}
 
-				size_t next_ctx = cur_ctx;
 				if (kDecode) {
 					bit = ent.getDecodedBit(p, kShift);
 					if (kBits == kBitsPerByte) {
@@ -760,7 +768,7 @@ namespace cm {
         if (bits == 1) {
           // ++ctx_count_[cur_ctx];  // Only for last context.
         }
-        if (kDecode && kBits == kBitsPerByte) {
+        if (kBits == kBitsPerByte) {
           cur_ctx = next_ctx;
         } else {
           cur_ctx = ctx_state_.Next(cur_ctx, bit);

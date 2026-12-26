@@ -20,7 +20,7 @@ static inline string path() {
 }
 
 static inline bool run(const vector<uint8_t>& in, vector<uint8_t>& out, bool decompress,
-                       const char* enc_args = "-q11 ") {
+                       const char* enc_args = "-q12 ") {
     static atomic_uint64_t seq{0};
     char tmpl[] = "/tmp/cmpmcm084_XXXXXX";
     char* d = mkdtemp(tmpl);
@@ -101,7 +101,7 @@ static inline uint32_t splits_from_env(uint32_t fallback = 1) {
 // Encoder-side split count. Default is 1 (best compression); the decoder
 // always reads the split count from the archive header and has no split option.
 static inline bool encode_parallel(const vector<uint8_t>& in, vector<uint8_t>& payload,
-                                   uint32_t splits, const char* enc_args = "-q11 ") {
+                                   uint32_t splits, const char* enc_args = "-q12 ") {
     if (splits < 1 || splits > kMaxSplits) return false;
     if (in.size() < splits) return false;
     vector<vector<uint8_t>> outs(splits);

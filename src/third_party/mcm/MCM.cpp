@@ -198,12 +198,12 @@ public:
         else if (mem_string == "7") options_.mem_usage_ = 7;
         else if (mem_string == "8") options_.mem_usage_ = 8;
         else if (mem_string == "9") options_.mem_usage_ = 9;
-        else if (mem_string == "10" || mem_string == "11") {
+        else if (mem_string == "10" || mem_string == "11" || mem_string == "12") {
           if (sizeof(void*) < 8) {
             std::cerr << arg << " is only supported with 64 bit" << std::endl;
             return usage(program);
           }
-          options_.mem_usage_ = (mem_string == "10") ? 10 : 11;
+          options_.mem_usage_ = (uint8_t)atoi(mem_string.c_str());
         } else if (!mem_string.empty()) {
           std::cerr << "Unknown mem level " << mem_string << std::endl;
           return 4;

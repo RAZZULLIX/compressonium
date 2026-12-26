@@ -74,7 +74,7 @@ Archive::Algorithm::Algorithm(const CompressionOptions& options, Detector::Profi
     case kCompLevelHigh: algorithm_ = Compressor::kTypeCMHigh; break;
     case kCompLevelMax: algorithm_ = Compressor::kTypeCMMax; break;
     case kCompLevelSimple: algorithm_ = Compressor::kTypeCMSimple; break;
-    case kCompLevelQz: algorithm_ = Compressor::kTypeCMQz; break;
+    case kCompLevelQz: algorithm_ = Compressor::kTypeCMQzS; break;
     }
   }
   switch (profile) {
@@ -127,6 +127,12 @@ Compressor* Archive::Algorithm::CreateCompressor(const FrequencyCounter<256>& fr
   case Compressor::kTypeCMQz: {
     auto* c = new cm::CM<13, /*sse*/true>(freq, mem_usage_, lzp_enabled_, profile_);
     c->qz_text_ext_ = true;
+    return c;
+  }
+  case Compressor::kTypeCMQzS: {
+    auto* c = new cm::CM<13, /*sse*/true>(freq, mem_usage_, lzp_enabled_, profile_);
+    c->qz_text_ext_ = true;
+    c->sse3_blend_ = 8;
     return c;
   }
   }
@@ -493,7 +499,7 @@ void testFilter(Stream* stream, Analyzer* analyzer) {
 
 static inline std::string smartExt(const std::string& ext) {
   if (ext == "h" || ext == "hpp" || ext == "inl" || ext == "cpp") return "c";
-  if (ext == "jpg" || ext == "zip" || ext == "7z" || ext == "apk" || ext == "mp3" || ext == "gif" || ext == "png") return "ÿ" + ext;
+  if (ext == "jpg" || ext == "zip" || ext == "7z" || ext == "apk" || ext == "mp3" || ext == "gif" || ext == "png") return "\xff" + ext;
   return ext;
 }
 
