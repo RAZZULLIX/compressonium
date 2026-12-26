@@ -20,3 +20,22 @@ Notes:
 - Legacy `kTypeCMQz` archives (v1) still decode exactly with the new helper.
 - `-q12` raises memory level to 12 (4 GB -> 8 GB hash area); RSS grows ~1.5 GB.
 - v3 is opt-in: `--wrt` (or `COMPRESSONIUM_WRT=1`) now emits `WRS2` with the Qz profile; legacy `WRS1` archives still decode through the old body path. v3 is 0.48% smaller than v2 and its encode is 2.6 s faster, but its decode is 17.6 s slower (+4.3%) due to the WRT inverse pass, so v2 remains the default.
+
+## Full-pipeline reference (local machine, real enwik9)
+
+This table follows the repository timing convention: Encode runs from the
+1,000,000,000-byte input to the final NEIF archive, Decode runs from that
+archive back to the exact 1,000,000,000-byte output.
+
+| Version | NEIF archive | Assets (wrapper + helper) | Archive + assets | Ratio | Encode | Decode |
+|---|---:|---:|---:|---:|---:|---:|
+| v2 default (`9efab04`) | **127,951,454 B** | 221,520 + 859,352 = **1,080,872 B** | **129,032,326 B** | **12.795%** | **539.98 s (8:59.98)** | **428.19 s (7:08.19)** |
+
+- Restored enwik9 SHA-256: `159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc`.
+- Peak RSS measured during the run: wrapper + helper about 9.0 GB encode and
+  8.2 GB decode (single MCM helper, 7.82 GB helper peak).
+- v3 (`--wrt`) full-pipeline timing has not been rerun yet; its core-stage
+  measurements are in the table above.
+- Reserve only (not integrated): LZP minimum length 16 tested on full core
+  stream gave 127,996,750 B (-14,371 B) for the normal path but +3,893 B worse
+  for WRT; held out of the baseline.

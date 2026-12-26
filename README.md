@@ -4,10 +4,10 @@
 
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/enwik9-129%2C480%2C905%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/ratio-12.948%25-0b7285?style=flat-square" alt="Archive ratio">
+  <img src="https://img.shields.io/badge/enwik9-127%2C951%2C454%20B-0b7285?style=flat-square" alt="enwik9 archive size">
+  <img src="https://img.shields.io/badge/ratio-12.795%25-0b7285?style=flat-square" alt="Archive ratio">
+  <img src="https://img.shields.io/badge/max%20path-8%3A59.98%20encode%20%2F%207%3A08.19%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
   <img src="https://img.shields.io/badge/fast%20path-34.41%20s%20encode%20%2F%209.54%20s%20decode-2b8a3e?style=flat-square" alt="Fast path timing">
-  <img src="https://img.shields.io/badge/splits-1%20%2F%202%20%2F%204%20%2F%208-6c757d?style=flat-square" alt="Supported split counts">
 </p>
 
 # Compressonium
@@ -19,27 +19,20 @@ the benchmark harness, the negative results, and the winning production path in
 the same repository.
 
 The current maximum-compression path defaults to a **single unsplit MCM stream**
-and turns the 1,000,000,000-byte `enwik9` benchmark into a
-**129,480,905-byte archive** — **12.948%** of the input, or about **1.04 bits per
-byte**. With the current shipped wrapper (221,348 B) and MCM helper (852,448 B)
-— **1,073,796 B** of assets — the default split-1 footprint is
-**130,554,701 B**. Split-1 encode and decode timings have not been rerun for the
-current build, so no split-1 timing is claimed in this README.
+with the Qz text profile, memory level 12, SSE blend 8, and encode-side bit
+prefetching. It turns the 1,000,000,000-byte `enwik9` benchmark into a
+**127,951,454-byte archive** — **12.795%** of the input, or about **1.024 bits per
+byte**. With the current wrapper (221,520 B) and MCM helper (859,352 B) —
+**1,080,872 B** of assets — the default footprint is **129,032,326 B**.
+On the local reference machine the full pipeline encodes in **8:59.98** and
+decodes in **7:08.19**, restoring enwik9 byte-exact.
 
 The fast path is a different animal: **160,759,570 bytes**, compressed in
 **34.41 s**, decompressed in **9.54 s** on the full 1,000,000,000-byte input.
 
-An experimental fixed-layout communicating split-4 codec (**CMS5**, selected with
-`--splits 4`) reaches **129,468,520 B** and reconstructs enwik9 exactly through
-the full wrapper. On full raw `enwik9`, CMS5 encodes in **427.29 s (7:07.29)**
-and decodes in **317.47 s (5:17.47)**. It is **not the default and not yet
-promoted to the speed target**: its decode exceeds the +10% speed spread
-relative to the previous communicating reference. At the current shared asset
-size (**1,073,796 B**), CMS5's **130,542,316 B** archive+assets total is
-**12,385 B below** split 1's **130,554,701 B**. The asset growth versus the
-prior release (**+56,608 B**) is a separate regression: against the prior
-release's split-1 total, CMS5 is **+44,223 B** worse. Details are in the CMS5
-section below.
+Optional split, communicating-split, and WRT payload formats remain supported by
+the wrapper for experiments; they are not part of the current default baseline
+and are not carried in the latest-version tables below.
 
 > This repository is a working research codebase, not a product fork. The
 > benchmark target that drove the work — **≤110 MB archive and ≤600 s decode**
@@ -74,8 +67,7 @@ completed for the current version and is not carried over from older baselines.
 | Fast | `N=2` | 165,806,798 B | — | 16.5807% | 24.21 s | 6.84 s | **7.73 GB / 5.16 GB** |
 | Fast | `N=4` | 171,054,426 B | — | 17.1054% | 19.32 s | 5.46 s | **7.82 GB / 5.28 GB** |
 | Fast | `N=8` | 176,459,448 B | — | 17.6459% | 16.86 s | 4.73 s | **7.87 GB / 5.38 GB** |
-| Max | **Default split 1** | **129,480,905 B** | **130,554,701 B** | **12.948%** | — | — | — |
-| Max | **CMS5 experimental split 4** (`--splits 4`) | 129,468,520 B | 130,542,316 B | 12.947% | **427.29 s** (7:07.29) | **317.47 s** (5:17.47) | **≈58 GB / ≈39 GB total process RSS** |
+| Max | **Default** (single stream, Qz profile) | **127,951,454 B** | **129,032,326 B** | **12.795%** | **539.98 s** (8:59.98) | **428.19 s** (7:08.19) | **≈9.0 GB / ≈8.2 GB** |
 
 Fast-path rows are exact full-enwik9 runs of `build/compressonium` with
 external chunk splits: `N` parallel workers, `OMP_NUM_THREADS = 32 / N`,
@@ -83,57 +75,21 @@ total thread budget 32. Times are wall seconds. Fast-path RSS values are total
 process RSS across all `N` workers (sum of the per-worker peak RSS values,
 converted from KB). Splitting trades ratio for wall-time speed; the fast path
 has no split container or CLI switch yet, so these are external chunk splits.
-For CMS5, the RSS column is the sum of per-process peak RSS across the workflow:
-about 58 GB for encode (a0, a1, fork parent and four fork children) and about
-39 GB for decode (worker 0 plus the fork parent and three fork children). This
-sums maxima and counts copy-on-write shared pages per process; it is not a
-measured simultaneous physical-memory peak.
-
-Max-path assets are the current NEIF wrapper (221,348 B) plus MCM helper
-(852,448 B) = 1,073,796 B. Ratio is archive size / 1,000,000,000 B. The CMS5
-row is experimental and not the default: its full raw encode and decode are
-exact enwik9, and its decode does not meet the +10% speed spread. At current
-shared assets CMS5 is **12,385 B smaller** than split 1 in archive+assets
-(130,542,316 B vs 130,554,701 B); the asset increase versus the prior release
-is a separate **56,608 B** cost. Split 1 remains the default ratio path;
-its encode and decode timings have not been rerun for the current version.
+Max-path assets are the current NEIF wrapper (221,520 B) plus MCM helper
+(859,352 B) = 1,080,872 B. Ratio is archive size / 1,000,000,000 B. The
+max-path RSS figures are the measured wrapper + single-MCM-helper resident
+sets summed during the run. Full encode and decode are complete-pipeline wall
+times including preprocessing and the inverse chain; the restored enwik9
+matches the input byte-for-byte (SHA-256
+`159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc`).
 
 Reference measurements: AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux x86-64.
 
-### Experimental CMS5 split-4 codec (`--splits 4`)
-
-The encoder can select a fixed communicating layout for `N=4`:
-
-```
-T (202 MB) || A0 (228 MB)  |  C1 (178 MB)  |  C2 (198.5 MB) → 4 equal pieces
-```
-
-`T\|\|A0` is encoded as one `a0` stream. `C1` is primed by `H+T`. The four
-`C2` pieces are encoded after one shared prime pass `H+T+C1`; the decoder
-replays the primer once and forks the remaining pieces from that model state.
-The wrapper stores the layout lengths and archives in a `CMS5` payload; the
-decoder identifies it automatically.
-
-Measured on full enwik9:
-
-| Item | Value |
-|---|---:|
-| NEIF archive (`CMS5`) | **129,468,520 B** |
-| Archive + assets | **130,542,316 B** |
-| Assets (wrapper + helper) | 1,073,796 B |
-| Ratio vs enwik9 | 12.947% |
-| Full raw encode | **427.29 s** (7:07.29) |
-| Full raw encode SHA-256 | `a265a38dd1b6fc28bf5b95a07674e8eb9330c6a25db6676ee16152031b333461` |
-| Full raw decode | **317.47 s** (5:17.47), exact enwik9 |
-| Status | experimental; not default; fails +10% decode speed spread |
-
-At current shared assets, the archive is smaller than split 1 by 12,385 B, so
-CMS5's archive+assets (130,542,316 B) is also 12,385 B below split 1's
-(130,554,701 B). The asset growth versus the prior release is +56,608 B; using
-the prior release's split-1 total, CMS5 is +44,223 B worse. The latest full
-raw decode is slower than the +10% speed target relative to the previous
-communicating reference. Do not treat CMS5 as the default or as a
-goal-complete claim.
+The optional WRT path (`--wrt`) encodes the combined stream through the fx2 WRT
+transform and the Qz `bodyenc_qz`/`bodydec_qz` helper modes (`WRS2` payload).
+It produces a smaller archive than the default but adds a WRT inverse pass to
+decode; it remains opt-in and is tracked separately in
+`research/core-baselines.md`.
 
 ## How the max path works
 
@@ -159,11 +115,11 @@ enwik9 (1,000,000,000 B)
         │                             │
         ▼                             ▼
  MCM 0.84 helper 0 ...       MCM 0.84 helper N-1 ...
- -x11 max profile             -x11 max profile
+ -q12 max profile             -q12 max profile
         │                             │
         └──────────────┬──────────────┘
                        ▼
-   NEIF container, default split 1: 129,480,905 B
+   NEIF container, default N=1: 127,951,454 B
 ```
 
 ### 1. NEIF preprocessing
@@ -196,13 +152,13 @@ The compressor-side preprocessing assets are `src/third_party/cmixneif/pre/cmix_
 (566,312 B), `.dict` (520,804 B), and `.new_article_order` (40,694 B). They are
 not needed to decompress an archive.
 
-### 2. Split MCM 0.84 backend
+### 2. MCM 0.84 backend
 
 The combined stream is split into `N` equal contiguous chunks and compressed by
-`N` parallel MCM 0.84 helpers using the max profile:
+`N` parallel MCM 0.84 helpers using the Qz max profile:
 
 ```text
-mcm-text -x11 data.bin archive.mcm
+mcm-text -q12 data.bin archive.mcm
 ```
 
 The encoder selects `N` with `--splits N` or `COMPRESSONIUM_SPLITS`. The
@@ -218,19 +174,21 @@ described below. `--primer-mb 0` restores the classic independent chunk layout;
 default use more decode time for a smaller archive). The decoder detects the
 payload format from its magic and never takes a split or primer option.
 
-`-x11` selects the max context-mixing profile with memory level 11 (multi-GB
-hash table plus model state). The text profile uses 13 layer-0 context inputs:
+`-q12` selects the Qz context-mixing profile with memory level 12 (8 GB hash
+area plus model state). The text profile uses 13 layer-0 context inputs:
 
 | Inputs |
 |---|
 | Order-4, Order-2, **Bracket**, Interval, Order-3, Order-5 |
 | Word-1, Interval-2, Order-0, Order-1 |
-| Sparse-2, Sparse-3, Sparse-4 |
+| QzInd1 (order-2 indirect), QzWordSkip (word skip-bigram), QzW1O2 (previous word + order-2) |
 
 The **Bracket** model is Compressonium's FLZ-inspired tabular line/column and
 above-byte context, gated to tabular lines (`src/third_party/mcm/BracketModel.hpp`).
 The backend also uses MCM's match model (order 7), LZP (minimum length 12), an
-automatic dictionary filter, a single mixer, SSE calibration, and a range coder.
+automatic dictionary filter, a single mixer, SSE calibration with blend 8, and
+a range coder. The encode path mirrors the decode path's next-bit state
+prefetching; prefetching does not change the bitstream.
 
 More splits buy parallel speed at the cost of RAM and a slightly larger archive.
 Each helper allocates multi-GB context tables; size RAM for `N` concurrent
@@ -251,7 +209,7 @@ wrapper in `mcm084_par.hpp`. Historical slice and baseline timings are
 intentionally not reproduced here; this README reports only current-version
 measurements.
 
-#### Communicating splits (split 3 / classic) and CMS5
+#### Communicating splits (optional for N > 1)
 
 For `N > 1`, `--primer-mb 0` selects the classic layout (independent equal
 chunks). The default automatically enables the communicating codec
@@ -289,14 +247,6 @@ warm-up/state difference not paid for in the primer. Raising `--primer-mb`
 shrinks the gap monotonically at the cost of linear decode time; lowering it
 buys speed back. The codec exposes that trade directly through `--primer-mb`.
 
-> **CMS5 split 4 (`--splits 4`)** is the experimental fixed-layout branch
-> described above. It reconstructs the combined stream exactly through the
-> wrapper and produces a 129,468,520 B archive; latest full raw encode is
-> 427.29 s and full raw decode is 317.47 s. Split 1 remains the default; CMS5
-> is not yet promoted because its decode exceeds the +10% speed spread. At
-> current shared assets it is 12,385 B below split 1 in archive+assets; the
-> +56,608 B asset growth versus the prior release is a separate cost.
-
 #### Optional WRT preprocessing (`--wrt`)
 
 The existing fx2 WRT word/dictionary transform can be applied to the combined
@@ -322,7 +272,7 @@ The archive format is a compact `NEIF` container:
 | `side_len` (u64 LE) | 8 B | Combined side-block length |
 | `n` streams (u32 LE) | 4 B | 1..64; default split 1 stores one stream |
 | Archive lengths | 8 B each | One u64 LE length per stream |
-| MCM archives | variable | Concatenated stream archives; default split-1 total is 129,480,905 B |
+| MCM archives | variable | Concatenated stream archives; current default total is 127,951,454 B |
 
 Decode reads `N` from the payload, runs `N` MCM helpers in parallel,
 concatenates the recovered 806,500,554-byte stream, splits off the two side
@@ -360,7 +310,6 @@ All full-run numbers in this README were measured with the included harness:
 python3 scripts/bench_full_enwik9.py \
   --mode neif \
   --binary build/compressonium.neif \
-  --splits 4 \
   /path/to/enwik9 \
   --archive /tmp/compressonium.neif \
   --restored /tmp/enwik9.out
@@ -380,7 +329,8 @@ Minimum host requirements for the reference measurements:
   The bundled MCM 0.84 helper is a static generic x86-64 binary; the legacy
   MCM 0.83 helper is dynamically linked and may need rebuilding on older
   distros from `src/third_party/mcm083/upstream/`.
-- RAM: multi-GB per MCM helper — plan for 16 GB with split 2, 32 GB with
+- RAM: multi-GB per MCM helper — the current single-stream default uses about
+  9 GB total RSS (wrapper + helper); plan for 16 GB with split 2, 32 GB with
   split 4, and 64 GB with split 8 (recommended with headroom)
 - `g++`/`gcc` and `make`; `make neif` uses `clang++` if present and falls back
   to `g++` (override with `NEIF_CXX=...`); `make` builds for the host CPU
@@ -521,8 +471,20 @@ The route, in order:
    that did *not* unseat the baseline: full-prep9 under MCM, the GLN2 two-layer
    mixer (a slice win that regressed on full enwik9), PPMd/page additions that
    exceeded the decode-time budget at two streams, and a combined v11
-   BWT/MTF/range coder that was slower and larger than MCM. These are preserved
-   as evidence, not hidden.
+  BWT/MTF/range coder that was slower and larger than MCM. These are preserved
+  as evidence, not hidden.
+8. **Commit `f08a9db`: QZip-style text contexts.** Three QZip text models
+   (order-2 indirect, word skip-bigram, previous-word + order-2) replaced the
+   sparse contexts in the text profiles, with early state prefetching.
+9. **Core v2 (`9efab04`): memory level 12, SSE blend 8, encode prefetch.** On
+   the 806,500,554 B combined stream this cut the core archive from 128,299,803 B
+   to 128,011,121 B while making both encode and decode faster (415.52 s /
+   408.85 s). Full-pipeline enwik9 verification: 127,951,454 B, 8:59.98 encode,
+   7:08.19 decode, byte-exact.
+10. **Core v3 (`d5dc5db`): opt-in WRT + Qz (`WRS2`).** The `--wrt` path now uses
+    the Qz profile through `bodyenc_qz`/`bodydec_qz`; core archive drops to
+    127,401,463 B with a faster encode but a 4.3% slower decode, so it stays
+    opt-in.
 
 The full decision trail — including failed arms, fixed-slice scores, RSS, and
 why each arm was killed or kept — lives in
@@ -584,19 +546,19 @@ here.
 
 ## Status
 
-**Current version:** the default max path is split 1 with archive
-**129,480,905 B**. Current assets are the NEIF wrapper (221,348 B) plus MCM
-helper (852,448 B) = **1,073,796 B**, giving **130,554,701 B** for archive +
-assets. Split-1 encode and decode timings have not been rerun for this build, so
-no split-1 timings are claimed here. The fast path is verified at **160,759,570 B**, 34.41 s encode,
+**Current version:** the default max path uses a single unsplit Qz stream with
+memory level 12, SSE blend 8, and encode-side bit prefetching. The full enwik9
+archive is **127,951,454 B**. Current assets are the NEIF wrapper (221,520 B)
+plus MCM helper (859,352 B) = **1,080,872 B**, giving **129,032,326 B** for
+archive + assets. Full-pipeline local-reference timings are **539.98 s
+(8:59.98) encode** and **428.19 s (7:08.19) decode**, restoring enwik9
+byte-exact. The fast path is verified at **160,759,570 B**, 34.41 s encode,
 and 9.54 s decode on full enwik9.
 
-Experimental **CMS5 split 4** (`--splits 4`) reaches **129,468,520 B**,
-**130,542,316 B** with current shared assets, and full raw enwik9 encode
-**427.29 s (7:07.29)** / decode **317.47 s (5:17.47)** byte-exact. It is not
-the default: its decode exceeds the +10% speed spread. At equal current assets
-it is 12,385 B below split 1 in archive+assets; the +56,608 B asset growth
-versus the prior release is a separate cost.
+Optional split, communicating-split, and WRT payload formats remain supported
+by the wrapper for experiments; they are not part of the default baseline.
+Core-stage version history and the opt-in WRT measurements are recorded in
+`research/core-baselines.md`.
 
 **Open research target:** ≤110 MB compressed enwik9 with ≤600 s decompression.
 The current plateau is honest: MCM + NEIF preprocessing is a strong, fast,
