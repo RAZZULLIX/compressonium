@@ -27,15 +27,26 @@ This table follows the repository timing convention: Encode runs from the
 1,000,000,000-byte input to the final NEIF archive, Decode runs from that
 archive back to the exact 1,000,000,000-byte output.
 
-| Version | NEIF archive | Assets (wrapper + helper) | Archive + assets | Ratio | Encode | Decode |
-|---|---:|---:|---:|---:|---:|---:|
-| v2 default (`9efab04`) | **127,951,454 B** | 221,520 + 859,352 = **1,080,872 B** | **129,032,326 B** | **12.795%** | **539.98 s (8:59.98)** | **428.19 s (7:08.19)** |
+| Version | Commit | Compressed size | Encode | Decode | Max RAM |
+|---|---|---:|---:|---:|---:|
+| v2 default | `9efab04` | **127,951,454 B** | **531.90 s (8:51.90)** | **421.69 s (7:01.69)** | **9.64 GB** |
 
+- Decompressor programs (excluded from compressed size): NEIF wrapper
+  221,520 B + MCM helper 859,352 B = **1,080,872 B** (optional WRT dictionary
+  229,709 B when `--wrt` is used).
+- Ratio vs 1,000,000,000 B input: **12.795%**.
+- Max RAM is the measured peak total process-tree RSS across the run:
+  encode 9,418,016 KB (9.64 GB), decode 8,192,684 KB (8.39 GB).
 - Restored enwik9 SHA-256: `159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc`.
-- Peak RSS measured during the run: wrapper + helper about 9.0 GB encode and
-  8.2 GB decode (single MCM helper, 7.82 GB helper peak).
+- This row comes from one clean local run with a 0.25 s process-tree RSS
+  sampler covering the full wrapper workflow (encode and decode).
 - v3 (`--wrt`) full-pipeline timing has not been rerun yet; its core-stage
   measurements are in the table above.
 - Reserve only (not integrated): LZP minimum length 16 tested on full core
   stream gave 127,996,750 B (-14,371 B) for the normal path but +3,893 B worse
   for WRT; held out of the baseline.
+- Further remote-only screens rejected on full core stream: mixer update-rate
+  `base=38` gave 128,044,734 B (+33,613 B worse) and combined with LZP16 gave
+  128,029,125 B; LZP/NormalSSE blend sweep and Qz learning-rate sweep had no
+  gain; WRT submin variants had no gain. Full WRS2 harness payload test was
+  exact (127,401,475 B payload).
