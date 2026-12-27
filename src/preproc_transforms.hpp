@@ -16,6 +16,8 @@
 #include <vector>
 #include <algorithm>
 #include <map>
+#include <string>
+#include "third_party/cmixneif/computed_values.h"
 #if defined(__AVX2__)
 #include <immintrin.h>
 #endif
@@ -2692,6 +2694,997 @@ static inline bool wave5_ready_decode(const std::vector<uint8_t>& in,
   std::vector<uint8_t> w4, raw;
   ext_title_echo_decode(in, w4);
   if (!wave4_ready_decode(w4, raw)) return false;
+  out.swap(raw);
+  return true;
+}
+
+// ===================== wave6 header timestamp predictor (NEI7) =====================
+// Mirrors preproc6/src/w7_hdr_tspred_b.py / w7_full_tspred.py:
+// timestamps in W4H1 header part B are replaced by residuals against a
+// metablock-style median-slope predictor driven by the sorted part-A revids.
+// Outer header magic W4HS becomes W7HS; inner W4H1 stays W4H1.
+
+static constexpr uint8_t kW6Mark0 = 0x7F;  // residual == 0
+static constexpr uint8_t kW6MarkP = 0xDD;  // residual > 0, decimal follows
+static constexpr uint8_t kW6MarkN = 0xDF;  // residual < 0, decimal magnitude follows
+
+static inline uint32_t w6_rd32(const uint8_t* p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+         ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static inline uint64_t w6_rd64(const uint8_t* p) {
+  return (uint64_t)w6_rd32(p) | ((uint64_t)w6_rd32(p + 4) << 32);
+}
+static inline void w6_put32(std::vector<uint8_t>& v, uint32_t x) {
+  v.push_back((uint8_t)(x & 0xFF));
+  v.push_back((uint8_t)((x >> 8) & 0xFF));
+  v.push_back((uint8_t)((x >> 16) & 0xFF));
+  v.push_back((uint8_t)((x >> 24) & 0xFF));
+}
+static inline void w6_put64(std::vector<uint8_t>& v, uint64_t x) {
+  w6_put32(v, (uint32_t)(x & 0xFFFFFFFFULL));
+  w6_put32(v, (uint32_t)(x >> 32));
+}
+
+static inline int64_t w6_fdiv128(__int128 num, int64_t den) {
+  __int128 q = num / (__int128)den;
+  __int128 r = num % (__int128)den;
+  if (r != 0 && ((r < 0) != (den < 0))) --q;
+  return (int64_t)q;
+}
+
+static inline int64_t w6_days_from_civil(int64_t y, int64_t m, int64_t d) {
+  if (m <= 2) --y;
+  const int64_t era = w4_floor_div(y, 400);
+  const int64_t yoe = y - era * 400;
+  const int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+static inline void w6_civil_from_days(int64_t z, int64_t& y, int64_t& m, int64_t& d) {
+  z += 719468;
+  const int64_t era = w4_floor_div(z, 146097);
+  const int64_t doe = z - era * 146097;
+  const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  y = yoe + era * 400;
+  const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  const int64_t mp = (5 * doy + 2) / 153;
+  d = doy - (153 * mp + 2) / 5 + 1;
+  m = mp + (mp < 10 ? 3 : -9);
+  if (m <= 2) ++y;
+}
+static inline int64_t w6_ts_zu_sek(int64_t yy, int64_t mt, int64_t sek) {
+  const int64_t jahr = 2001 + yy;
+  const int64_t monat = w4_floor_div(mt, 31) + 1;
+  const int64_t tag = mt - (monat - 1) * 31 + 1;
+  return (w6_days_from_civil(jahr, monat, tag) - 11323) * 86400 + sek;
+}
+static inline void w6_sek_zu_ts(int64_t t, int64_t& yy, int64_t& mt, int64_t& sek) {
+  const int64_t tage = w4_floor_div(t, 86400);
+  sek = t - tage * 86400;
+  int64_t y = 0, m = 0, d = 0;
+  w6_civil_from_days(tage + 11323, y, m, d);
+  yy = y - 2001;
+  mt = m * 31 + d - 32;
+}
+
+struct W6Schaetzer {
+  int64_t fen[32];
+  int nfen = 0;
+  int pos = 0;
+  bool leer = true;
+  int64_t t_letzt = 0;
+  int64_t rev_letzt = 0;
+  void push(int64_t r) {
+    if (nfen < 32) {
+      fen[nfen++] = r;
+    } else {
+      fen[pos] = r;
+      pos = (pos + 1) % 32;
+    }
+  }
+  int64_t prognose(int64_t rev) const {
+    if (leer) return 0;
+    if (nfen == 0) return t_letzt;
+    int64_t a[32];
+    for (int i = 0; i < nfen; ++i) a[i] = fen[i];
+    std::sort(a, a + nfen);
+    const int64_t med = a[nfen / 2];
+    const int64_t drev = rev - rev_letzt;
+    return t_letzt + w6_fdiv128((__int128)drev * (__int128)med, 1LL << 20);
+  }
+  void beobachte(int64_t rev, int64_t t) {
+    if (!leer) {
+      int64_t dr = rev - rev_letzt;
+      if (dr <= 0) dr = 1;
+      const int64_t r = w6_fdiv128((__int128)(t - t_letzt) * (__int128)(1LL << 20), dr);
+      push(r);
+    }
+    leer = false;
+    t_letzt = t;
+    rev_letzt = rev;
+  }
+};
+
+static inline bool w6_collect_revids(const std::vector<uint8_t>& in,
+                                     const std::vector<W3Line>& lines,
+                                     size_t split_idx,
+                                     std::vector<int64_t>& revs) {
+  W4RevidForecast fc;
+  int64_t pid = 0;
+  revs.clear();
+  revs.reserve(split_idx > 3 ? split_idx - 3 : 0);
+  for (size_t idx = 3; idx < split_idx; ++idx) {
+    const uint8_t* lp = in.data() + lines[idx].off;
+    const size_t ll = lines[idx].len;
+    const uint8_t* tab1 = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+    if (!tab1) return false;
+    int64_t dp = 0;
+    if (!w2_parse_int64(lp, (size_t)(tab1 - lp), dp)) return false;
+    pid += dp;
+    const uint8_t* f1 = tab1 + 1;
+    const uint8_t* tab2 = static_cast<const uint8_t*>(
+        std::memchr(f1, '\t', (size_t)((lp + ll) - f1)));
+    const size_t f1_len = tab2 ? (size_t)(tab2 - f1) : (size_t)((lp + ll) - f1);
+    if (f1_len == 0) return false;
+    int64_t rv = 0;
+    if (f1[0] == '+' || f1[0] == '-') {
+      int64_t res = 0;
+      if (f1_len == 1 && f1[0] == '+') {
+        res = 0;
+      } else if (!w2_parse_int64(f1, f1_len, res)) {
+        return false;
+      }
+      int64_t f = 0;
+      if (!fc.get(pid, f)) return false;
+      rv = f + res;
+      if (rv > 0 && rv < 17000000LL) fc.put(pid, rv);
+    } else {
+      if (!w2_parse_int64(f1, f1_len, rv)) return false;
+    }
+    revs.push_back(rv);
+  }
+  std::sort(revs.begin(), revs.end());
+  return true;
+}
+
+static inline bool w6_header_ts_encode(const std::vector<uint8_t>& in,
+                                       std::vector<uint8_t>& out) {
+  if (in.size() < 13 || std::memcmp(in.data(), "W4H1", 4) != 0) return false;
+  for (size_t i = 0; i < in.size(); ++i) {
+    const uint8_t b = in[i];
+    if (b == kW6Mark0 || b == kW6MarkP || b == kW6MarkN) return false;
+  }
+  std::vector<W3Line> lines;
+  bool trail = false;
+  if (!w3_split_lines(in, 13, lines, trail)) return false;
+  if (lines.size() < 4) return false;
+  size_t split_idx = lines.size();
+  for (size_t i = 3; i < lines.size(); ++i) {
+    const uint8_t* lp = in.data() + lines[i].off;
+    const size_t ll = lines[i].len;
+    const uint8_t* tab = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+    const size_t f0 = tab ? (size_t)(tab - lp) : ll;
+    if (std::memchr(lp, ':', f0) != nullptr) { split_idx = i; break; }
+  }
+  if (split_idx == lines.size()) return false;
+  std::vector<int64_t> revs;
+  if (!w6_collect_revids(in, lines, split_idx, revs)) return false;
+  if (revs.size() != lines.size() - split_idx) return false;
+  W6Schaetzer sch;
+  std::vector<uint8_t> prev_p;
+  int64_t prev_sec = 0;
+  out.clear();
+  out.reserve(in.size() + 1024);
+  out.insert(out.end(), in.begin(), in.begin() + 13);
+  size_t ri = 0;
+  for (size_t idx = 0; idx < lines.size(); ++idx) {
+    const uint8_t* lp = in.data() + lines[idx].off;
+    const size_t ll = lines[idx].len;
+    if (idx < 3 || idx < split_idx) {
+      out.insert(out.end(), lp, lp + ll);
+    } else {
+      const uint8_t* tab = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+      const size_t f0 = tab ? (size_t)(tab - lp) : ll;
+      const uint8_t* colon = static_cast<const uint8_t*>(std::memchr(lp, ':', f0));
+      if (!colon) return false;
+      const size_t p_len = (size_t)(colon - lp);
+      std::vector<uint8_t> p_act;
+      if (p_len == 1 && lp[0] == 0x02) {
+        if (prev_p.empty()) return false;
+        p_act = prev_p;
+      } else {
+        p_act.assign(lp, lp + p_len);
+      }
+      if (p_act.size() < 3) return false;
+      if (p_act[0] < '0' || p_act[0] > '9' || p_act[1] < '0' || p_act[1] > '9')
+        return false;
+      const int64_t yy = (p_act[0] - '0') * 10 + (p_act[1] - '0');
+      int64_t mt = 0;
+      if (!w2_parse_int64(p_act.data() + 2, p_act.size() - 2, mt)) return false;
+      int64_t sec_delta = 0;
+      const uint8_t* secp = colon + 1;
+      const size_t seclen = f0 - (size_t)(secp - lp);
+      if (!w2_parse_int64(secp, seclen, sec_delta)) return false;
+      const int64_t sec = prev_sec + sec_delta;
+      const int64_t t = w6_ts_zu_sek(yy, mt, sec);
+      const int64_t pred = sch.prognose(revs[ri]);
+      const int64_t res = t - pred;
+      sch.beobachte(revs[ri], t);
+      ++ri;
+      if (res == 0) {
+        out.push_back(kW6Mark0);
+      } else if (res > 0) {
+        out.push_back(kW6MarkP);
+        w2_append_decimal(out, res);
+      } else {
+        out.push_back(kW6MarkN);
+        w2_append_decimal(out, -res);
+      }
+      if (tab) out.insert(out.end(), tab, lp + ll);
+      prev_p.swap(p_act);
+      prev_sec = sec;
+    }
+    if (idx + 1 < lines.size() || trail) out.push_back('\n');
+  }
+  return true;
+}
+
+static inline bool w6_header_ts_decode(const std::vector<uint8_t>& in,
+                                       std::vector<uint8_t>& out) {
+  if (in.size() < 13 || std::memcmp(in.data(), "W4H1", 4) != 0) return false;
+  std::vector<W3Line> lines;
+  bool trail = false;
+  if (!w3_split_lines(in, 13, lines, trail)) return false;
+  if (lines.size() < 4) return false;
+  size_t split_idx = lines.size();
+  for (size_t i = 3; i < lines.size(); ++i) {
+    const uint8_t* lp = in.data() + lines[i].off;
+    const size_t ll = lines[i].len;
+    const uint8_t* tab = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+    const size_t f0 = tab ? (size_t)(tab - lp) : ll;
+    if (std::memchr(lp, ':', f0) != nullptr ||
+        (f0 >= 1 && (lp[0] == kW6Mark0 || lp[0] == kW6MarkP || lp[0] == kW6MarkN))) {
+      split_idx = i;
+      break;
+    }
+  }
+  if (split_idx == lines.size()) return false;
+  std::vector<int64_t> revs;
+  if (!w6_collect_revids(in, lines, split_idx, revs)) return false;
+  if (revs.size() != lines.size() - split_idx) return false;
+  W6Schaetzer sch;
+  std::vector<uint8_t> prev_p;
+  int64_t prev_sec = 0;
+  out.clear();
+  out.reserve(in.size() + 1024);
+  out.insert(out.end(), in.begin(), in.begin() + 13);
+  size_t ri = 0;
+  for (size_t idx = 0; idx < lines.size(); ++idx) {
+    const uint8_t* lp = in.data() + lines[idx].off;
+    const size_t ll = lines[idx].len;
+    if (idx < 3 || idx < split_idx) {
+      out.insert(out.end(), lp, lp + ll);
+    } else {
+      const uint8_t* tab = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+      const size_t f0 = tab ? (size_t)(tab - lp) : ll;
+      if (f0 == 0) return false;
+      int64_t res = 0;
+      if (lp[0] == kW6Mark0) {
+        if (f0 != 1) return false;
+        res = 0;
+      } else if (lp[0] == kW6MarkP) {
+        if (!w2_parse_int64(lp + 1, f0 - 1, res)) return false;
+      } else if (lp[0] == kW6MarkN) {
+        int64_t mag = 0;
+        if (!w2_parse_int64(lp + 1, f0 - 1, mag)) return false;
+        res = -mag;
+      } else {
+        return false;
+      }
+      const int64_t pred = sch.prognose(revs[ri]);
+      const int64_t t = pred + res;
+      sch.beobachte(revs[ri], t);
+      ++ri;
+      int64_t yy = 0, mt = 0, sek = 0;
+      w6_sek_zu_ts(t, yy, mt, sek);
+      std::vector<uint8_t> p_act;
+      if (yy < 0) return false;
+      if (yy < 10) p_act.push_back('0');
+      w2_append_decimal(p_act, yy);
+      w2_append_decimal(p_act, mt);
+      const int64_t delta = sek - prev_sec;
+      if (ri > 1 && p_act == prev_p) {
+        out.push_back(0x02);
+      } else {
+        out.insert(out.end(), p_act.begin(), p_act.end());
+      }
+      out.push_back(':');
+      w2_append_decimal(out, delta);
+      if (tab) out.insert(out.end(), tab, lp + ll);
+      prev_p.swap(p_act);
+      prev_sec = sek;
+    }
+    if (idx + 1 < lines.size() || trail) out.push_back('\n');
+  }
+  return true;
+}
+
+static inline bool w6_ready_post_encode(const std::vector<uint8_t>& in,
+                                        std::vector<uint8_t>& out) {
+  if (in.size() < 16 || std::memcmp(in.data(), "W4HS", 4) != 0) return false;
+  const uint64_t hlen = w6_rd64(in.data() + 4);
+  const uint32_t elen = w6_rd32(in.data() + 12);
+  if ((uint64_t)elen > (uint64_t)in.size() - 16) return false;
+  std::vector<uint8_t> inner(in.begin() + 16, in.begin() + 16 + elen);
+  bool clean = true;
+  for (size_t i = 0; i < inner.size(); ++i) {
+    const uint8_t b = inner[i];
+    if (b == kW6Mark0 || b == kW6MarkP || b == kW6MarkN) { clean = false; break; }
+  }
+  if (!clean) {
+    out = in;
+    return true;
+  }
+  std::vector<uint8_t> inner_t;
+  if (!w6_header_ts_encode(inner, inner_t)) return false;
+  out.clear();
+  out.reserve(in.size() - inner.size() + inner_t.size());
+  out.insert(out.end(), {'W', '7', 'H', 'S'});
+  w6_put64(out, hlen);
+  w6_put32(out, (uint32_t)inner_t.size());
+  out.insert(out.end(), inner_t.begin(), inner_t.end());
+  out.insert(out.end(), in.begin() + 16 + elen, in.end());
+  return true;
+}
+
+static inline bool w6_ready_post_decode(const std::vector<uint8_t>& in,
+                                        std::vector<uint8_t>& out) {
+  if (in.size() >= 4 && std::memcmp(in.data(), "W4HS", 4) == 0) {
+    out = in;
+    return true;
+  }
+  if (in.size() < 16 || std::memcmp(in.data(), "W7HS", 4) != 0) return false;
+  const uint64_t hlen = w6_rd64(in.data() + 4);
+  const uint32_t new_elen = w6_rd32(in.data() + 12);
+  if ((uint64_t)new_elen > (uint64_t)in.size() - 16) return false;
+  std::vector<uint8_t> inner_t(in.begin() + 16, in.begin() + 16 + new_elen);
+  std::vector<uint8_t> inner;
+  if (!w6_header_ts_decode(inner_t, inner)) return false;
+  out.clear();
+  out.reserve(in.size() - inner_t.size() + inner.size());
+  out.insert(out.end(), {'W', '4', 'H', 'S'});
+  w6_put64(out, hlen);
+  w6_put32(out, (uint32_t)inner.size());
+  out.insert(out.end(), inner.begin(), inner.end());
+  out.insert(out.end(), in.begin() + 16 + new_elen, in.end());
+  return true;
+}
+
+static inline bool wave6_ready_encode(const std::vector<uint8_t>& ready,
+                                      std::vector<uint8_t>& out) {
+  std::vector<uint8_t> w5;
+  if (!wave5_ready_encode(ready, w5)) return false;
+  return w6_ready_post_encode(w5, out);
+}
+
+static inline bool wave6_ready_decode(const std::vector<uint8_t>& in,
+                                      std::vector<uint8_t>& out) {
+  std::vector<uint8_t> w5, raw;
+  if (!w6_ready_post_decode(in, w5)) return false;
+  if (!wave5_ready_decode(w5, raw)) return false;
+  out.swap(raw);
+  return true;
+}
+
+// ===================== wave7 body echo transform (NEI8) =====================
+// Combined right-side page-body preprocessing:
+//  - title-derived category sort-key echo (8 rules, suffix marker after '|')
+//  - lead birth/death year echo in [Category:YYYY births/deaths]
+//  - numeric-only unit-conversion echo using upstream computed_values tables/math
+// Markers are disjoint from wave6 header markers 0x7F/0xDD/0xDF:
+//   F1-F6/FA/FB sort-key rules, F8/F9 category years, FC unit numeric echo.
+// The W7HS/W4HS outer header (including part B parsed by wave6) is copied verbatim.
+
+static constexpr uint8_t kSkPageEnd[] = {' ',' ','<','/','p','a','g','e','>','\n'};
+static constexpr size_t kSkPageEndLen = 10;
+static constexpr uint8_t kSkMarkLastFirst = 0xF1;
+static constexpr uint8_t kSkMarkTheEnd = 0xF2;
+static constexpr uint8_t kSkMarkLastOnly = 0xF3;
+static constexpr uint8_t kSkMarkStripLastFirst = 0xF4;
+static constexpr uint8_t kSkMarkLastOnlyUC = 0xF5;
+static constexpr uint8_t kSkMarkStripTheEnd = 0xF6;
+static constexpr uint8_t kSkMarkBirth = 0xF8;
+static constexpr uint8_t kSkMarkDeath = 0xF9;
+static constexpr uint8_t kSkMarkLastFirstUC = 0xFA;
+static constexpr uint8_t kSkMarkExact = 0xFB;
+static constexpr uint8_t kSkMarkUnit = 0xFC;
+static constexpr uint8_t kSkReservedArr[] = {0xF1,0xF2,0xF3,0xF4,0xF5,0xF6,0xF8,0xF9,0xFA,0xFB,0xFC};
+static inline bool sk_is_reserved(uint8_t c) {
+  for (uint8_t u : kSkReservedArr) if (u == c) return true;
+  return false;
+}
+static inline bool sk_has_reserved(const std::string& s) {
+  for (unsigned char c : s) if (sk_is_reserved(c)) return true;
+  return false;
+}
+// ---- numeric-only unit conversion echo (uses upstream computed_values tables/math) ----
+
+static size_t sk_match_number_at(const uint8_t* d, size_t n, size_t pos) {
+  size_t k = pos;
+  if (k < n && d[k] == '-') ++k;
+  if (k >= n || d[k] < '0' || d[k] > '9') return (size_t)-1;
+  size_t save = k;
+  // grouped alternative: 1..3 digits then one or more comma+3 digits
+  size_t g = k; size_t gd = 0;
+  while (g < n && gd < 3 && d[g] >= '0' && d[g] <= '9') { ++g; ++gd; }
+  bool grouped = false;
+  if (gd > 0) {
+    size_t p = g; int groups = 0;
+    while (p + 3 < n && d[p] == ',' && d[p+1] >= '0' && d[p+1] <= '9' && d[p+2] >= '0' && d[p+2] <= '9' && d[p+3] >= '0' && d[p+3] <= '9') {
+      p += 4; groups++;
+    }
+    if (groups > 0) { g = p; grouped = true; }
+  }
+  size_t e;
+  if (grouped) e = g;
+  else {
+    size_t p = save;
+    while (p < n && d[p] >= '0' && d[p] <= '9') ++p;
+    e = p;
+  }
+  // optional decimal [.,]digits
+  if (e + 1 < n && (d[e] == '.' || d[e] == ',') && d[e+1] >= '0' && d[e+1] <= '9') {
+    size_t p = e + 1;
+    while (p < n && d[p] >= '0' && d[p] <= '9') ++p;
+    e = p;
+  }
+  return e;
+}
+
+struct SkUnitTrig { size_t endtoken; int f; size_t k0; };
+static bool sk_find_unit_trigger(const uint8_t* seg, size_t segn, SkUnitTrig& out) {
+  bool have = false; SkUnitTrig best;
+  auto consider = [&](size_t endtoken, int f, size_t k0) {
+    if (!have || endtoken < best.endtoken || (endtoken == best.endtoken && f < best.f) ||
+        (endtoken == best.endtoken && f == best.f && k0 < best.k0)) {
+      best = {endtoken, f, k0}; have = true;
+    }
+  };
+  for (size_t i = 0; i < segn; ++i) {
+    if (seg[i] == '(') { consider(i+1, 0, i); break; }
+  }
+  if (segn >= 4) {
+    const uint8_t* p = (const uint8_t*)memmem(seg, segn, " or ", 4);
+    if (p) { size_t k = (size_t)(p - seg); consider(k+4, 1, k); }
+    p = (const uint8_t*)memmem(seg, segn, " ||", 3);
+    if (p) { size_t k = (size_t)(p - seg); consider(k+3, 4, k); }
+  } else if (segn >= 3) {
+    const uint8_t* p = (const uint8_t*)memmem(seg, segn, " ||", 3);
+    if (p) { size_t k = (size_t)(p - seg); consider(k+3, 4, k); }
+  }
+  if (segn >= 2) {
+    const uint8_t* p = (const uint8_t*)memmem(seg, segn, " /", 2);
+    if (p) { size_t k = (size_t)(p - seg); consider(k+2, 2, k); }
+    p = (const uint8_t*)memmem(seg, segn, " =", 2);
+    if (p) { size_t k = (size_t)(p - seg); consider(k+2, 3, k); }
+  }
+  if (!have) return false;
+  out = best;
+  return true;
+}
+
+static std::string sk_unit_predict(const computed_values::Zahl& x, const uint8_t* ub, size_t ubn) {
+  size_t a = 0, b = ubn;
+  while (a < b && (ub[a] == ' ' || ub[a] == '\t')) ++a;
+  while (b > a && (ub[b-1] == ' ' || ub[b-1] == '\t')) --b;
+  if (a >= b || b - a > 44) return "";
+  int si = computed_values::Aut::Schreibung(ub + a, (int)(b - a));
+  if (si < 0) return "";
+  int u1 = computed_values::Aut::Einheit(si);
+  if (u1 < 0 || u1 >= 41) return "";
+  int u2 = computed_values::kZiel[u1];
+  if (u2 < 0) return "";
+  uint64_t N=0, D=0; int yneg=0;
+  if (!computed_values::ValueOf(x.m, x.dx, x.neg, u1, u2, &N, &D, &yneg)) return "";
+  int r = 0;
+  for (int i = 0; i < 38; ++i) {
+    if (computed_values::kRegel[i][0] == u1 && computed_values::kRegel[i][1] == u2) { r = computed_values::kRegel[i][2]; break; }
+  }
+  int dd;
+  if (r == 0) dd = x.dx < 4 ? x.dx : 4;
+  else if (r == 4) dd = 0;
+  else if (r == 5) dd = 1;
+  else {
+    int s = r == 1 ? x.sig : (r == 2 ? (x.sig > 2 ? x.sig : 2) : (x.sig > 3 ? x.sig : 3));
+    dd = N ? s - 1 - computed_values::Exponent(N, D) : 0;
+  }
+  int intx = (int)x.nd - (int)x.dx;
+  int tk = x.tk || (computed_values::Exponent(N ? N : 1, D) >= 4 && !(intx >= 4 && !x.tk));
+  unsigned char o[64]; int n = 0;
+  if (yneg && N) o[n++] = '-';
+  int k = computed_values::Schreiben(N, D, dd, tk, x.dk, o + n);
+  if (!k) return "";
+  bool nonzero = false;
+  for (int i = 0; i < k; ++i) if (o[n+i] >= '1' && o[n+i] <= '9') { nonzero = true; break; }
+  if (!nonzero) return "";
+  return std::string((const char*)o, (size_t)(n + k));
+}
+
+static bool sk_unit_encode(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
+  for (uint8_t b : in) if (b == kSkMarkUnit) return false;
+  out.clear();
+  out.reserve(in.size());
+  const uint8_t* d = in.data(); size_t n = in.size();
+  size_t cursor = 0;
+  size_t search = 0;
+  while (search < n) {
+    // find next number match start at or after search
+    size_t start = (size_t)-1, mend = (size_t)-1;
+    for (size_t s = search; s < n; ++s) {
+      if (d[s] != '-' && !(d[s] >= '0' && d[s] <= '9')) continue;
+      size_t e = sk_match_number_at(d, n, s);
+      if (e != (size_t)-1 && e > s) { start = s; mend = e; break; }
+    }
+    if (start == (size_t)-1) break;
+    search = mend;
+    if (start < cursor) continue;
+    if (start > 0) {
+      uint8_t p = d[start-1];
+      if ((p >= '0' && p <= '9') || (p >= 'a' && p <= 'z') || p == '.' || p == ',') continue;
+    }
+    bool neg = (d[start] == '-');
+    size_t zs = start + (neg ? 1 : 0);
+    computed_values::Zahl x;
+    if (!computed_values::Lesen(d + zs, (int)(mend - zs), &x)) continue;
+    x.neg = neg ? 1 : 0;
+    size_t segn = n - mend; if (segn > 48) segn = 48;
+    const uint8_t* seg = d + mend;
+    const uint8_t* nl = (const uint8_t*)memchr(seg, '\n', segn);
+    if (nl) segn = (size_t)(nl - seg);
+    SkUnitTrig tg;
+    if (!sk_find_unit_trigger(seg, segn, tg)) continue;
+    std::string y = sk_unit_predict(x, seg, tg.k0);
+    if (y.size() <= 1) continue;
+    size_t p2 = mend + tg.endtoken;
+    if (p2 + y.size() > n) continue;
+    if (memcmp(d + p2, y.data(), y.size()) != 0) continue;
+    out.insert(out.end(), d + cursor, d + p2);
+    out.push_back(kSkMarkUnit);
+    cursor = p2 + y.size();
+  }
+  out.insert(out.end(), d + cursor, d + n);
+  return true;
+}
+
+static bool sk_unit_decode(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
+  out.clear();
+  out.reserve(in.size() + (in.size() >> 6));
+  for (size_t idx = 0; idx < in.size(); ++idx) {
+    uint8_t b = in[idx];
+    if (b != kSkMarkUnit) { out.push_back(b); continue; }
+    size_t n = out.size();
+    int f = -1; size_t ts = 0;
+    if (n >= 1 && out[n-1] == '(') { f = 0; ts = n - 1; }
+    else if (n >= 4 && memcmp(out.data()+n-4, " or ", 4) == 0) { f = 1; ts = n - 4; }
+    else if (n >= 2 && memcmp(out.data()+n-2, " /", 2) == 0) { f = 2; ts = n - 2; }
+    else if (n >= 2 && memcmp(out.data()+n-2, " =", 2) == 0) { f = 3; ts = n - 2; }
+    else if (n >= 3 && memcmp(out.data()+n-3, " ||", 3) == 0) { f = 4; ts = n - 3; }
+    if (f < 0) return false;
+    std::string y;
+    bool found = false;
+    size_t lo = ts > 48 ? ts - 48 : 0;
+    for (size_t s = ts; s-- > lo; ) {
+      const uint8_t* ub = out.data() + s;
+      size_t ubn = ts - s;
+      size_t a = 0, b = ubn;
+      while (a < b && (ub[a] == ' ' || ub[a] == '\t')) ++a;
+      while (b > a && (ub[b-1] == ' ' || ub[b-1] == '\t')) --b;
+      if (a >= b || b - a > 44) continue;
+      size_t pre_start = s > 40 ? s - 40 : 0;
+      size_t pre_end = s;
+      while (pre_end > pre_start && (out[pre_end-1] == ' ' || out[pre_end-1] == '\t')) --pre_end;
+      size_t pre_len = pre_end - pre_start;
+      if (!pre_len) continue;
+      // find regex match ending at pre_len (leftmost start that reaches end)
+      size_t mstart = (size_t)-1;
+      for (size_t st = 0; st < pre_len; ++st) {
+        uint8_t c0 = out[pre_start + st];
+        if (c0 != '-' && !(c0 >= '0' && c0 <= '9')) continue;
+        size_t me = sk_match_number_at(out.data() + pre_start, pre_len, st);
+        if (me == pre_len) { mstart = st; break; }
+      }
+      if (mstart == (size_t)-1) continue;
+      bool neg = (out[pre_start + mstart] == '-');
+      size_t zs = pre_start + mstart + (neg ? 1 : 0);
+      size_t ze = pre_start + pre_len;
+      computed_values::Zahl x;
+      if (!computed_values::Lesen(out.data() + zs, (int)(ze - zs), &x)) continue;
+      x.neg = neg ? 1 : 0;
+      std::string pot = sk_unit_predict(x, ub + a, b - a);
+      if (!pot.empty()) { y = pot; found = true; break; }
+    }
+    if (!found) return false;
+    out.insert(out.end(), y.begin(), y.end());
+  }
+  return true;
+}
+
+
+static inline bool is_ws(uint8_t c) { return c==' '||c=='\t'||c=='\n'||c=='\r'||c=='\x0b'||c=='\x0c'; }
+static inline uint8_t up1(uint8_t c) { return (c>='a'&&c<='z')? (uint8_t)(c-32): c; }
+static inline bool ieq3(const std::string& s, const char* lit3) {
+  return s.size()==3 && (uint8_t)s[0]==(uint8_t)lit3[0] && (uint8_t)s[1]==(uint8_t)lit3[1] && (uint8_t)s[2]==(uint8_t)lit3[2];
+}
+static inline bool starts_with(const uint8_t* p, size_t n, const char* lit, size_t l) {
+  return n>=l && memcmp(p, lit, l)==0;
+}
+
+static void sk_lead_years(const uint8_t* page, size_t n, int& jb, int& jd) {
+  jb = jd = 0;
+  size_t i = 0; int ls = 0; size_t lti = 0; int ltief = 0, lstrich = 0, lgeb = 0, ljn = 0; int lj[2] = {0,0};
+  while (i < n) {
+    uint8_t c = page[i];
+    if (ls == 0) {
+      if (c == 39 && i >= 2 && page[i-2]=='\'' && page[i-1]=='\'' && page[i]=='\'') { ls = 1; lti = i; }
+    } else if (ls == 1) {
+      if (c == 40) { ls = 2; ltief = 1; lti = i; ljn = 0; lstrich = 0; lgeb = 0; }
+      else if (i - lti > 400 || (c == '=' && i >= 1 && page[i-1] == '\n')) { ls = 3; }
+    } else if (ls == 2) {
+      if (c == 40) ltief++;
+      else if (c == 41) {
+        ltief--;
+        if (ltief == 0) {
+          ls = 3;
+          if (ljn >= 2 && lstrich && !lgeb && lj[1] > lj[0] && lj[1]-lj[0] <= 120) { jb=lj[0]; jd=lj[1]; return; }
+          if (ljn == 1 && lgeb) { jb=lj[0]; jd=0; return; }
+          return;
+        }
+      } else if (i - lti > 400) { return; }
+      else {
+        if (c >= '0' && c <= '9' && (i == 0 || !(page[i-1] >= '0' && page[i-1] <= '9'))) {
+          size_t j = i;
+          while (j < n && page[j] >= '0' && page[j] <= '9') ++j;
+          size_t nd = j - i;
+          if ((nd == 3 || nd == 4) && (j >= n || !(page[j] >= '0' && page[j] <= '9'))) {
+            int y = 0;
+            for (size_t k=i;k<j;++k) y = y*10 + (page[k]-'0');
+            if (y >= 100 && y <= 2010) {
+              if (ljn < 2) lj[ljn] = y; else lj[1] = y;
+              ljn++;
+            }
+          }
+          i = j - 1;
+        }
+        bool dash = (c == '-');
+        if (!dash && i >= 2) {
+          if (page[i-2]=='&' && page[i-1]=='&' && (page[i]=='*'||page[i]=='^')) dash = true;
+        }
+        if (!dash && i + 4 <= n && memcmp(page+i, "died", 4)==0) dash = true;
+        if (!dash && i + 2 <= n && page[i]=='d' && page[i+1]=='.') dash = true;
+        if (!dash && i + 4 <= n && memcmp(page+i, " to ", 4)==0) dash = true;
+        if (dash) lstrich = 1;
+        if (i + 4 <= n && memcmp(page+i, "born", 4)==0) lgeb = 1;
+        if (c == 'b' && i + 1 < n && page[i+1] == '.' && (i == 0 || !((page[i-1]>='A'&&page[i-1]<='Z') || (page[i-1]>='a'&&page[i-1]<='z')))) lgeb = 1;
+      }
+    }
+    ++i;
+  }
+}
+
+static void sk_split_tokens(const std::string& s, std::vector<std::string>& toks) {
+  toks.clear();
+  size_t i = 0, n = s.size();
+  while (i < n) {
+    while (i < n && is_ws((uint8_t)s[i])) ++i;
+    if (i >= n) break;
+    size_t j = i;
+    while (j < n && !is_ws((uint8_t)s[j])) ++j;
+    toks.emplace_back(s.data()+i, j-i);
+    i = j;
+  }
+}
+
+static std::string sk_stripped_title(const std::string& t) {
+  if (t.empty() || t.back() != ')') return "";
+  // find last '(' with no '(' or ')' strictly between it and the final ')'
+  size_t n = t.size();
+  size_t open = std::string::npos;
+  for (size_t k = n - 1; k > 0; --k) {
+    char c = t[k-1];
+    if (c == ')') return "";
+    if (c == '(') { open = k - 1; break; }
+  }
+  if (open == std::string::npos) return "";
+  std::string pre = t.substr(0, open);
+  if (!pre.empty() && pre.back() == ' ') pre.pop_back();
+  return pre;
+}
+
+struct SkDerivation { uint8_t marker; std::string bytes; };
+// Python derivations order with duplicate suppression; returns all derivations mapped to markers
+static void sk_build_derivations(const std::string& title, std::vector<SkDerivation>& out) {
+  out.clear();
+  auto add_raw = [&](uint8_t marker, const std::string& s, std::vector<std::pair<uint8_t,std::string>>& all) {
+    if (s.empty()) return;
+    for (auto& e : all) if (e.second == s) return;
+    all.emplace_back(marker, s);
+  };
+  std::vector<std::pair<uint8_t,std::string>> all;
+  std::vector<std::string> toks;
+  sk_split_tokens(title, toks);
+  std::string stripped = sk_stripped_title(title);
+  add_raw(kSkMarkExact, title, all);
+  if (toks.size() >= 2) {
+    std::string lf = toks.back();
+    lf += ", ";
+    for (size_t k=0;k+1<toks.size();++k) { if (k) lf += ' '; lf += toks[k]; }
+    add_raw(kSkMarkLastFirst, lf, all);
+    add_raw(kSkMarkLastOnly, toks.back(), all);
+    if (ieq3(toks[0], "the") || (toks[0].size()>=3 && (toks[0][0]|32)=='t' && (toks[0][1]|32)=='h' && (toks[0][2]|32)=='e' && toks[0].size()==3)) {
+      // Python lower()==b'the' means size==3 exact
+      if (toks[0].size()==3 && (toks[0][0]|32)=='t' && (toks[0][1]|32)=='h' && (toks[0][2]|32)=='e') {
+        std::string rest = title.substr(toks[0].size() + 1);
+        std::string v = rest + ", " + toks[0];
+        add_raw(kSkMarkTheEnd, v, all);
+      }
+    }
+    std::string lfuc = lf; lfuc[0] = (char)up1((uint8_t)lfuc[0]);
+    add_raw(kSkMarkLastFirstUC, lfuc, all);
+    std::string louc = toks.back(); louc[0] = (char)up1((uint8_t)louc[0]);
+    add_raw(kSkMarkLastOnlyUC, louc, all);
+  }
+  if (!stripped.empty()) {
+    std::vector<std::string> st;
+    sk_split_tokens(stripped, st);
+    if (st.size() >= 2) {
+      std::string slf = st.back(); slf += ", ";
+      for (size_t k=0;k+1<st.size();++k) { if (k) slf += ' '; slf += st[k]; }
+      add_raw(kSkMarkStripLastFirst, slf, all);
+      if (st[0].size()==3 && (st[0][0]|32)=='t' && (st[0][1]|32)=='h' && (st[0][2]|32)=='e') {
+        std::string rest = stripped.substr(st[0].size() + 1);
+        std::string v = rest + ", " + st[0];
+        add_raw(kSkMarkStripTheEnd, v, all);
+      }
+    }
+  }
+  for (auto& e : all) {
+    if (!e.second.empty() && !sk_has_reserved(e.second)) out.push_back({e.first, e.second});
+  }
+}
+
+static void sk_encode_sortkey_page(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
+  size_t nl = n;
+  for (size_t i=0;i<n;++i) if (p[i]=='\n') { nl=i; break; }
+  if (nl == n) { out.insert(out.end(), p, p+n); return; }
+  std::string title((const char*)p, nl);
+  const uint8_t* body = p + nl + 1;
+  size_t blen = n - (nl + 1);
+  std::vector<SkDerivation> derivs;
+  sk_build_derivations(title, derivs);
+  std::vector<std::pair<std::string,uint8_t>> mp; // key -> marker, derivation order
+  for (auto& d : derivs) {
+    bool dup=false;
+    for (auto& e : mp) if (e.first == d.bytes) { dup=true; break; }
+    if (!dup) mp.emplace_back(d.bytes, d.marker);
+  }
+  int jb=0, jd=0;
+  sk_lead_years(p, n, jb, jd);
+  if (mp.empty() && !jb && !jd) { out.insert(out.end(), p, p+n); return; }
+  out.insert(out.end(), p, p+nl+1); // title + newline
+  size_t i = 0;
+  const char* cat = "[Category:";
+  while (true) {
+    // find [Category:
+    const uint8_t* hit = (const uint8_t*)memmem(body+i, blen-i, cat, 10);
+    if (!hit) { out.insert(out.end(), body+i, body+blen); break; }
+    size_t ci = (size_t)(hit - body);
+    const uint8_t* rb = (const uint8_t*)memchr(body+ci, ']', blen-ci);
+    if (!rb) { out.insert(out.end(), body+i, body+blen); break; }
+    size_t cj = (size_t)(rb - body);
+    out.insert(out.end(), body+i, body+ci);
+    out.insert(out.end(), body+ci, body+ci+10); // "[Category:"
+    size_t cs = ci + 10, ce = cj;
+    // year prefix
+    size_t cpos = cs;
+    std::string content;
+    bool year_replaced = false;
+    if (cs < ce && body[cs] >= '0' && body[cs] <= '9') {
+      size_t d = cs;
+      while (d < ce && body[d] >= '0' && body[d] <= '9') ++d;
+      size_t nd = d - cs;
+      if ((nd == 3 || nd == 4) && d < ce && body[d] == ' ') {
+        size_t ks = d + 1;
+        size_t klen = 0;
+        if (ks + 6 <= ce && memcmp(body+ks, "births", 6)==0) klen = 6;
+        else if (ks + 6 <= ce && memcmp(body+ks, "deaths", 6)==0) klen = 6;
+        if (klen) {
+          int y = 0;
+          for (size_t k=cs;k<d;++k) y = y*10 + (body[k]-'0');
+          bool is_birth = memcmp(body+ks, "births", 6)==0;
+          if (is_birth && jb && y == jb) {
+            out.push_back(kSkMarkBirth);
+            cpos = ks + 6; year_replaced = true;
+          } else if (!is_birth && jd && y == jd) {
+            out.push_back(kSkMarkDeath);
+            cpos = ks + 6; year_replaced = true;
+          }
+        }
+      }
+    }
+    // remaining content after potential year marker
+    size_t rem_start = cpos, rem_end = ce;
+    // find '|' in remaining original content
+    const uint8_t* pipe = (const uint8_t*)memchr(body+rem_start, '|', rem_end-rem_start);
+    if (pipe) {
+      size_t pp = (size_t)(pipe - body);
+      // copy target+pipe
+      out.insert(out.end(), body+rem_start, body+pp+1);
+      // key
+      uint8_t mk = 0; bool found=false;
+      for (auto& e : mp) {
+        if (e.first.size() == rem_end - (pp+1) && memcmp(e.first.data(), body+pp+1, e.first.size())==0) {
+          mk = e.second; found=true; break;
+        }
+      }
+      size_t klen = rem_end - (pp+1);
+      if (found && klen > 1) out.push_back(mk);
+      else out.insert(out.end(), body+pp+1, body+rem_end);
+    } else {
+      out.insert(out.end(), body+rem_start, body+rem_end);
+    }
+    out.push_back(']');
+    i = cj + 1;
+  }
+}
+
+static void sk_decode_sortkey_page(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
+  size_t nl = n;
+  for (size_t i=0;i<n;++i) if (p[i]=='\n') { nl=i; break; }
+  if (nl == n) { out.insert(out.end(), p, p+n); return; }
+  std::string title((const char*)p, nl);
+  const uint8_t* body = p + nl + 1;
+  size_t blen = n - (nl + 1);
+  std::vector<SkDerivation> derivs;
+  sk_build_derivations(title, derivs);
+  // reverse map: marker -> bytes (all derivations, no reserved skip? Python rev includes all derivations with RM regardless sk_has_reserved? derivations bytes don't contain unused normally)
+  std::vector<std::pair<uint8_t,std::string>> rev;
+  for (auto& d : derivs) rev.emplace_back(d.marker, d.bytes);
+  int jb=0,jd=0;
+  sk_lead_years(p, n, jb, jd);
+  out.insert(out.end(), p, p+nl+1);
+  size_t i = 0;
+  const char* cat = "[Category:";
+  while (true) {
+    const uint8_t* hit = (const uint8_t*)memmem(body+i, blen-i, cat, 10);
+    if (!hit) { out.insert(out.end(), body+i, body+blen); break; }
+    size_t ci = (size_t)(hit - body);
+    const uint8_t* rb = (const uint8_t*)memchr(body+ci, ']', blen-ci);
+    if (!rb) { out.insert(out.end(), body+i, body+blen); break; }
+    size_t cj = (size_t)(rb - body);
+    out.insert(out.end(), body+i, body+ci);
+    out.insert(out.end(), body+ci, body+ci+10);
+    size_t cs = ci + 10, ce = cj;
+    size_t pos = cs;
+    // expand year marker at start
+    if (cs < ce && (body[cs] == kSkMarkBirth || body[cs] == kSkMarkDeath)) {
+      int y = (body[cs]==kSkMarkBirth) ? jb : jd;
+      std::string ys = std::to_string(y);
+      out.insert(out.end(), ys.begin(), ys.end());
+      const char* word = (body[cs]==kSkMarkBirth) ? " births" : " deaths";
+      out.insert(out.end(), word, word+7);
+      pos++;
+    }
+    // remaining content [pos,ce)
+    // find '|'
+    const uint8_t* pipe = (const uint8_t*)memchr(body+pos, '|', ce-pos);
+    if (pipe) {
+      size_t pp = (size_t)(pipe - body);
+      out.insert(out.end(), body+pos, body+pp+1);
+      size_t ks = pp + 1;
+      size_t klen = ce - ks;
+      bool expanded=false;
+      if (klen == 1) {
+        for (auto& e : rev) {
+          if (e.first == body[ks]) { out.insert(out.end(), e.second.begin(), e.second.end()); expanded=true; break; }
+        }
+      }
+      if (!expanded) out.insert(out.end(), body+ks, body+ce);
+    } else {
+      out.insert(out.end(), body+pos, body+ce);
+    }
+    out.push_back(']');
+    i = cj + 1;
+  }
+}
+
+
+// page-level combined encode/decode (sort-key/year then numeric unit echo)
+static inline bool sk_encode_page(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
+  std::vector<uint8_t> st1;
+  sk_encode_sortkey_page(p, n, st1);
+  std::vector<uint8_t> st2;
+  if (!sk_unit_encode(st1, st2)) return false;
+  out.insert(out.end(), st2.begin(), st2.end());
+  return true;
+}
+static inline bool sk_decode_page(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
+  std::vector<uint8_t> in(p, p + n);
+  std::vector<uint8_t> st1;
+  if (!sk_unit_decode(in, st1)) return false;
+  sk_decode_sortkey_page(st1.data(), st1.size(), out);
+  return true;
+}
+
+static inline bool sk_ready_encode(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
+  size_t hlen = 0;
+  bool has_hdr = false;
+  if (in.size() >= 4 && (memcmp(in.data(), "W7HS", 4) == 0 || memcmp(in.data(), "W4HS", 4) == 0)) {
+    if (in.size() < 16) return false;
+    const uint32_t elen = w6_rd32(in.data() + 12);
+    if ((uint64_t)elen > (uint64_t)in.size() - 16) return false;
+    hlen = 16 + (size_t)elen;
+    has_hdr = true;
+  }
+  for (size_t i = hlen; i < in.size(); ++i) if (sk_is_reserved(in[i])) return false;
+  out.clear();
+  out.reserve(in.size());
+  if (has_hdr) out.insert(out.end(), in.begin(), in.begin() + hlen);
+  const size_t n = in.size();
+  size_t pos = hlen;
+  while (true) {
+    const uint8_t* hit = (pos < n) ? w2_find_page_end(in.data(), pos, n) : nullptr;
+    const size_t end = hit ? (size_t)(hit - in.data()) : n;
+    const size_t plen = end - pos;
+    if (plen) { if (!sk_encode_page(in.data() + pos, plen, out)) return false; }
+    if (!hit) break;
+    out.insert(out.end(), kPageEnd, kPageEnd + kPageEndLen);
+    pos = end + kPageEndLen;
+    if (pos >= n) break;
+  }
+  return true;
+}
+
+static inline bool sk_ready_decode(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
+  size_t hlen = 0;
+  bool has_hdr = false;
+  if (in.size() >= 4 && (memcmp(in.data(), "W7HS", 4) == 0 || memcmp(in.data(), "W4HS", 4) == 0)) {
+    if (in.size() < 16) return false;
+    const uint32_t elen = w6_rd32(in.data() + 12);
+    if ((uint64_t)elen > (uint64_t)in.size() - 16) return false;
+    hlen = 16 + (size_t)elen;
+    has_hdr = true;
+  }
+  out.clear();
+  out.reserve(in.size());
+  if (has_hdr) out.insert(out.end(), in.begin(), in.begin() + hlen);
+  const size_t n = in.size();
+  size_t pos = hlen;
+  while (true) {
+    const uint8_t* hit = (pos < n) ? w2_find_page_end(in.data(), pos, n) : nullptr;
+    const size_t end = hit ? (size_t)(hit - in.data()) : n;
+    const size_t plen = end - pos;
+    if (plen) { if (!sk_decode_page(in.data() + pos, plen, out)) return false; }
+    if (!hit) break;
+    out.insert(out.end(), kPageEnd, kPageEnd + kPageEndLen);
+    pos = end + kPageEndLen;
+    if (pos >= n) break;
+  }
+  return true;
+}
+
+static inline bool wave7_ready_encode(const std::vector<uint8_t>& ready,
+                                      std::vector<uint8_t>& out) {
+  std::vector<uint8_t> w6;
+  if (!wave6_ready_encode(ready, w6)) return false;
+  return sk_ready_encode(w6, out);
+}
+
+static inline bool wave7_ready_decode(const std::vector<uint8_t>& in,
+                                      std::vector<uint8_t>& out) {
+  std::vector<uint8_t> w6, raw;
+  if (!sk_ready_decode(in, w6)) return false;
+  if (!wave6_ready_decode(w6, raw)) return false;
   out.swap(raw);
   return true;
 }

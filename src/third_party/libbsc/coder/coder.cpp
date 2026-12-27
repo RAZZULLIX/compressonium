@@ -78,7 +78,7 @@ static INLINE int bsc_coder_num_blocks(int n)
 #ifdef LIBBSC_OPENMP
     int threads = omp_get_max_threads();
     if (threads < 1) threads = 1;
-    int cap = threads * 2;
+    int cap = threads;
     if (cap < 1) cap = 1;
     if (blocks > cap) blocks = cap;
 #endif

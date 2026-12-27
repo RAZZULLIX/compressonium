@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/enwik9-126%2C738%2C329%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/ratio-12.674%25-0b7285?style=flat-square" alt="Archive ratio">
-  <img src="https://img.shields.io/badge/max%20path-451.40%20s%20encode%20%2F%20370.04%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
+  <img src="https://img.shields.io/badge/enwik9-126%2C393%2C016%20B-0b7285?style=flat-square" alt="enwik9 archive size">
+  <img src="https://img.shields.io/badge/ratio-12.639%25-0b7285?style=flat-square" alt="Archive ratio">
+  <img src="https://img.shields.io/badge/max%20path-440.36%20s%20encode%20%2F%20364.74%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
 </p>
 
 # Compressonium
@@ -16,16 +16,16 @@ research project: a from-scratch testing ground for text transforms, context
 mixers, entropy coders, and full-enwik9 engineering. It keeps the experiments,
 the benchmark harness, the negative results, and the winning path in one place.
 
-The current maximum-compression path is **v5f**: a single unsplit MCM stream
-over the **NEIF/NEI5** preprocessing pipeline, using Qz-style text contexts,
+The current maximum-compression path is **NEI8 / v5f**: a single unsplit MCM
+stream over the **NEI8** preprocessing pipeline, using Qz-style text contexts,
 memory level 12, SSE3 calibration, and the current prefetch-optimized helper.
 It turns the 1,000,000,000-byte `enwik9` benchmark into a
-**126,738,329-byte archive** — **12.674%** of the input, or about **1.0139 bits
+**126,393,016-byte archive** — **12.639%** of the input, or about **1.0111 bits
 per byte**. On the local reference machine the complete pipeline encodes in
-**451.40 s** and decodes in **370.04 s**, restoring enwik9 byte-exact.
+**440.36 s** and decodes in **364.74 s**, restoring enwik9 byte-exact.
 
-The fast path spans **157,680,810 bytes** (22.71 s encode / 5.96 s decode, one
-chunk) down to **173,074,364 bytes** (14.75 s / 4.26 s, eight parallel chunks)
+The fast path spans **157,526,722 bytes** (21.51 s encode / 5.86 s decode, one
+chunk) down to **172,915,388 bytes** (13.71 s / 4.20 s, eight parallel chunks)
 on the full 1,000,000,000-byte input.
 
 > This repository is a working research codebase, not a product fork. The
@@ -52,18 +52,18 @@ byte-exact: SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default** | **126,738,329 B** | **451.40 s** | **370.04 s** | **10.48 / 8.42 GB** |
-| Max — `N=4` (`--splits 4`) | 127,970,722 B | 314.09 s | 230.20 s | 51.28 / 39.21 GB |
-| Max — `N=8` (`--splits 8`) | 128,483,897 B | 358.74 s | 271.26 s | 67.56 / 62.54 GB |
-| Max — `N=2` (`--splits 2`) | 128,498,595 B | 285.73 s | 209.40 s | 18.06 / 15.85 GB |
-| Fast — `N=1` | 157,680,810 B | 22.71 s | 5.96 s | 5.50 / 4.80 GB |
-| Fast — `N=2` | 162,591,108 B | 19.75 s | 5.07 s | 5.51 / 4.82 GB |
-| Fast — `N=4` | 167,727,222 B | 15.58 s | 4.58 s | 5.53 / 4.83 GB |
-| Fast — `N=8` | 173,074,364 B | 14.75 s | 4.26 s | 5.56 / 3.98 GB |
+| **Max — `N=1` default** | **126,393,016 B** | **440.36 s** | **364.74 s** | **10.45 / 8.42 GB** |
+| Max — `N=4` (`--splits 4`) | 127,643,235 B | 316.04 s | 237.54 s | 51.24 / 39.18 GB |
+| Max — `N=8` (`--splits 8`) | 128,150,940 B | 366.96 s | 280.92 s | 67.45 / 62.54 GB |
+| Max — `N=2` (`--splits 2`) | 128,166,734 B | 283.93 s | 211.33 s | 18.02 / 15.84 GB |
+| Fast — `N=1` | 157,526,722 B | 21.51 s | 5.86 s | 5.25 / 4.49 GB |
+| Fast — `N=2` | 162,432,468 B | 18.61 s | 4.99 s | 5.27 / 4.50 GB |
+| Fast — `N=4` | 167,567,388 B | 14.34 s | 4.30 s | 5.28 / 4.51 GB |
+| Fast — `N=8` | 172,915,388 B | 13.71 s | 4.20 s | 5.31 / 3.74 GB |
 
 Compressed size excludes decompressor program files. For anyone adding them
-separately: the Max path uses the NEI5 wrapper (**257,344 B**) plus the MCM
-0.84 helper (**868,152 B**); the Fast path binary is **1,809,896 B**.
+separately: the Max path uses the NEI8 wrapper (**285,460 B**) plus the MCM
+0.84 helper (**878,724 B**); the Fast path binary is **1,814,864 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run. Fast-path rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers,
@@ -89,8 +89,8 @@ enwik9 (1,000,000,000 B)
         └── census side blocks
                         │
                         ▼
-        reversible wave1–wave4 transforms
-        (title/redirect/link/header/side transforms)
+        reversible wave1–wave7 transforms
+        (title/redirect/link/header/side/sortkey/unit transforms)
                         │
                         ▼
         combined transformed stream
@@ -100,10 +100,10 @@ enwik9 (1,000,000,000 B)
         13 text contexts, memory level 12, SSE3
                         │
                         ▼
-        NEI5 container → 126,738,329 B
+        NEI8 container → 126,393,016 B
 ```
 
-### 1. NEIF/NEI5 preprocessing
+### 1. NEIF/NEI8 preprocessing
 
 `src/compressonium_neif.cpp` runs the cmix-neif top-6 preprocessing pipeline
 with `NEIF_STOP_READY=1`, stopping before the internal cmix backend. It then
@@ -116,11 +116,16 @@ applies the reversible transform stack in `src/preproc_transforms.hpp`:
 3. Wave 3: piped-link label relation coding, redirected-link extension, and
    consecutive author/timestamp-day header markers.
 4. Wave 4: header revision-ID interpolation residual.
+5. Wave 5: extended title echo with disambiguation-base markers.
+6. Wave 6: header timestamp median-slope predictor.
+7. Wave 7: category sort-key and lead-year category echo, plus computed
+   unit-conversion echo using the upstream value tables.
 
 The transforms shrink and normalize the stream before the expensive context
 mixer runs and are inverted in reverse order during decode. The container is
-`NEI5` with a 12-byte header (magic + side-block length) followed by the MCM
-payload; `NEI4`, `NEI3`, `NEI2`, and legacy `NEIF` archives remain decodable.
+`NEI8` with a 12-byte header (magic + side-block length) followed by the MCM
+payload; `NEI7`, `NEI6`, `NEI5`, `NEI4`, `NEI3`, `NEI2`, and legacy `NEIF`
+archives remain decodable.
 
 The preprocessing assets (`src/third_party/cmixneif/pre/cmix_stream`, its
 dictionary and article-order files) are needed for encoding. Decoding an
@@ -169,15 +174,16 @@ explicit primer; `--primer-mb 0` restores classic independent chunks.
 ### 4. Fast path (`compressonium c`)
 
 `build/compressonium` is the separate fast multi-mode binary. For wiki-like
-input it selects mode 39: reversible page-ID delta coding, extended title echo
+input it selects mode 40: reversible page-ID delta coding, extended title echo
 with disambiguation-base markers, normalized link-relation coding, title-word
 echo (all alphabetic title words length ≥4 with exact/lower/Title/UPPER case
-variants), and the numeric/URL tokenizer feed the libbsc/BWT/QLFC backend. Large
+variants), the numeric/URL tokenizer, and reversible XML header tokenization
+feed the libbsc/BWT/QLFC backend. Large
 allocations use 2 MiB-aligned `MADV_HUGEPAGE` memory; marker/title/link scanners
 are AVX2/memchr accelerated, decode uses direct destination spans, BWT uses
 the tuned 16-thread cap, and QLFC block count is capped at `2 × threads` for
 better block/ratio balance. Page-ID decode reserves the exact output size
-before expansion. Legacy modes 13–15, 36, 37 and 38 remain decodable. It is
+before expansion. Legacy modes 13–15 and 36–39 remain decodable. It is
 intentionally separate from the max path; do not compare its ratio to the
 NEIF path without noting the time budget difference.
 
@@ -203,7 +209,7 @@ Minimum host requirements for the reference measurements:
 # Fast multi-mode binary
 make
 
-# Max NEIF/NEI5 wrapper
+# Max NEI8 wrapper
 make neif
 
 # Rebuild the pinned MCM 0.84 helper
@@ -253,8 +259,8 @@ kept in the repository:
 ```text
 src/
   compressonium.cpp          fast multi-mode compressor + CLI
-  compressonium_neif.cpp     max NEI5 wrapper (preprocessing + MCM + inverse)
-  preproc_transforms.hpp     reversible wave1–wave4 stream transforms
+  compressonium_neif.cpp     max NEI8 wrapper (preprocessing + MCM + inverse)
+  preproc_transforms.hpp     reversible wave1–wave7 stream transforms
   mcm084_par.hpp             split-count MCM 0.84 helper runner + decoder
   repo_paths.hpp             portable bundled-binary/asset lookup
   bwt_codec.hpp, range_codec.hpp, filters.hpp, ...
@@ -318,9 +324,9 @@ here.
 
 ## Status
 
-Current version: **v5f** — max archive **126,738,329 B**, full encode **451.40 s**,
-full decode **370.04 s**; fast archive **157,680,810 B**, encode **22.71 s**,
-decode **5.96 s**; exact enwik9 SHA-256. The open research target is
+Current version: **NEI8 / v5f** — max archive **126,393,016 B**, full encode
+**440.36 s**, full decode **364.74 s**; fast mode 40 archive **157,526,722 B**,
+encode **21.51 s**, decode **5.86 s**; exact enwik9 SHA-256. The open research target is
 **≤110 MB compressed enwik9 with ≤600 s decompression**; closing the remaining
 gap requires a materially stronger model or backend. See `research/` for the
 complete experiment trail.
