@@ -21,6 +21,7 @@ using namespace std;
 #include "readalike_prepr/article_reorder.h"
 #include "readalike_prepr/census_transform.h"
 #include "isbn_check.h"
+#include "preproc_transforms.hpp"
 namespace ppmd_page { void dyn_tick() {} }
 static bool copy_isbn_unpack(const char* inpath, const char* outpath) {
     isbn_check::UnpackFile(inpath, outpath);
@@ -88,12 +89,18 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
     if (!read_file((dir + "/.ready4cmix").c_str(), ready)) return false;
     if (!read_file((dir + "/neif_side_censblockp").c_str(), side1)) return false;
     if (!read_file((dir + "/neif_side_censblock").c_str(), side2)) return false;
+    vector<uint8_t> side;
+    side.reserve(side1.size() + side2.size());
+    side.insert(side.end(), side1.begin(), side1.end());
+    side.insert(side.end(), side2.begin(), side2.end());
+    vector<uint8_t> ready_t, side_t;
+    preproc_tf::titledup_encode(ready, ready_t);
+    preproc_tf::rle_side_encode(side, side_t);
     vector<uint8_t> comb;
-    comb.reserve(ready.size() + side1.size() + side2.size());
-    comb.insert(comb.end(), ready.begin(), ready.end());
-    comb.insert(comb.end(), side1.begin(), side1.end());
-    comb.insert(comb.end(), side2.begin(), side2.end());
-    uint64_t side_len = (uint64_t)side1.size() + side2.size();
+    comb.reserve(ready_t.size() + side_t.size());
+    comb.insert(comb.end(), ready_t.begin(), ready_t.end());
+    comb.insert(comb.end(), side_t.begin(), side_t.end());
+    uint64_t side_len = (uint64_t)side_t.size();
     vector<uint8_t> payload;
     if (use_wrt) {
         vector<uint8_t> wcomb;
@@ -133,7 +140,7 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
     }
     vector<uint8_t> arc;
     arc.reserve(12 + payload.size());
-    arc.insert(arc.end(), {'N','E','I','F'});
+    arc.insert(arc.end(), {'N','E','I','2'});
     put_u64(arc, side_len);
     arc.insert(arc.end(), payload.begin(), payload.end());
     bool ok = write_file(output.c_str(), arc);
@@ -143,7 +150,10 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
 static bool decode_neif(const string& input, const string& output) {
     vector<uint8_t> arc;
     if (!read_file(input.c_str(), arc)) return false;
-    if (arc.size() < 12 || string((char*)arc.data(), 4) != "NEIF") { cerr << "bad NEIF archive\n"; return false; }
+    if (arc.size() < 12) { cerr << "bad NEIF archive\n"; return false; }
+    string magic((char*)arc.data(), 4);
+    bool transformed = magic == "NEI2";
+    if (!transformed && magic != "NEIF") { cerr << "bad NEIF archive\n"; return false; }
     size_t p = 4; uint64_t side_len = 0;
     if (!get_u64(arc, p, side_len)) return false;
     vector<uint8_t> payload(arc.begin() + p, arc.end());
@@ -164,14 +174,22 @@ static bool decode_neif(const string& input, const string& output) {
     }
     if (side_len > comb.size() || comb.size() - side_len < 2) { cerr << "bad side length\n"; return false; }
     size_t ready_len = comb.size() - (size_t)side_len;
+    vector<uint8_t> ready, side;
+    if (transformed) {
+        vector<uint8_t> ready_t(comb.begin(), comb.begin() + ready_len);
+        vector<uint8_t> side_t(comb.begin() + ready_len, comb.end());
+        preproc_tf::titledup_decode(ready_t, ready);
+        preproc_tf::rle_side_decode(side_t, side);
+    } else {
+        ready.assign(comb.begin(), comb.begin() + ready_len);
+        side.assign(comb.begin() + ready_len, comb.end());
+    }
     char tmpl[] = "/tmp/cmpneifdXXXXXX";
     char* td = mkdtemp(tmpl);
     if (!td) return false;
     string dir(td);
     char cwd[PATH_MAX]; if (!getcwd(cwd, sizeof cwd)) return false;
     string out_abs = abs_path(output);
-    vector<uint8_t> ready(comb.begin(), comb.begin() + ready_len);
-    vector<uint8_t> side(comb.begin() + ready_len, comb.end());
     if (!write_file((dir + "/ready.bin").c_str(), ready)) return false;
     if (!write_file((dir + "/side.bin").c_str(), side)) return false;
     if (chdir(dir.c_str()) != 0) return false;
@@ -179,6 +197,56 @@ static bool decode_neif(const string& input, const string& output) {
     if (chdir(cwd) != 0) return false;
     system(("rm -rf \"" + dir + "\"").c_str());
     return ok;
+}
+
+static bool encode_comb_proto(const string& input, const string& output, uint64_t side_len, uint32_t splits) {
+    vector<uint8_t> comb;
+    if (!read_file(input.c_str(), comb)) return false;
+    if (side_len > comb.size()) return false;
+    size_t ready_len = comb.size() - (size_t)side_len;
+    vector<uint8_t> ready(comb.begin(), comb.begin() + ready_len);
+    vector<uint8_t> side(comb.begin() + ready_len, comb.end());
+    vector<uint8_t> ready_t, side_t;
+    preproc_tf::titledup_encode(ready, ready_t);
+    preproc_tf::rle_side_encode(side, side_t);
+    vector<uint8_t> tcomb;
+    tcomb.reserve(ready_t.size() + side_t.size());
+    tcomb.insert(tcomb.end(), ready_t.begin(), ready_t.end());
+    tcomb.insert(tcomb.end(), side_t.begin(), side_t.end());
+    vector<uint8_t> payload;
+    if (!mcm084p::encode_parallel(tcomb, payload, splits)) return false;
+    vector<uint8_t> arc;
+    arc.reserve(12 + payload.size());
+    arc.insert(arc.end(), {'N','E','I','2'});
+    put_u64(arc, (uint64_t)side_t.size());
+    arc.insert(arc.end(), payload.begin(), payload.end());
+    return write_file(output.c_str(), arc);
+}
+static bool decode_comb_proto(const string& input, const string& output) {
+    vector<uint8_t> arc;
+    if (!read_file(input.c_str(), arc)) return false;
+    if (arc.size() < 12) return false;
+    string magic((char*)arc.data(), 4);
+    bool transformed = magic == "NEI2";
+    if (!transformed && magic != "NEIF") return false;
+    size_t p = 4; uint64_t side_len = 0;
+    if (!get_u64(arc, p, side_len)) return false;
+    vector<uint8_t> payload(arc.begin() + p, arc.end());
+    vector<uint8_t> comb;
+    if (!mcm084p::decode_parallel(payload, comb)) return false;
+    if (!transformed) return write_file(output.c_str(), comb);
+    if (side_len > comb.size()) return false;
+    size_t ready_len = comb.size() - (size_t)side_len;
+    vector<uint8_t> ready_t(comb.begin(), comb.begin() + ready_len);
+    vector<uint8_t> side_t(comb.begin() + ready_len, comb.end());
+    vector<uint8_t> ready, side;
+    preproc_tf::titledup_decode(ready_t, ready);
+    preproc_tf::rle_side_decode(side_t, side);
+    vector<uint8_t> out;
+    out.reserve(ready.size() + side.size());
+    out.insert(out.end(), ready.begin(), ready.end());
+    out.insert(out.end(), side.begin(), side.end());
+    return write_file(output.c_str(), out);
 }
 int main(int argc, char** argv) {
     vector<string> pos;
@@ -238,6 +306,19 @@ int main(int argc, char** argv) {
         } else {
             pos.push_back(a);
         }
+    }
+    if (!pos.empty() && (pos[0] == "comb-c" || pos[0] == "comb-d")) {
+        if (pos[0] == "comb-c" && pos.size() == 4) {
+            char* end = nullptr;
+            unsigned long long sl = strtoull(pos[1].c_str(), &end, 10);
+            if (!end || *end) { cerr << "invalid side_len\n"; return 2; }
+            return encode_comb_proto(abs_path(pos[2]), pos[3], (uint64_t)sl, splits) ? 0 : 1;
+        }
+        if (pos[0] == "comb-d" && pos.size() == 3) {
+            return decode_comb_proto(abs_path(pos[1]), pos[2]) ? 0 : 1;
+        }
+        cerr << "usage: compressonium.neif comb-c <side_len> <combined_in> <archive_out> | comb-d <archive_in> <combined_out>\n";
+        return 2;
     }
     if (pos.size() != 3) {
         cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] [--wrt] in out | d in out\n";
