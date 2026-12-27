@@ -24,8 +24,9 @@ It turns the 1,000,000,000-byte `enwik9` benchmark into a
 per byte**. On the local reference machine the complete pipeline encodes in
 **451.40 s** and decodes in **370.04 s**, restoring enwik9 byte-exact.
 
-The fast path spans **160,759,570 bytes** (one chunk) down to **176,459,448
-bytes** (eight parallel chunks) on the full 1,000,000,000-byte input.
+The fast path spans **159,981,340 bytes** (25.79 s encode / 9.43 s decode, one
+chunk) down to **175,799,322 bytes** (15.03 s / 4.75 s, eight parallel chunks)
+on the full 1,000,000,000-byte input.
 
 > This repository is a working research codebase, not a product fork. The
 > benchmark target that drove the work — **≤110 MB archive and ≤600 s decode**
@@ -55,14 +56,14 @@ byte-exact: SHA-256
 | Max — `N=4` (`--splits 4`) | 127,970,722 B | 314.09 s | 230.20 s | 51.28 / 39.21 GB |
 | Max — `N=8` (`--splits 8`) | 128,483,897 B | 358.74 s | 271.26 s | 67.56 / 62.54 GB |
 | Max — `N=2` (`--splits 2`) | 128,498,595 B | 285.73 s | 209.40 s | 18.06 / 15.85 GB |
-| Fast — `N=1` | 160,759,570 B | 34.26 s | 12.16 s | 7.65 / 5.07 GB |
-| Fast — `N=2` | 165,806,798 B | 23.34 s | 8.05 s | 7.66 / 5.08 GB |
-| Fast — `N=4` | 171,054,426 B | 18.37 s | 5.97 s | 7.68 / 5.10 GB |
-| Fast — `N=8` | 176,459,448 B | 16.03 s | 4.94 s | 7.70 / 4.83 GB |
+| Fast — `N=1` | 159,981,340 B | 25.79 s | 9.43 s | 5.60 / 4.89 GB |
+| Fast — `N=2` | 165,333,954 B | 21.00 s | 6.30 s | 5.62 / 4.91 GB |
+| Fast — `N=4` | 170,468,336 B | 17.10 s | 5.16 s | 5.63 / 4.92 GB |
+| Fast — `N=8` | 175,799,322 B | 15.03 s | 4.75 s | 5.64 / 4.59 GB |
 
 Compressed size excludes decompressor program files. For anyone adding them
 separately: the Max path uses the NEI5 wrapper (**257,344 B**) plus the MCM
-0.84 helper (**868,152 B**); the Fast path binary is **1,755,704 B**.
+0.84 helper (**868,152 B**); the Fast path binary is **1,786,464 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run. Fast-path rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers,
@@ -167,11 +168,13 @@ explicit primer; `--primer-mb 0` restores classic independent chunks.
 
 ### 4. Fast path (`compressonium c`)
 
-`build/compressonium` is the separate fast multi-mode binary. It auto-selects
-a path for the input and includes BWT/QLFC, WRT/dictionary, record-filter, PPMd,
-context-mixing, and related modes. It is intentionally separate from the max
-path; do not compare its ratio to the NEIF path without noting the time budget
-difference.
+`build/compressonium` is the separate fast multi-mode binary. For wiki-like
+input it selects mode 36: reversible page-ID delta coding, extended title echo,
+and normalized link-relation coding feed the libbsc/BWT/QLFC backend, with AVX2
+marker scans, bulk copies, direct decode spans, and a 16-thread BWT cap. Legacy
+modes 13–15 remain available and old archives still decode. It is intentionally
+separate from the max path; do not compare its ratio to the NEIF path without
+noting the time budget difference.
 
 ## Benchmark environments
 
@@ -310,8 +313,9 @@ here.
 
 ## Status
 
-Current version: **v5f** — archive **126,738,329 B**, full encode **451.40 s**,
-full decode **370.04 s**, exact enwik9 SHA-256. The open research target is
+Current version: **v5f** — max archive **126,738,329 B**, full encode **451.40 s**,
+full decode **370.04 s**; fast archive **159,981,340 B**, encode **25.79 s**,
+decode **9.43 s**; exact enwik9 SHA-256. The open research target is
 **≤110 MB compressed enwik9 with ≤600 s decompression**; closing the remaining
 gap requires a materially stronger model or backend. See `research/` for the
 complete experiment trail.

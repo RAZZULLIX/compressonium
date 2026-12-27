@@ -21,7 +21,9 @@
 //  10: BWT -> MTF-RLE goal winner -> adaptive range coder
 //  11: MCM 0.84 context-mixing backend (-m9)
 //  12: MCM 0.84 context-mixing backend (-h9)
-//  13: wiki title+link echo -> libbsc QLFC/BWT (auto for wiki-like inputs)
+// 13: wiki title+link echo -> libbsc QLFC/BWT
+// 36: page-id delta -> extended wiki title/link echo -> libbsc QLFC/BWT
+//     (auto for wiki-like inputs)
 //  14: wiki title echo -> libbsc QLFC/BWT
 //  15: wiki link echo -> libbsc QLFC/BWT
 // 16: fx2 WRT/dictionary preprocessing -> libbsc QLFC/BWT
@@ -108,6 +110,7 @@ static void wiki_echo_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     out.clear();
     out.reserve(tmp.size() + (tmp.size() >> 3) + 512);
     wiki_link_echo::encode(tmp, out);
+    vector<uint8_t>().swap(tmp);
 }
 static void wiki_echo_decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     auto &tmp = g_wiki_tmp;
@@ -117,13 +120,119 @@ static void wiki_echo_decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     out.clear();
     out.reserve(tmp.size() + (tmp.size() >> 3) + 512);
     wiki_title_echo::decode(tmp, out);
+    vector<uint8_t>().swap(tmp);
 }
 
-static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, bool auto_mode) {
+namespace pageid_delta {
+static const uint8_t* find_bytes(const uint8_t* p, size_t n, const char* s, size_t slen) {
+    return (const uint8_t*)memmem(p, n, s, slen);
+}
+static bool parse_u64_canon(const uint8_t* p, size_t maxn, uint64_t& v, size_t& len) {
+    if (maxn == 0 || p[0] < '0' || p[0] > '9') return false;
+    uint64_t acc = 0;
+    size_t i = 0;
+    while (i < maxn && p[i] >= '0' && p[i] <= '9') {
+        unsigned d = (unsigned)(p[i] - '0');
+        if (acc > (ULLONG_MAX - d) / 10) return false;
+        acc = acc * 10 + d;
+        i++;
+    }
+    if (i > 1 && p[0] == '0') return false;
+    if (acc > (uint64_t)LLONG_MAX) return false;
+    v = acc; len = i;
+    return true;
+}
+static bool encode(const vector<uint8_t>& in, vector<uint8_t>& out) {
+    out.clear();
+    out.reserve(in.size());
+    const uint8_t* d = in.data();
+    size_t n = in.size(), i = 0;
+    long long prev = 0;
+    while (i < n) {
+        const uint8_t* pg = find_bytes(d + i, n - i, "<page>", 6);
+        if (!pg) { out.insert(out.end(), d + i, d + n); break; }
+        size_t pgpos = (size_t)(pg - d);
+        out.insert(out.end(), d + i, d + pgpos + 6);
+        i = pgpos + 6;
+        const uint8_t* tx = find_bytes(d + i, n - i, "<text", 5);
+        if (!tx) return false;
+        size_t txpos = (size_t)(tx - d);
+        const uint8_t* idp = find_bytes(d + i, txpos - i, "<id>", 4);
+        if (!idp) return false;
+        const uint8_t* revp = find_bytes(d + i, txpos - i, "<revision>", 10);
+        if (revp && revp < idp) return false;
+        size_t ds = (size_t)(idp - d) + 4;
+        uint64_t v; size_t dl;
+        if (!parse_u64_canon(d + ds, txpos - ds, v, dl)) return false;
+        if (ds + dl + 5 > txpos || memcmp(d + ds + dl, "</id>", 5) != 0) return false;
+        out.insert(out.end(), d + i, d + ds);
+        long long delta = (long long)v - prev;
+        string s = to_string(delta);
+        out.insert(out.end(), s.begin(), s.end());
+        out.insert(out.end(), d + ds + dl, d + txpos);
+        prev = (long long)v;
+        const uint8_t* pe = find_bytes(d + txpos, n - txpos, "</page>", 7);
+        size_t pend = pe ? (size_t)(pe - d) + 7 : n;
+        out.insert(out.end(), d + txpos, d + pend);
+        i = pend;
+    }
+    return true;
+}
+static bool decode(const vector<uint8_t>& in, vector<uint8_t>& out) {
+    out.clear();
+    out.reserve(in.size() + 1024);
+    const uint8_t* d = in.data();
+    size_t n = in.size(), i = 0;
+    long long prev = 0;
+    while (i < n) {
+        const uint8_t* pg = find_bytes(d + i, n - i, "<page>", 6);
+        if (!pg) { out.insert(out.end(), d + i, d + n); break; }
+        size_t pgpos = (size_t)(pg - d);
+        out.insert(out.end(), d + i, d + pgpos + 6);
+        i = pgpos + 6;
+        const uint8_t* tx = find_bytes(d + i, n - i, "<text", 5);
+        if (!tx) return false;
+        size_t txpos = (size_t)(tx - d);
+        const uint8_t* idp = find_bytes(d + i, txpos - i, "<id>", 4);
+        if (!idp) return false;
+        const uint8_t* revp = find_bytes(d + i, txpos - i, "<revision>", 10);
+        if (revp && revp < idp) return false;
+        size_t ds = (size_t)(idp - d) + 4;
+        size_t p = ds;
+        bool neg = false;
+        if (p < txpos && d[p] == '-') { neg = true; p++; }
+        if (p >= txpos || d[p] < '0' || d[p] > '9') return false;
+        unsigned long long acc = 0;
+        while (p < txpos && d[p] >= '0' && d[p] <= '9') {
+            unsigned dig = (unsigned)(d[p] - '0');
+            if (acc > (ULLONG_MAX - dig) / 10) return false;
+            acc = acc * 10 + dig;
+            p++;
+        }
+        long long delta = (long long)acc;
+        if (neg) delta = -delta;
+        if (p + 5 > txpos || memcmp(d + p, "</id>", 5) != 0) return false;
+        long long v = prev + delta;
+        prev = v;
+        out.insert(out.end(), d + i, d + ds);
+        string s = to_string(v);
+        out.insert(out.end(), s.begin(), s.end());
+        out.insert(out.end(), d + p, d + txpos);
+        const uint8_t* pe = find_bytes(d + txpos, n - txpos, "</page>", 7);
+        size_t pend = pe ? (size_t)(pe - d) + 7 : n;
+        out.insert(out.end(), d + txpos, d + pend);
+        i = pend;
+    }
+    return true;
+}
+} // namespace pageid_delta
+
+static void encode(vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, bool auto_mode) {
     uint8_t mode = req_mode;
+    const uint64_t orig_size = (uint64_t)in.size();
     if (auto_mode) {
         if (record_filter_like(in)) mode = 3;
-        else if (wiki_like(in)) mode = 13;
+        else if (wiki_like(in)) mode = 36;
         else mode = 2;
     }
 
@@ -182,11 +291,32 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
         payload.insert(payload.end(), rcs.begin(), rcs.end());
     } else if (mode == 11 || mode == 12) {
         mcm_codec(in, payload, false, mode == 11 ? "-m9" : "-h9");
+    } else if (mode == 36) {
+        vector<uint8_t> idt;
+        if (!pageid_delta::encode(in, idt)) {
+            vector<uint8_t>().swap(idt);
+            mode = 13;
+            wiki_echo_encode(in, work);
+            vector<uint8_t>().swap(in);
+        } else {
+            vector<uint8_t>().swap(in);
+            wiki_title_echo::encode_extended(idt, work);
+            vector<uint8_t>().swap(idt);
+            vector<uint8_t> linkw;
+            wiki_link_echo::encode_norm(work, linkw);
+            vector<uint8_t>().swap(work);
+            work.swap(linkw);
+        }
+        bool all_stored = bsc_encode(work, payload);
+        vector<uint8_t>().swap(work);
+        (void)all_stored;
     } else if (mode >= 13 && mode <= 15) {
         if (mode == 13) wiki_echo_encode(in, work);
         else if (mode == 14) wiki_title_echo::encode(in, work);
         else wiki_link_echo::encode(in, work);
+        vector<uint8_t>().swap(in);
         bool all_stored = bsc_encode(work, payload);
+        vector<uint8_t>().swap(work);
         (void)all_stored;
  } else if (mode == 16 || mode == 17) {
    if (mode == 17) wiki_echo_encode(in, work); else work = in;
@@ -240,11 +370,11 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_
 
     out.insert(out.end(), {'C', 'M', 'P', '3'});
     out.push_back(mode);
-    put_u64(out, (uint64_t)in.size());
+    put_u64(out, orig_size);
     out.insert(out.end(), payload.begin(), payload.end());
 }
 
-static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
+static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
     if (in.size() < 13 || memcmp(in.data(), "CMP3", 4) != 0) {
         cerr << "bad magic\n";
         exit(1);
@@ -252,14 +382,21 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     uint8_t mode = in[4];
     size_t p = 5;
     uint64_t orig = get_u64(in, p);
-    vector<uint8_t> payload(in.begin() + (ptrdiff_t)p, in.end());
+    const uint8_t* pdata = in.data() + p;
+    size_t plen = in.size() - p;
+    bool bsc_span = (mode == 2 || mode == 3 || (mode >= 13 && mode <= 15) ||
+                     mode == 36 ||
+                     mode == 16 || mode == 17 || mode == 27 || mode == 29 || mode == 30);
+    vector<uint8_t> payload;
+    if (!bsc_span) payload.assign(in.begin() + (ptrdiff_t)p, in.end());
     vector<uint8_t> work;
     if (mode <= 1) {
         bwt_decode(payload, work);
         if (mode == 1) record_filter_decode(work, out);
         else out = std::move(work);
     } else if (mode <= 3) {
-        bsc_decode(payload, work);
+        bsc_decode_span(pdata, plen, work);
+        vector<uint8_t>().swap(in);
         if (mode == 3) record_filter_decode(work, out);
         else out = std::move(work);
     } else if (mode == 4) {
@@ -298,25 +435,39 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         out = std::move(T);
     } else if (mode == 11 || mode == 12) {
         mcm_codec(payload, out, true, "");
+    } else if (mode == 36) {
+        bsc_decode_span(pdata, plen, work);
+        vector<uint8_t>().swap(in);
+        vector<uint8_t> dt, idt;
+        wiki_link_echo::decode_norm(work, dt);
+        vector<uint8_t>().swap(work);
+        wiki_title_echo::decode(dt, idt);
+        vector<uint8_t>().swap(dt);
+        if (!pageid_delta::decode(idt, out)) { cerr << "page-id decode failed\n"; exit(1); }
+        vector<uint8_t>().swap(idt);
     } else if (mode >= 13 && mode <= 15) {
-        bsc_decode(payload, work);
+        bsc_decode_span(pdata, plen, work);
+        vector<uint8_t>().swap(in);
         if (mode == 13) wiki_echo_decode(work, out);
         else if (mode == 14) wiki_title_echo::decode(work, out);
         else wiki_link_echo::decode(work, out);
  } else if (mode == 16 || mode == 17) {
-   bsc_decode(payload, work);
+   bsc_decode_span(pdata, plen, work);
+   vector<uint8_t>().swap(in);
    vector<uint8_t> raw;
    wrt_decode(work, raw);
    if (mode == 17) wiki_echo_decode(raw, out);
    else out = std::move(raw);
  } else if (mode == 27) {
-   bsc_decode(payload, work);
+   bsc_decode_span(pdata, plen, work);
+   vector<uint8_t>().swap(in);
    vector<uint8_t> pre, num;
    wrt_decode(work, pre);
    if (!numeric_decode(pre, num)) { cerr << "numeric decode failed\n"; exit(1); }
    wiki_echo_decode(num, out);
  } else if (mode == 29) {
-   bsc_decode(payload, work);
+   bsc_decode_span(pdata, plen, work);
+   vector<uint8_t>().swap(in);
    vector<uint8_t> pre, num, wik, raw;
    wrt_decode(work, pre);
    if (!numeric_decode(pre, num)) { cerr << "numeric decode failed\n"; exit(1); }
@@ -324,7 +475,8 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
    if (!census_transform_mem(wik, raw, false)) { cerr << "census decode failed\n"; exit(1); }
    out = std::move(raw);
  } else if (mode == 30) {
-   bsc_decode(payload, work);
+   bsc_decode_span(pdata, plen, work);
+   vector<uint8_t>().swap(in);
    vector<uint8_t> pre, num, wik, cen, ident;
    wrt_decode(work, pre);
    if (!numeric_decode(pre, num)) { cerr << "numeric decode failed\n"; exit(1); }

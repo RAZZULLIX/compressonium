@@ -8,38 +8,62 @@
 // see LICENSE for the full terms.
 #pragma once
 #include <bits/stdc++.h>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 namespace wiki_link_echo {
 using namespace std;
 
-static vector<uint8_t> read_all(const string &path) {
-    ifstream f(path, ios::binary);
-    if (!f) { cerr << "cannot open " << path << "\n"; exit(1); }
-    return vector<uint8_t>((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
-}
-static void write_all(const string &path, const vector<uint8_t> &v) {
-    ofstream f(path, ios::binary);
-    if (!f) { cerr << "cannot write " << path << "\n"; exit(1); }
-    f.write(reinterpret_cast<const char*>(v.data()), (streamsize)v.size());
-}
-
 static const uint8_t ESC = 0x01;
+
+static inline size_t scan2(const uint8_t* p, size_t n, uint8_t a, uint8_t b) {
+    size_t i = 0;
+#if defined(__AVX2__)
+    const __m256i va = _mm256_set1_epi8((char)a);
+    const __m256i vb = _mm256_set1_epi8((char)b);
+    for (; i + 32 <= n; i += 32) {
+        const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+        const __m256i m = _mm256_or_si256(_mm256_cmpeq_epi8(v, va), _mm256_cmpeq_epi8(v, vb));
+        const unsigned mask = (unsigned)_mm256_movemask_epi8(m);
+        if (mask) return i + (size_t)__builtin_ctz(mask);
+    }
+#endif
+    for (; i < n; ++i) {
+        uint8_t c = p[i];
+        if (c == a || c == b) return i;
+    }
+    return n;
+}
 
 static inline bool is_link_char(uint8_t c) {
     return c != '[' && c != ']' && c != '\n' && c != 0;
 }
 
 static inline void emit_escaped(vector<uint8_t> &out, const uint8_t *p, size_t len) {
-    for (size_t i = 0; i < len; i++) {
-        uint8_t c = p[i];
-        if (c == ESC) { out.push_back(ESC); out.push_back(0x00); }
-        else out.push_back(c);
+    const uint8_t *end = p + len;
+    while (p < end) {
+        const uint8_t *e = (const uint8_t *)memchr(p, ESC, (size_t)(end - p));
+        if (!e) {
+            out.insert(out.end(), p, end);
+            return;
+        }
+        if (e > p) out.insert(out.end(), p, e);
+        out.push_back(ESC);
+        out.push_back(0x00);
+        p = e + 1;
     }
 }
 
 static inline size_t esc_len(const uint8_t *p, size_t len) {
     size_t c = 0;
-    for (size_t x = 0; x < len; x++) c += (p[x] == ESC) ? 2 : 1;
-    return c;
+    const uint8_t *end = p + len;
+    while (p < end) {
+        const uint8_t *e = (const uint8_t *)memchr(p, ESC, (size_t)(end - p));
+        if (!e) break;
+        ++c;
+        p = e + 1;
+    }
+    return len + c;
 }
 
 static bool find_sub(const uint8_t *hay, size_t hlen, const uint8_t *needle, size_t nlen, size_t &pos) {
@@ -103,23 +127,24 @@ static inline size_t varint_len(size_t v) {
 static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     out.clear();
     out.reserve(in.size());
+    const uint8_t* data = in.data();
     size_t n = in.size();
     size_t i = 0;
     while (i < n) {
-        if (in[i] == '[' && i + 1 < n && in[i+1] == '[') {
+        if (data[i] == '[' && i + 1 < n && data[i+1] == '[') {
             size_t j = i + 2;
             size_t tstart = j;
-            while (j < n && is_link_char(in[j]) && in[j] != '|') j++;
+            while (j < n && is_link_char(data[j]) && data[j] != '|') j++;
             size_t tend = j;
-            if (j < n && in[j] == '|' && tend > tstart) {
+            if (j < n && data[j] == '|' && tend > tstart) {
                 size_t lstart = j + 1;
                 size_t k = lstart;
-                while (k < n && is_link_char(in[k]) && in[k] != ']') k++;
-                if (k + 1 < n && in[k] == ']' && in[k+1] == ']' && k > lstart) {
+                while (k < n && is_link_char(data[k]) && data[k] != ']') k++;
+                if (k + 1 < n && data[k] == ']' && data[k+1] == ']' && k > lstart) {
                     size_t lend = k;
-                    const uint8_t* T = in.data() + tstart;
+                    const uint8_t* T = data + tstart;
                     size_t Tlen = tend - tstart;
-                    const uint8_t* L = in.data() + lstart;
+                    const uint8_t* L = data + lstart;
                     size_t Llen = lend - lstart;
 
                     size_t bestCost = esc_len(L, Llen);
@@ -167,34 +192,39 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                     // Mode 7: partial embedded substring of target appearing inside label,
                     // with non-trivial prefix and suffix. Search for longest match.
                     if (Llen > 1 && Tlen > 1) {
-                        // For each possible start in T, find common substring with L.
-                        // Cap search to avoid O(n^2) blowups: limit to lengths where savings possible.
                         size_t bestK = 0, bestPos = 0, bestTStart = 0;
                         size_t bestCost7 = bestCost;
                         size_t maxK = min(Tlen, Llen);
-                        // Find longest common substring via DP would be O(Tlen*Llen); limit.
-                        // Use heuristic: try starts in L within first 64 bytes and T starts within first 64.
                         size_t limitL = min(Llen, (size_t)256);
                         size_t limitT = min(Tlen, (size_t)256);
-                        // Simple approach: for each pair (iL, iT), compute common prefix length.
-                        // Prune: only consider if k >= 4 and saves.
+                        const uint8_t* tbegin = T;
+                        const uint8_t* tendp = T + limitT;
                         for (size_t iL = 0; iL < limitL; iL++) {
-                            for (size_t iT = 0; iT < limitT; iT++) {
+                            // esc_len(L, iL) >= iL and the marker+varints cost >= 3,
+                            // so no iL at or beyond bestCost7-3 can improve the cost.
+                            if (iL + 3 >= bestCost7) break;
+                            size_t preEsc = esc_len(L, iL);
+                            const uint8_t* p = tbegin;
+                            while (p < tendp) {
+                                const uint8_t* found = (const uint8_t*)memchr(p, L[iL], (size_t)(tendp - p));
+                                if (!found) break;
+                                size_t iT = (size_t)(found - tbegin);
                                 size_t kk = 0;
                                 while (kk < maxK && iL + kk < Llen && iT + kk < Tlen
                                        && L[iL + kk] == T[iT + kk]) kk++;
-                                if (kk < 4) continue;
-                                size_t pre = iL;
-                                size_t suf = Llen - iL - kk;
-                                // Cost: prefix + ESC 07 + varint(iT) + varint(kk) + suffix
-                                size_t c = esc_len(L, pre) + 1 + varint_len(iT) + varint_len(kk)
-                                           + esc_len(L + iL + kk, suf);
-                                if (c < bestCost7) {
-                                    bestCost7 = c;
-                                    bestK = kk;
-                                    bestPos = iL;
-                                    bestTStart = iT;
+                                if (kk >= 4) {
+                                    size_t pre = iL;
+                                    size_t suf = Llen - iL - kk;
+                                    size_t c = preEsc + 1 + varint_len(iT) + varint_len(kk)
+                                               + esc_len(L + iL + kk, suf);
+                                    if (c < bestCost7) {
+                                        bestCost7 = c;
+                                        bestK = kk;
+                                        bestPos = iL;
+                                        bestTStart = iT;
+                                    }
                                 }
+                                p = found + 1;
                             }
                         }
                         if (bestK >= 4 && bestCost7 < bestCost) {
@@ -245,101 +275,124 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                 }
             }
         }
-        uint8_t c = in[i];
-        if (c == ESC) { out.push_back(ESC); out.push_back(0x00); }
-        else out.push_back(c);
-        i++;
+        if (data[i] == '[' || data[i] == ESC) {
+            uint8_t c = data[i];
+            if (c == ESC) { out.push_back(ESC); out.push_back(0x00); }
+            else out.push_back(c);
+            i++;
+            continue;
+        }
+        size_t start = i;
+        i += scan2(data + i, n - i, '[', ESC);
+        out.insert(out.end(), data + start, data + i);
     }
 }
 
 static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     out.clear();
-    out.reserve(in.size());
+    out.reserve(in.size() + (in.size() >> 3) + 512);
+    const uint8_t* data = in.data();
     size_t n = in.size();
+    vector<uint8_t> target, pre, suf;
+    target.reserve(256);
+    pre.reserve(256);
+    suf.reserve(256);
+
+    auto emit_open = [&]() {
+        out.push_back('['); out.push_back('[');
+        out.insert(out.end(), target.begin(), target.end());
+        out.push_back('|');
+    };
+    auto emit_close = [&]() {
+        out.push_back(']'); out.push_back(']');
+    };
+    auto read_suffix = [&](size_t s, size_t &endpos) -> bool {
+        suf.clear();
+        while (s < n) {
+            uint8_t c = data[s];
+            if (c == ESC) {
+                if (s + 1 < n && data[s+1] == 0x00) { suf.push_back(ESC); s += 2; }
+                else return false;
+            } else if (s + 1 < n && c == ']' && data[s+1] == ']') {
+                endpos = s;
+                return true;
+            } else if (c == ']' || c == '[') {
+                return false;
+            } else {
+                suf.push_back(c);
+                s++;
+            }
+        }
+        return false;
+    };
+
     size_t i = 0;
     while (i < n) {
-        if (in[i] == '[' && i + 1 < n && in[i+1] == '[') {
+        if (data[i] == '[' && i + 1 < n && data[i+1] == '[') {
             size_t j = i + 2;
-            vector<uint8_t> target;
+            target.clear();
             bool ok = true;
             while (j < n) {
-                if (in[j] == ESC) {
+                uint8_t c = data[j];
+                if (c == ESC) {
                     if (j + 1 >= n) { ok = false; break; }
-                    if (in[j+1] == 0x00) { target.push_back(ESC); j += 2; }
+                    if (data[j+1] == 0x00) { target.push_back(ESC); j += 2; }
                     else { ok = false; break; }
-                } else if (in[j] == '|') break;
-                else if (in[j] == ']' || in[j] == '[' || in[j] == '\n' || in[j] == 0) { ok = false; break; }
-                else { target.push_back(in[j]); j++; }
+                } else if (c == '|') break;
+                else if (c == ']' || c == '[' || c == '\n' || c == 0) { ok = false; break; }
+                else { target.push_back(c); j++; }
             }
-            if (ok && j < n && in[j] == '|' && !target.empty()) {
-                size_t k = j + 1;
-                vector<uint8_t> pre;
-                size_t m = k;
+            if (ok && j < n && data[j] == '|' && !target.empty()) {
+                pre.clear();
                 bool handled = false;
+                size_t m = j + 1;
                 while (m < n) {
-                    if (in[m] == ESC) {
+                    uint8_t c = data[m];
+                    if (c == ESC) {
                         if (m + 1 >= n) break;
-                        uint8_t b = in[m+1];
+                        uint8_t b = data[m+1];
                         if (b == 0x00) { pre.push_back(ESC); m += 2; continue; }
-                        auto emit_link = [&](const vector<uint8_t> &label) {
-                            out.push_back('['); out.push_back('[');
-                            out.insert(out.end(), target.begin(), target.end());
-                            out.push_back('|');
-                            out.insert(out.end(), label.begin(), label.end());
-                            out.push_back(']'); out.push_back(']');
-                        };
-                        auto read_suffix = [&](size_t start, vector<uint8_t> &suf, size_t &endpos) -> bool {
-                            size_t s = start;
-                            while (s < n) {
-                                if (in[s] == ESC) {
-                                    if (s + 1 < n && in[s+1] == 0x00) { suf.push_back(ESC); s += 2; }
-                                    else return false;
-                                } else if (s + 1 < n && in[s] == ']' && in[s+1] == ']') {
-                                    endpos = s;
-                                    return true;
-                                } else if (in[s] == ']' || in[s] == '[') {
-                                    return false;
-                                } else { suf.push_back(in[s]); s++; }
-                            }
-                            return false;
-                        };
                         if (b == 0x01) {
-                            if (m + 3 < n && in[m+2] == ']' && in[m+3] == ']') {
-                                vector<uint8_t> label = target;
-                                emit_link(label);
+                            if (m + 3 < n && data[m+2] == ']' && data[m+3] == ']') {
+                                emit_open();
+                                out.insert(out.end(), target.begin(), target.end());
+                                emit_close();
                                 i = m + 4;
                                 handled = true;
                             }
                             break;
                         }
                         if (b == 0x02) {
-                            vector<uint8_t> suf; size_t endpos = 0;
-                            if (read_suffix(m + 2, suf, endpos)) {
-                                vector<uint8_t> label = target;
-                                label.insert(label.end(), suf.begin(), suf.end());
-                                emit_link(label);
+                            size_t endpos = 0;
+                            if (read_suffix(m + 2, endpos)) {
+                                emit_open();
+                                out.insert(out.end(), target.begin(), target.end());
+                                out.insert(out.end(), suf.begin(), suf.end());
+                                emit_close();
                                 i = endpos + 2;
                                 handled = true;
                             }
                             break;
                         }
                         if (b == 0x03) {
-                            if (m + 3 < n && in[m+2] == ']' && in[m+3] == ']') {
-                                vector<uint8_t> label = pre;
-                                label.insert(label.end(), target.begin(), target.end());
-                                emit_link(label);
+                            if (m + 3 < n && data[m+2] == ']' && data[m+3] == ']') {
+                                emit_open();
+                                out.insert(out.end(), pre.begin(), pre.end());
+                                out.insert(out.end(), target.begin(), target.end());
+                                emit_close();
                                 i = m + 4;
                                 handled = true;
                             }
                             break;
                         }
                         if (b == 0x04) {
-                            vector<uint8_t> suf; size_t endpos = 0;
-                            if (read_suffix(m + 2, suf, endpos)) {
-                                vector<uint8_t> label = pre;
-                                label.insert(label.end(), target.begin(), target.end());
-                                label.insert(label.end(), suf.begin(), suf.end());
-                                emit_link(label);
+                            size_t endpos = 0;
+                            if (read_suffix(m + 2, endpos)) {
+                                emit_open();
+                                out.insert(out.end(), pre.begin(), pre.end());
+                                out.insert(out.end(), target.begin(), target.end());
+                                out.insert(out.end(), suf.begin(), suf.end());
+                                emit_close();
                                 i = endpos + 2;
                                 handled = true;
                             }
@@ -350,12 +403,12 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                             size_t p;
                             if (!read_varint(in, pos, p)) break;
                             if (p == 0 || p > target.size()) break;
-                            vector<uint8_t> suf; size_t endpos = 0;
-                            if (read_suffix(pos, suf, endpos)) {
-                                vector<uint8_t> label;
-                                label.insert(label.end(), target.begin(), target.begin() + p);
-                                label.insert(label.end(), suf.begin(), suf.end());
-                                emit_link(label);
+                            size_t endpos = 0;
+                            if (read_suffix(pos, endpos)) {
+                                emit_open();
+                                out.insert(out.end(), target.begin(), target.begin() + (ptrdiff_t)p);
+                                out.insert(out.end(), suf.begin(), suf.end());
+                                emit_close();
                                 i = endpos + 2;
                                 handled = true;
                             }
@@ -366,11 +419,11 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                             size_t sz;
                             if (!read_varint(in, pos, sz)) break;
                             if (sz == 0 || sz > target.size()) break;
-                            if (pos + 1 < n && in[pos] == ']' && in[pos+1] == ']') {
-                                vector<uint8_t> label;
-                                label.insert(label.end(), pre.begin(), pre.end());
-                                label.insert(label.end(), target.end() - sz, target.end());
-                                emit_link(label);
+                            if (pos + 1 < n && data[pos] == ']' && data[pos+1] == ']') {
+                                emit_open();
+                                out.insert(out.end(), pre.begin(), pre.end());
+                                out.insert(out.end(), target.end() - (ptrdiff_t)sz, target.end());
+                                emit_close();
                                 i = pos + 2;
                                 handled = true;
                             }
@@ -382,13 +435,14 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                             if (!read_varint(in, pos, tpos)) break;
                             if (!read_varint(in, pos, klen)) break;
                             if (tpos + klen > target.size() || klen == 0) break;
-                            vector<uint8_t> suf; size_t endpos = 0;
-                            if (read_suffix(pos, suf, endpos)) {
-                                vector<uint8_t> label = pre;
-                                label.insert(label.end(), target.begin() + tpos,
-                                             target.begin() + tpos + klen);
-                                label.insert(label.end(), suf.begin(), suf.end());
-                                emit_link(label);
+                            size_t endpos = 0;
+                            if (read_suffix(pos, endpos)) {
+                                emit_open();
+                                out.insert(out.end(), pre.begin(), pre.end());
+                                out.insert(out.end(), target.begin() + (ptrdiff_t)tpos,
+                                           target.begin() + (ptrdiff_t)(tpos + klen));
+                                out.insert(out.end(), suf.begin(), suf.end());
+                                emit_close();
                                 i = endpos + 2;
                                 handled = true;
                             }
@@ -396,31 +450,411 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                         }
                         pre.push_back(ESC); m++;
                         continue;
-                    } else if (m + 1 < n && in[m] == ']' && in[m+1] == ']') {
-                        vector<uint8_t> label = pre;
-                        out.push_back('['); out.push_back('[');
-                        out.insert(out.end(), target.begin(), target.end());
-                        out.push_back('|');
-                        out.insert(out.end(), label.begin(), label.end());
-                        out.push_back(']'); out.push_back(']');
+                    } else if (m + 1 < n && c == ']' && data[m+1] == ']') {
+                        emit_open();
+                        out.insert(out.end(), pre.begin(), pre.end());
+                        emit_close();
                         i = m + 2;
                         handled = true;
                         break;
-                    } else if (in[m] == ']' || in[m] == '[') {
+                    } else if (c == ']' || c == '[') {
                         break;
                     } else {
-                        pre.push_back(in[m]); m++;
+                        pre.push_back(c); m++;
                     }
                 }
                 if (handled) continue;
             }
         }
-        if (in[i] == ESC) {
-            if (i + 1 < n && in[i+1] == 0x00) { out.push_back(ESC); i += 2; continue; }
+        if (data[i] == ESC) {
+            if (i + 1 < n && data[i+1] == 0x00) { out.push_back(ESC); i += 2; continue; }
             out.push_back(ESC); i++; continue;
         }
-        out.push_back(in[i]);
-        i++;
+        if (data[i] == '[') {
+            out.push_back('['); i++; continue;
+        }
+        size_t start = i;
+        i += scan2(data + i, n - i, '[', ESC);
+        out.insert(out.end(), data + start, data + i);
+    }
+}
+
+static inline uint8_t norm_byte(uint8_t c, int k) {
+    if (k & 1) { if (c == '_') c = ' '; }
+    if (k >= 2) { if (c >= 'A' && c <= 'Z') c = (uint8_t)(c - 'A' + 'a'); }
+    return c;
+}
+
+static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
+    out.clear();
+    out.reserve(in.size());
+    const uint8_t* data = in.data();
+    size_t n = in.size();
+    size_t i = 0;
+    vector<uint8_t> B;
+    while (i < n) {
+        if (data[i] == '[' && i + 1 < n && data[i+1] == '[') {
+            size_t j = i + 2;
+            size_t tstart = j;
+            while (j < n && is_link_char(data[j]) && data[j] != '|') j++;
+            size_t tend = j;
+            if (j < n && data[j] == '|' && tend > tstart) {
+                size_t lstart = j + 1;
+                size_t k = lstart;
+                while (k < n && is_link_char(data[k]) && data[k] != ']') k++;
+                if (k + 1 < n && data[k] == ']' && data[k+1] == ']' && k > lstart) {
+                    size_t lend = k;
+                    const uint8_t* T = data + tstart;
+                    size_t Tlen = tend - tstart;
+                    const uint8_t* L = data + lstart;
+                    size_t Llen = lend - lstart;
+
+                    size_t bestCost = esc_len(L, Llen);
+                    int bestMode = 0, bestK = 0;
+                    size_t bPre = 0, bSuf = 0, bPart = 0, bPos = 0;
+
+                    auto consider = [&](const uint8_t* Bp, int kk) {
+                        auto upd = [&](size_t c, int mode, size_t pre, size_t suf, size_t part, size_t pos) {
+                            if (c < bestCost) {
+                                bestCost = c; bestMode = mode; bestK = kk;
+                                bPre = pre; bSuf = suf; bPart = part; bPos = pos;
+                            }
+                        };
+                        if (Llen == Tlen && memcmp(L, Bp, Tlen) == 0) {
+                            if (2 < bestCost) upd(2, 1, 0, 0, 0, 0);
+                        }
+                        if (Llen > Tlen && memcmp(L, Bp, Tlen) == 0) {
+                            size_t s = Llen - Tlen;
+                            size_t c = 2 + esc_len(L + Tlen, s);
+                            if (c < bestCost) upd(c, 2, 0, s, 0, 0);
+                        }
+                        if (Llen > Tlen && memcmp(L + (Llen - Tlen), Bp, Tlen) == 0) {
+                            size_t p = Llen - Tlen;
+                            size_t c = esc_len(L, p) + 2;
+                            if (c < bestCost) upd(c, 3, p, 0, 0, 0);
+                        }
+                        if (Llen > Tlen) {
+                            size_t pos;
+                            if (find_sub(L, Llen, Bp, Tlen, pos)) {
+                                size_t p = pos, s = Llen - pos - Tlen;
+                                size_t c = esc_len(L, p) + 2 + esc_len(L + pos + Tlen, s);
+                                if (c < bestCost) upd(c, 4, p, s, 0, 0);
+                            }
+                        }
+                        {
+                            size_t p = longest_common_prefix(L, Llen, Bp, Tlen);
+                            if (p > 0 && p < Tlen && p <= Llen) {
+                                size_t rest = Llen - p;
+                                size_t c = 1 + varint_len(p) + esc_len(L + p, rest);
+                                if (c < bestCost) upd(c, 5, 0, rest, p, 0);
+                            }
+                        }
+                        {
+                            size_t s = longest_common_suffix(L, Llen, Bp, Tlen);
+                            if (s > 0 && s < Tlen && s <= Llen) {
+                                size_t rest = Llen - s;
+                                size_t c = esc_len(L, rest) + 1 + varint_len(s);
+                                if (c < bestCost) upd(c, 6, rest, 0, s, 0);
+                            }
+                        }
+                        if (Llen > 1 && Tlen > 1) {
+                            size_t bestK2 = 0, bestPos = 0, bestTStart = 0;
+                            size_t bestCost7 = bestCost;
+                            size_t maxK = min(Tlen, Llen);
+                            size_t limitL = min(Llen, (size_t)256);
+                            size_t limitT = min(Tlen, (size_t)256);
+                            const uint8_t* tbegin = Bp;
+                            const uint8_t* tendp = Bp + limitT;
+                            for (size_t iL = 0; iL < limitL; iL++) {
+                                if (iL + 3 >= bestCost7) break;
+                                size_t preEsc = esc_len(L, iL);
+                                const uint8_t* p = tbegin;
+                                while (p < tendp) {
+                                    const uint8_t* found = (const uint8_t*)memchr(p, L[iL], (size_t)(tendp - p));
+                                    if (!found) break;
+                                    size_t iT = (size_t)(found - tbegin);
+                                    size_t kk2 = 0;
+                                    while (kk2 < maxK && iL + kk2 < Llen && iT + kk2 < Tlen &&
+                                           L[iL + kk2] == Bp[iT + kk2]) kk2++;
+                                    if (kk2 >= 4) {
+                                        size_t pre = iL;
+                                        size_t suf = Llen - iL - kk2;
+                                        size_t c = preEsc + 1 + varint_len(iT) + varint_len(kk2)
+                                                   + esc_len(L + iL + kk2, suf);
+                                        if (c < bestCost7) {
+                                            bestCost7 = c; bestK2 = kk2;
+                                            bestPos = iL; bestTStart = iT;
+                                        }
+                                    }
+                                    p = found + 1;
+                                }
+                            }
+                            if (bestK2 >= 4 && bestCost7 < bestCost) {
+                                upd(bestCost7, 7, bestPos, Llen - bestPos - bestK2, bestK2, bestTStart);
+                            }
+                        }
+                    };
+
+                    consider(T, 0);
+                    for (int kk = 1; kk <= 3 && bestCost > 2; kk++) {
+                        B.resize(Tlen);
+                        bool changed = false;
+                        for (size_t x = 0; x < Tlen; x++) {
+                            uint8_t v = norm_byte(T[x], kk);
+                            B[x] = v;
+                            if (v != T[x]) changed = true;
+                        }
+                        if (changed) consider(B.data(), kk);
+                    }
+
+                    if (bestMode != 0) {
+                        int code = bestMode;
+                        if (bestK > 0) code = 8 + (bestK - 1) * 7 + (bestMode - 1);
+                        out.push_back('['); out.push_back('[');
+                        emit_escaped(out, T, Tlen);
+                        out.push_back('|');
+                        if (bestMode == 1) {
+                            out.push_back(ESC); out.push_back((uint8_t)code);
+                        } else if (bestMode == 2) {
+                            out.push_back(ESC); out.push_back((uint8_t)code);
+                            emit_escaped(out, L + Tlen, bSuf);
+                        } else if (bestMode == 3) {
+                            emit_escaped(out, L, bPre);
+                            out.push_back(ESC); out.push_back((uint8_t)code);
+                        } else if (bestMode == 4) {
+                            emit_escaped(out, L, bPre);
+                            out.push_back(ESC); out.push_back((uint8_t)code);
+                            emit_escaped(out, L + bPre + Tlen, bSuf);
+                        } else if (bestMode == 5) {
+                            out.push_back(ESC); out.push_back((uint8_t)code);
+                            emit_varint(out, bPart);
+                            emit_escaped(out, L + bPart, bSuf);
+                        } else if (bestMode == 6) {
+                            emit_escaped(out, L, bPre);
+                            out.push_back(ESC); out.push_back((uint8_t)code);
+                            emit_varint(out, bPart);
+                        } else if (bestMode == 7) {
+                            emit_escaped(out, L, bPre);
+                            out.push_back(ESC); out.push_back((uint8_t)code);
+                            emit_varint(out, bPos);
+                            emit_varint(out, bPart);
+                            emit_escaped(out, L + bPre + bPart, bSuf);
+                        }
+                        out.push_back(']'); out.push_back(']');
+                        i = lend + 2;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (data[i] == '[' || data[i] == ESC) {
+            uint8_t c = data[i];
+            if (c == ESC) { out.push_back(ESC); out.push_back(0x00); }
+            else out.push_back(c);
+            i++;
+            continue;
+        }
+        size_t start = i;
+        i += scan2(data + i, n - i, '[', ESC);
+        out.insert(out.end(), data + start, data + i);
+    }
+}
+
+static void decode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
+    out.clear();
+    out.reserve(in.size() + (in.size() >> 3) + 512);
+    const uint8_t* data = in.data();
+    size_t n = in.size();
+    vector<uint8_t> target, pre, suf, base;
+    target.reserve(256);
+    pre.reserve(256);
+    suf.reserve(256);
+    base.reserve(256);
+
+    auto emit_begin = [&]() {
+        out.push_back('['); out.push_back('[');
+        out.insert(out.end(), target.begin(), target.end());
+        out.push_back('|');
+    };
+    auto emit_end = [&]() {
+        out.push_back(']'); out.push_back(']');
+    };
+    auto read_suffix = [&](size_t s, size_t &endpos) -> bool {
+        suf.clear();
+        while (s < n) {
+            uint8_t c = data[s];
+            if (c == ESC) {
+                if (s + 1 < n && data[s+1] == 0x00) { suf.push_back(ESC); s += 2; }
+                else return false;
+            } else if (s + 1 < n && c == ']' && data[s+1] == ']') {
+                endpos = s;
+                return true;
+            } else if (c == ']' || c == '[') {
+                return false;
+            } else {
+                suf.push_back(c);
+                s++;
+            }
+        }
+        return false;
+    };
+
+    size_t i = 0;
+    while (i < n) {
+        if (data[i] == '[' && i + 1 < n && data[i+1] == '[') {
+            size_t j = i + 2;
+            target.clear();
+            bool ok = true;
+            while (j < n) {
+                uint8_t c = data[j];
+                if (c == ESC) {
+                    if (j + 1 >= n) { ok = false; break; }
+                    if (data[j+1] == 0x00) { target.push_back(ESC); j += 2; }
+                    else { ok = false; break; }
+                } else if (c == '|') break;
+                else if (c == ']' || c == '[' || c == '\n' || c == 0) { ok = false; break; }
+                else { target.push_back(c); j++; }
+            }
+            if (ok && j < n && data[j] == '|' && !target.empty()) {
+                pre.clear();
+                bool handled = false;
+                size_t m = j + 1;
+                while (m < n) {
+                    uint8_t c = data[m];
+                    if (c == ESC) {
+                        if (m + 1 >= n) break;
+                        uint8_t b = data[m+1];
+                        if (b == 0x00) { pre.push_back(ESC); m += 2; continue; }
+                        int kk = 0, mode = 0;
+                        if (b >= 1 && b <= 7) { kk = 0; mode = b; }
+                        else if (b >= 8 && b <= 28) {
+                            int idx = b - 8;
+                            kk = 1 + idx / 7;
+                            mode = 1 + idx % 7;
+                        }
+                        if (mode == 0) {
+                            pre.push_back(ESC); m++;
+                            continue;
+                        }
+                        size_t Tlen = target.size();
+                        const uint8_t* Bp = target.data();
+                        if (kk > 0) {
+                            base.resize(Tlen);
+                            for (size_t x = 0; x < Tlen; x++) base[x] = norm_byte(target[x], kk);
+                            Bp = base.data();
+                        }
+                        if (mode == 1) {
+                            if (m + 3 < n && data[m+2] == ']' && data[m+3] == ']') {
+                                emit_begin();
+                                out.insert(out.end(), Bp, Bp + Tlen);
+                                emit_end();
+                                i = m + 4; handled = true;
+                            }
+                            break;
+                        }
+                        if (mode == 2) {
+                            size_t endpos = 0;
+                            if (read_suffix(m + 2, endpos)) {
+                                emit_begin();
+                                out.insert(out.end(), Bp, Bp + Tlen);
+                                out.insert(out.end(), suf.begin(), suf.end());
+                                emit_end();
+                                i = endpos + 2; handled = true;
+                            }
+                            break;
+                        }
+                        if (mode == 3) {
+                            if (m + 3 < n && data[m+2] == ']' && data[m+3] == ']') {
+                                emit_begin();
+                                out.insert(out.end(), pre.begin(), pre.end());
+                                out.insert(out.end(), Bp, Bp + Tlen);
+                                emit_end();
+                                i = m + 4; handled = true;
+                            }
+                            break;
+                        }
+                        if (mode == 4) {
+                            size_t endpos = 0;
+                            if (read_suffix(m + 2, endpos)) {
+                                emit_begin();
+                                out.insert(out.end(), pre.begin(), pre.end());
+                                out.insert(out.end(), Bp, Bp + Tlen);
+                                out.insert(out.end(), suf.begin(), suf.end());
+                                emit_end();
+                                i = endpos + 2; handled = true;
+                            }
+                            break;
+                        }
+                        if (mode == 5) {
+                            size_t pos = m + 2, p;
+                            if (!read_varint(in, pos, p)) break;
+                            if (p == 0 || p > Tlen) break;
+                            size_t endpos = 0;
+                            if (read_suffix(pos, endpos)) {
+                                emit_begin();
+                                out.insert(out.end(), Bp, Bp + p);
+                                out.insert(out.end(), suf.begin(), suf.end());
+                                emit_end();
+                                i = endpos + 2; handled = true;
+                            }
+                            break;
+                        }
+                        if (mode == 6) {
+                            size_t pos = m + 2, sz;
+                            if (!read_varint(in, pos, sz)) break;
+                            if (sz == 0 || sz > Tlen) break;
+                            if (pos + 1 < n && data[pos] == ']' && data[pos+1] == ']') {
+                                emit_begin();
+                                out.insert(out.end(), pre.begin(), pre.end());
+                                out.insert(out.end(), Bp + (Tlen - sz), Bp + Tlen);
+                                emit_end();
+                                i = pos + 2; handled = true;
+                            }
+                            break;
+                        }
+                        if (mode == 7) {
+                            size_t pos = m + 2, tpos, klen;
+                            if (!read_varint(in, pos, tpos)) break;
+                            if (!read_varint(in, pos, klen)) break;
+                            if (tpos + klen > Tlen || klen == 0) break;
+                            size_t endpos = 0;
+                            if (read_suffix(pos, endpos)) {
+                                emit_begin();
+                                out.insert(out.end(), pre.begin(), pre.end());
+                                out.insert(out.end(), Bp + tpos, Bp + tpos + klen);
+                                out.insert(out.end(), suf.begin(), suf.end());
+                                emit_end();
+                                i = endpos + 2; handled = true;
+                            }
+                            break;
+                        }
+                        break;
+                    } else if (m + 1 < n && c == ']' && data[m+1] == ']') {
+                        emit_begin();
+                        out.insert(out.end(), pre.begin(), pre.end());
+                        emit_end();
+                        i = m + 2;
+                        handled = true;
+                        break;
+                    } else if (c == ']' || c == '[') {
+                        break;
+                    } else {
+                        pre.push_back(c); m++;
+                    }
+                }
+                if (handled) continue;
+            }
+        }
+        if (data[i] == ESC) {
+            if (i + 1 < n && data[i+1] == 0x00) { out.push_back(ESC); i += 2; continue; }
+            out.push_back(ESC); i++; continue;
+        }
+        if (data[i] == '[') {
+            out.push_back('['); i++; continue;
+        }
+        size_t start = i;
+        i += scan2(data + i, n - i, '[', ESC);
+        out.insert(out.end(), data + start, data + i);
     }
 }
 

@@ -133,13 +133,15 @@ static vector<uint8_t> read_all(const string &path) {
     struct stat st;
     if (fstat(fd, &st) != 0) { ::close(fd); cerr << "cannot stat " << path << "\n"; exit(1); }
     size_t sz = (size_t)st.st_size;
-    vector<uint8_t> buf(sz);
+    vector<uint8_t> buf;
+    buf.reserve(sz);
     if (sz > 0) {
         void *p = ::mmap(nullptr, sz, PROT_READ, MAP_PRIVATE, fd, 0);
         if (p != MAP_FAILED) {
-            memcpy(buf.data(), p, sz);
+            buf.insert(buf.end(), (const uint8_t*)p, (const uint8_t*)p + sz);
             ::munmap(p, sz);
         } else {
+            buf.resize(sz);
             size_t off = 0;
             while (off < sz) {
                 ssize_t n = ::read(fd, buf.data() + off, sz - off);

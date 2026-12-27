@@ -41,17 +41,22 @@ static int lb_features = LIBBSC_FEATURE_FASTMODE | LIBBSC_FEATURE_MULTITHREADING
 static bool bsc_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     int initrc = bsc_init(lb_features);
     if (initrc != LIBBSC_NO_ERROR) { cerr << "libbsc init failed: " << initrc << "\n"; exit(1); }
-    lb_put_u32(out, CMP_BSC_BLOCK);
+    const uint32_t block_sz = CMP_BSC_BLOCK;
+    const int lzp_hash = LIBBSC_DEFAULT_LZPHASHSIZE;
+    const int lzp_min = LIBBSC_DEFAULT_LZPMINLEN;
+    const int coder = LIBBSC_CODER_QLFC_ADAPTIVE;
+    const int sorter = LIBBSC_BLOCKSORTER_BWT;
+    lb_put_u32(out, block_sz);
     lb_put_u64(out, (uint64_t)in.size());
     const size_t n = in.size();
     size_t off = 0;
     bool all_stored = true;
     while (off < n) {
-        int chunk = (int)min((size_t)CMP_BSC_BLOCK, n - off);
-        vector<uint8_t> tmp((size_t)chunk + LIBBSC_HEADER_SIZE);
-        int csz = bsc_compress(in.data() + off, tmp.data(), chunk,
-                               LIBBSC_DEFAULT_LZPHASHSIZE, LIBBSC_DEFAULT_LZPMINLEN,
-                               LIBBSC_BLOCKSORTER_BWT, LIBBSC_CODER_QLFC_ADAPTIVE,
+        int chunk = (int)min((size_t)block_sz, n - off);
+        unique_ptr<uint8_t[]> tmp(new uint8_t[(size_t)chunk + LIBBSC_HEADER_SIZE]);
+        int csz = bsc_compress(in.data() + off, tmp.get(), chunk,
+                               lzp_hash, lzp_min,
+                               sorter, coder,
                                lb_features);
         if (csz == LIBBSC_NOT_COMPRESSIBLE || csz >= chunk) {
             out.push_back(1); // stored raw (also catches small/incompressible expansion)
@@ -63,7 +68,7 @@ static bool bsc_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         } else {
             out.push_back(0); // libbsc block
             lb_put_u32(out, (uint32_t)csz);
-            out.insert(out.end(), tmp.begin(), tmp.begin() + csz);
+            out.insert(out.end(), tmp.get(), tmp.get() + csz);
             all_stored = false;
         }
         off += (size_t)chunk;
@@ -71,41 +76,57 @@ static bool bsc_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     return all_stored;
 }
 
-static void bsc_decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
+static inline uint32_t lb_get_u32p(const uint8_t *data, size_t len, size_t &p) {
+    if (p + 4 > len) { cerr << "truncated libbsc block header\n"; exit(1); }
+    uint32_t v = 0;
+    for (int i = 0; i < 4; ++i) v |= (uint32_t)data[p++] << (8 * i);
+    return v;
+}
+static inline uint64_t lb_get_u64p(const uint8_t *data, size_t len, size_t &p) {
+    if (p + 8 > len) { cerr << "truncated libbsc stream\n"; exit(1); }
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) v |= (uint64_t)data[p++] << (8 * i);
+    return v;
+}
+
+static void bsc_decode_span(const uint8_t *data, size_t len, vector<uint8_t> &out) {
     int initrc = bsc_init(lb_features);
     if (initrc != LIBBSC_NO_ERROR) { cerr << "libbsc init failed: " << initrc << "\n"; exit(1); }
-    if (in.size() < 12) { cerr << "truncated libbsc stream\n"; exit(1); }
+    if (len < 12) { cerr << "truncated libbsc stream\n"; exit(1); }
     size_t p = 0;
-    uint32_t block = lb_get_u32(in, p);
+    uint32_t block = lb_get_u32p(data, len, p);
     if (block == 0) { cerr << "invalid libbsc block size\n"; exit(1); }
-    uint64_t orig = lb_get_u64(in, p);
-    out.clear();
-    out.reserve((size_t)orig);
-    while (out.size() < orig) {
-        if (p >= in.size()) { cerr << "truncated libbsc block\n"; exit(1); }
-        uint8_t stored = in[p++];
-        uint32_t clen = lb_get_u32(in, p);
-        if (p + clen > in.size()) { cerr << "truncated libbsc block payload\n"; exit(1); }
-        size_t want = (size_t)min((uint64_t)block, orig - (uint64_t)out.size());
+    uint64_t orig = lb_get_u64p(data, len, p);
+    out.resize((size_t)orig);
+    size_t pos = 0;
+    while (pos < (size_t)orig) {
+        if (p >= len) { cerr << "truncated libbsc block\n"; exit(1); }
+        uint8_t stored = data[p++];
+        uint32_t clen = lb_get_u32p(data, len, p);
+        if (p + clen > len) { cerr << "truncated libbsc block payload\n"; exit(1); }
+        size_t want = (size_t)min((uint64_t)block, (uint64_t)orig - (uint64_t)pos);
         if (stored == 1) {
             if (clen != want) { cerr << "bad stored block size\n"; exit(1); }
-            out.insert(out.end(), in.begin() + (ptrdiff_t)p, in.begin() + (ptrdiff_t)(p + clen));
+            memcpy(out.data() + pos, data + p, clen);
         } else if (stored == 0) {
             int bsz = 0, dsz = 0;
-            int irc = bsc_block_info(in.data() + p, LIBBSC_HEADER_SIZE, &bsz, &dsz, lb_features);
+            int irc = bsc_block_info(data + p, LIBBSC_HEADER_SIZE, &bsz, &dsz, lb_features);
             if (irc != LIBBSC_NO_ERROR || (size_t)dsz != want || (uint32_t)bsz != clen) {
                 cerr << "bad libbsc block info\n";
                 exit(1);
             }
-            vector<uint8_t> dst(want);
-            int drc = bsc_decompress(in.data() + p, (int)clen, dst.data(), (int)want, lb_features);
+            int drc = bsc_decompress(data + p, (int)clen, out.data() + pos, (int)want, lb_features);
             if (drc != LIBBSC_NO_ERROR) { cerr << "libbsc decompress failed: " << drc << "\n"; exit(1); }
-            out.insert(out.end(), dst.begin(), dst.end());
         } else {
             cerr << "bad block flag\n";
             exit(1);
         }
         p += clen;
+        pos += want;
     }
-    if (p != in.size()) { cerr << "trailing bytes in libbsc stream\n"; exit(1); }
+    if (p != len) { cerr << "trailing bytes in libbsc stream\n"; exit(1); }
+}
+
+static void bsc_decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
+    bsc_decode_span(in.data(), in.size(), out);
 }
