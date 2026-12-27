@@ -78,8 +78,9 @@ Compressed size excludes decompressor program files. For anyone adding
 program size manually: the Max path needs the NEIF wrapper (221,844 B) plus
 MCM helper (859,896 B) = **1,081,740 B** (plus the optional 229,709 B WRT
 dictionary when `--wrt` is used); the Fast path binary is **1,743,048 B**.
-Max RAM is the measured peak total process-tree RSS of the workflow (wrapper
-plus workers). Max `N=1` is the default single stream; Max `N>1` uses the
+Max RAM is the peak total workflow RSS (wrapper plus workers); the current Max
+default row's helper process peak is 7.81 GB. Max `N=1` is the default single
+stream; Max `N>1` uses the
 communicating split payload selected with `--splits N` (the decoder reads the
 layout from the archive). Fast-path rows are exact full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers,

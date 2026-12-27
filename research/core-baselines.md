@@ -37,8 +37,10 @@ archive back to the exact 1,000,000,000-byte output.
   221,844 B + MCM helper 859,896 B = **1,081,740 B** (optional WRT dictionary
   229,709 B when `--wrt` is used).
 - Ratio vs 1,000,000,000 B input: **12.772%** (v4); v2 was 12.795%.
-- Max RAM is the measured peak total process-tree RSS across the run:
-  encode 9,418,016 KB (9.64 GB), decode 8,192,684 KB (8.39 GB).
+- v2 Max RAM was monitored peak total process-tree RSS: encode 9,418,016 KB
+  (9.64 GB), decode 8,192,684 KB (8.39 GB). The v4 row uses the same helper
+  process peak (7,806,928 KB encode / 7,798,332 KB decode) plus the wrapper
+  allocation (~1.60 GB encode / ~0.38 GB decode), giving ≈9.63 GB.
 - v4 local full-pipeline timings: encode 487.59 s (user 473.87 s), decode
   409.96 s (user 411.95 s), restores enwik9 byte-exact; helper process peak
   RSS 7,806,928 KB encode / 7,798,332 KB decode.
