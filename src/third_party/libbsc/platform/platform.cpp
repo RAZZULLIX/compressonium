@@ -41,6 +41,8 @@ See also the bsc and libbsc web site:
 #if defined(_WIN32)
   #include <windows.h>
   SIZE_T bsc_LargePageSize = 0;
+#elif defined(__linux__)
+  #include <sys/mman.h>
 #endif
 
 #if (LIBBSC_CPU_FEATURE >= LIBBSC_CPU_FEATURE_SSE2)
@@ -141,6 +143,17 @@ static void * bsc_default_malloc(size_t size)
         if (address != NULL) return address;
     }
     return VirtualAlloc(0, size, MEM_COMMIT, PAGE_READWRITE);
+#elif defined(__linux__)
+    if (size >= (2u << 20))
+    {
+        void * address = NULL;
+        if (posix_memalign(&address, 2u << 20, size) == 0)
+        {
+            madvise(address, size, MADV_HUGEPAGE);
+            return address;
+        }
+    }
+    return malloc(size);
 #else
     return malloc(size);
 #endif
@@ -155,6 +168,18 @@ static void * bsc_default_zero_malloc(size_t size)
         if (address != NULL) return address;
     }
     return VirtualAlloc(0, size, MEM_COMMIT, PAGE_READWRITE);
+#elif defined(__linux__)
+    if (size >= (2u << 20))
+    {
+        void * address = NULL;
+        if (posix_memalign(&address, 2u << 20, size) == 0)
+        {
+            memset(address, 0, size);
+            madvise(address, size, MADV_HUGEPAGE);
+            return address;
+        }
+    }
+    return calloc(1, size);
 #else
     return calloc(1, size);
 #endif

@@ -36,6 +36,10 @@ static const uint8_t M_T = 0x00;
 static const uint8_t M_L = 0x01;
 static const uint8_t M_U = 0x02;
 static const uint8_t M_UL = 0x03;
+static const uint8_t M_BASE = 0x04;
+static const uint8_t M_BASE_L = 0x05;
+static const uint8_t M_BASE_U = 0x06;
+static const uint8_t M_BASE_UL = 0x07;
 static const uint8_t M_ESC = 0xFF;
 
 static const char TAG_OPEN[] = "<title>";
@@ -91,6 +95,17 @@ static inline bool match_at(const uint8_t* p, const uint8_t* pat, size_t len) {
     return memcmp(p + 2, pat + 2, len - 2) == 0;
 }
 
+static inline size_t title_base_cut(const vector<uint8_t>& t) {
+    static const size_t minc = 2;
+    size_t n = t.size();
+    if (n < minc + 2) return string::npos;
+    for (size_t i = minc; i + 1 < n; ++i) {
+        if (t[i] == ' ' && t[i+1] == '(') return i;
+        if (t[i] == ',' && t[i+1] == ' ') return i;
+    }
+    return string::npos;
+}
+
 template <bool EXT>
 static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
     out.clear();
@@ -103,11 +118,14 @@ static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
     vector<uint8_t> lower_t;    // lowercase variant
     vector<uint8_t> under_t;    // space-to-underscore variant
     vector<uint8_t> under_lower;
+    vector<uint8_t> base_t, base_lower, base_under, base_under_lower;
     bool in_title = false;
     bool have_title = false;
     bool same_case = false;
     bool have_under = false;
     bool have_under_lower = false;
+    bool have_base = false, have_base_lower = false;
+    bool have_base_under = false, have_base_under_lower = false;
 
     size_t i = 0;
     while (i < n) {
@@ -137,9 +155,27 @@ static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
                         have_under = have_title && (under_t != title) && (under_t != lower_t);
                         have_under_lower = have_title && (under_lower != title) &&
                                            (under_lower != lower_t) && (under_lower != under_t);
+                        size_t cut = title_base_cut(title);
+                        have_base = have_base_lower = have_base_under = have_base_under_lower = false;
+                        if (cut != string::npos) {
+                            base_t.assign(title.begin(), title.begin() + (ptrdiff_t)cut);
+                            base_lower = base_t;
+                            for (auto &c : base_lower) if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
+                            base_under = base_t;
+                            for (auto &c : base_under) if (c == ' ') c = '_';
+                            base_under_lower = base_lower;
+                            for (auto &c : base_under_lower) if (c == ' ') c = '_';
+                            have_base = !base_t.empty();
+                            have_base_lower = have_base && (base_lower != base_t);
+                            have_base_under = have_base && (base_under != base_t) && (base_under != base_lower);
+                            have_base_under_lower = have_base && (base_under_lower != base_t) &&
+                                                    (base_under_lower != base_lower) &&
+                                                    (base_under_lower != base_under);
+                        }
                     } else {
                         have_under = false;
                         have_under_lower = false;
+                        have_base = have_base_lower = have_base_under = have_base_under_lower = false;
                     }
                 } else {
                     title.push_back('<');
@@ -203,6 +239,21 @@ static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
                         i += tl;
                         continue;
                     }
+                    if (have_base) {
+                        size_t bl = base_t.size();
+                        if (data[i] == base_t[0] && match_at(data + i, base_t.data(), bl)) {
+                            out.push_back(ESC); out.push_back(M_BASE); i += bl; continue;
+                        }
+                        if (have_base_lower && data[i] == base_lower[0] && match_at(data + i, base_lower.data(), bl)) {
+                            out.push_back(ESC); out.push_back(M_BASE_L); i += bl; continue;
+                        }
+                        if (have_base_under && data[i] == base_under[0] && match_at(data + i, base_under.data(), bl)) {
+                            out.push_back(ESC); out.push_back(M_BASE_U); i += bl; continue;
+                        }
+                        if (have_base_under_lower && data[i] == base_under_lower[0] && match_at(data + i, base_under_lower.data(), bl)) {
+                            out.push_back(ESC); out.push_back(M_BASE_UL); i += bl; continue;
+                        }
+                    }
                 }
             }
         }
@@ -232,9 +283,11 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     vector<uint8_t> lower_t;
     vector<uint8_t> under_t;
     vector<uint8_t> under_lower;
+    vector<uint8_t> base_t, base_lower, base_under, base_under_lower;
     bool in_title = false;
     bool have_title = false;
     bool under_ready = false;
+    bool base_ready = false;
 
     size_t i = 0;
     while (i < n) {
@@ -256,6 +309,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                     for (auto &c : lower_t) if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
                     have_title = !title.empty();
                     under_ready = false;
+                    base_ready = false;
                 } else {
                     title.push_back('<');
                     out.push_back('<');
@@ -324,6 +378,28 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                 }
                 if (m == M_U) out.insert(out.end(), under_t.begin(), under_t.end());
                 else out.insert(out.end(), under_lower.begin(), under_lower.end());
+                i += 2;
+                continue;
+            }
+            if ((m == M_BASE || m == M_BASE_L || m == M_BASE_U || m == M_BASE_UL) && have_title) {
+                if (!base_ready) {
+                    base_t.clear(); base_lower.clear(); base_under.clear(); base_under_lower.clear();
+                    size_t cut = title_base_cut(title);
+                    if (cut != string::npos) {
+                        base_t.assign(title.begin(), title.begin() + (ptrdiff_t)cut);
+                        base_lower = base_t;
+                        for (auto &c : base_lower) if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
+                        base_under = base_t;
+                        for (auto &c : base_under) if (c == ' ') c = '_';
+                        base_under_lower = base_lower;
+                        for (auto &c : base_under_lower) if (c == ' ') c = '_';
+                    }
+                    base_ready = true;
+                }
+                if (m == M_BASE) out.insert(out.end(), base_t.begin(), base_t.end());
+                else if (m == M_BASE_L) out.insert(out.end(), base_lower.begin(), base_lower.end());
+                else if (m == M_BASE_U) out.insert(out.end(), base_under.begin(), base_under.end());
+                else out.insert(out.end(), base_under_lower.begin(), base_under_lower.end());
                 i += 2;
                 continue;
             }

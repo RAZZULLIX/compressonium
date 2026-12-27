@@ -23,7 +23,8 @@
 //  12: MCM 0.84 context-mixing backend (-h9)
 // 13: wiki title+link echo -> libbsc QLFC/BWT
 // 36: page-id delta -> extended wiki title/link echo -> libbsc QLFC/BWT
-//     (auto for wiki-like inputs)
+// 37: page-id delta -> extended title/link echo -> numeric/URL tokenizer ->
+//     libbsc QLFC/BWT (auto for wiki-like inputs)
 //  14: wiki title echo -> libbsc QLFC/BWT
 //  15: wiki link echo -> libbsc QLFC/BWT
 // 16: fx2 WRT/dictionary preprocessing -> libbsc QLFC/BWT
@@ -54,6 +55,60 @@
 #include "wiki_echo_ref.hpp"
 #include "mcm084_par.hpp"
 #include "wrt_preproc.hpp"
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
+static inline void* cmp_alloc_thp(size_t n, size_t align) {
+#if defined(__linux__)
+    if (n >= (2u << 20)) {
+        size_t al = align > (2u << 20) ? align : (2u << 20);
+        void* p = nullptr;
+        if (posix_memalign(&p, al, n) == 0) {
+            madvise(p, n, MADV_HUGEPAGE);
+            return p;
+        }
+    }
+#else
+    (void)align;
+#endif
+    if (align <= alignof(max_align_t)) return malloc(n ? n : 1);
+    void* p = nullptr;
+    if (posix_memalign(&p, align, n ? n : 1) == 0) return p;
+    return nullptr;
+}
+void* operator new(size_t n) {
+    void* p = cmp_alloc_thp(n, alignof(max_align_t));
+    if (!p) throw bad_alloc();
+    return p;
+}
+void* operator new[](size_t n) {
+    void* p = cmp_alloc_thp(n, alignof(max_align_t));
+    if (!p) throw bad_alloc();
+    return p;
+}
+void* operator new(size_t n, const nothrow_t&) noexcept { return cmp_alloc_thp(n, alignof(max_align_t)); }
+void* operator new[](size_t n, const nothrow_t&) noexcept { return cmp_alloc_thp(n, alignof(max_align_t)); }
+void* operator new(size_t n, align_val_t al) {
+    void* p = cmp_alloc_thp(n, (size_t)al);
+    if (!p) throw bad_alloc();
+    return p;
+}
+void* operator new[](size_t n, align_val_t al) {
+    void* p = cmp_alloc_thp(n, (size_t)al);
+    if (!p) throw bad_alloc();
+    return p;
+}
+void* operator new(size_t n, align_val_t al, const nothrow_t&) noexcept { return cmp_alloc_thp(n, (size_t)al); }
+void* operator new[](size_t n, align_val_t al, const nothrow_t&) noexcept { return cmp_alloc_thp(n, (size_t)al); }
+void operator delete(void* p) noexcept { free(p); }
+void operator delete[](void* p) noexcept { free(p); }
+void operator delete(void* p, size_t) noexcept { free(p); }
+void operator delete[](void* p, size_t) noexcept { free(p); }
+void operator delete(void* p, align_val_t) noexcept { free(p); }
+void operator delete[](void* p, align_val_t) noexcept { free(p); }
+void operator delete(void* p, size_t, align_val_t) noexcept { free(p); }
+void operator delete[](void* p, size_t, align_val_t) noexcept { free(p); }
+
 static string mcm083_path() {
     return repo_paths::find_executable("COMPRESSONIUM_MCM083",
         {"src/third_party/mcm083/mcm-text",
@@ -155,7 +210,7 @@ static bool encode(const vector<uint8_t>& in, vector<uint8_t>& out) {
         out.insert(out.end(), d + i, d + pgpos + 6);
         i = pgpos + 6;
         const uint8_t* tx = find_bytes(d + i, n - i, "<text", 5);
-        if (!tx) return false;
+        if (!tx) { out.insert(out.end(), d + i, d + n); i = n; break; }
         size_t txpos = (size_t)(tx - d);
         const uint8_t* idp = find_bytes(d + i, txpos - i, "<id>", 4);
         if (!idp) return false;
@@ -191,7 +246,7 @@ static bool decode(const vector<uint8_t>& in, vector<uint8_t>& out) {
         out.insert(out.end(), d + i, d + pgpos + 6);
         i = pgpos + 6;
         const uint8_t* tx = find_bytes(d + i, n - i, "<text", 5);
-        if (!tx) return false;
+        if (!tx) { out.insert(out.end(), d + i, d + n); i = n; break; }
         size_t txpos = (size_t)(tx - d);
         const uint8_t* idp = find_bytes(d + i, txpos - i, "<id>", 4);
         if (!idp) return false;
@@ -232,7 +287,7 @@ static void encode(vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, 
     const uint64_t orig_size = (uint64_t)in.size();
     if (auto_mode) {
         if (record_filter_like(in)) mode = 3;
-        else if (wiki_like(in)) mode = 36;
+        else if (wiki_like(in)) mode = 37;
         else mode = 2;
     }
 
@@ -291,6 +346,28 @@ static void encode(vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, 
         payload.insert(payload.end(), rcs.begin(), rcs.end());
     } else if (mode == 11 || mode == 12) {
         mcm_codec(in, payload, false, mode == 11 ? "-m9" : "-h9");
+    } else if (mode == 37) {
+        vector<uint8_t> idt;
+        if (!pageid_delta::encode(in, idt)) {
+            vector<uint8_t>().swap(idt);
+            mode = 13;
+            wiki_echo_encode(in, work);
+            vector<uint8_t>().swap(in);
+        } else {
+            vector<uint8_t>().swap(in);
+            wiki_title_echo::encode_extended(idt, work);
+            vector<uint8_t>().swap(idt);
+            vector<uint8_t> linkw;
+            wiki_link_echo::encode_norm(work, linkw);
+            vector<uint8_t>().swap(work);
+            vector<uint8_t> numw;
+            if (!numeric_encode(linkw, numw)) { cerr << "numeric encode failed\n"; exit(1); }
+            vector<uint8_t>().swap(linkw);
+            work.swap(numw);
+        }
+        bool all_stored = bsc_encode(work, payload);
+        vector<uint8_t>().swap(work);
+        (void)all_stored;
     } else if (mode == 36) {
         vector<uint8_t> idt;
         if (!pageid_delta::encode(in, idt)) {
@@ -385,7 +462,7 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
     const uint8_t* pdata = in.data() + p;
     size_t plen = in.size() - p;
     bool bsc_span = (mode == 2 || mode == 3 || (mode >= 13 && mode <= 15) ||
-                     mode == 36 ||
+                     mode == 36 || mode == 37 ||
                      mode == 16 || mode == 17 || mode == 27 || mode == 29 || mode == 30);
     vector<uint8_t> payload;
     if (!bsc_span) payload.assign(in.begin() + (ptrdiff_t)p, in.end());
@@ -435,6 +512,18 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
         out = std::move(T);
     } else if (mode == 11 || mode == 12) {
         mcm_codec(payload, out, true, "");
+    } else if (mode == 37) {
+        bsc_decode_span(pdata, plen, work);
+        vector<uint8_t>().swap(in);
+        vector<uint8_t> numw, dt, idt;
+        if (!numeric_decode(work, numw)) { cerr << "numeric decode failed\n"; exit(1); }
+        vector<uint8_t>().swap(work);
+        wiki_link_echo::decode_norm(numw, dt);
+        vector<uint8_t>().swap(numw);
+        wiki_title_echo::decode(dt, idt);
+        vector<uint8_t>().swap(dt);
+        if (!pageid_delta::decode(idt, out)) { cerr << "page-id decode failed\n"; exit(1); }
+        vector<uint8_t>().swap(idt);
     } else if (mode == 36) {
         bsc_decode_span(pdata, plen, work);
         vector<uint8_t>().swap(in);

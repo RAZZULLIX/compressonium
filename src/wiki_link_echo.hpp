@@ -479,10 +479,15 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     }
 }
 
-static inline uint8_t norm_byte(uint8_t c, int k) {
-    if (k & 1) { if (c == '_') c = ' '; }
-    if (k >= 2) { if (c >= 'A' && c <= 'Z') c = (uint8_t)(c - 'A' + 'a'); }
-    return c;
+static inline void norm_fill(const uint8_t* src, size_t len, int k, vector<uint8_t>& dst) {
+    dst.resize(len);
+    for (size_t x = 0; x < len; x++) {
+        uint8_t c = src[x];
+        if (k & 1) { if (c == '_') c = ' '; }
+        if (k >= 2) { if (c >= 'A' && c <= 'Z') c = (uint8_t)(c - 'A' + 'a'); }
+        dst[x] = c;
+    }
+    if (k >= 4 && len > 0 && dst[0] >= 'a' && dst[0] <= 'z') dst[0] = (uint8_t)(dst[0] - 'a' + 'A');
 }
 
 static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
@@ -596,14 +601,10 @@ static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
                     };
 
                     consider(T, 0);
-                    for (int kk = 1; kk <= 3 && bestCost > 2; kk++) {
-                        B.resize(Tlen);
+                    for (int kk = 1; kk <= 5 && bestCost > 2; kk++) {
+                        norm_fill(T, Tlen, kk, B);
                         bool changed = false;
-                        for (size_t x = 0; x < Tlen; x++) {
-                            uint8_t v = norm_byte(T[x], kk);
-                            B[x] = v;
-                            if (v != T[x]) changed = true;
-                        }
+                        for (size_t x = 0; x < Tlen; x++) if (B[x] != T[x]) { changed = true; break; }
                         if (changed) consider(B.data(), kk);
                     }
 
@@ -727,7 +728,7 @@ static void decode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
                         if (b == 0x00) { pre.push_back(ESC); m += 2; continue; }
                         int kk = 0, mode = 0;
                         if (b >= 1 && b <= 7) { kk = 0; mode = b; }
-                        else if (b >= 8 && b <= 28) {
+                        else if (b >= 8 && b <= 42) {
                             int idx = b - 8;
                             kk = 1 + idx / 7;
                             mode = 1 + idx % 7;
@@ -739,8 +740,7 @@ static void decode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
                         size_t Tlen = target.size();
                         const uint8_t* Bp = target.data();
                         if (kk > 0) {
-                            base.resize(Tlen);
-                            for (size_t x = 0; x < Tlen; x++) base[x] = norm_byte(target[x], kk);
+                            norm_fill(target.data(), Tlen, kk, base);
                             Bp = base.data();
                         }
                         if (mode == 1) {

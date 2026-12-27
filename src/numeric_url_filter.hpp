@@ -8,6 +8,9 @@
 // see LICENSE for the full terms.
 #pragma once
 #include <bits/stdc++.h>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 using namespace std;
 // Numeric / URL tokenizer v2: reversible, speed-tuned.
 static inline void push_varint(vector<uint8_t> &out, uint32_t v) {
@@ -66,19 +69,39 @@ static inline void emit_digits(vector<uint8_t> &out, uint64_t v, int width) {
     for (int k = n - 1; k >= 0; --k) out.push_back(uint8_t(tmp[k]));
 }
 
-static inline bool prefix_at(const vector<uint8_t> &in, size_t i,
-                             const char *lit, size_t len) {
-    if (i + len > in.size()) return false;
-    for (size_t k = 0; k < len; ++k)
-        if (in[i + k] != uint8_t(lit[k])) return false;
-    return true;
-}
-
 static inline int hexval(uint8_t c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
     return -1;
+}
+
+static inline size_t scan_numeric_special(const uint8_t* p, size_t n) {
+    size_t i = 0;
+#if defined(__AVX2__)
+    const __m256i vzero = _mm256_set1_epi8('0');
+    const __m256i vnine = _mm256_set1_epi8(9);
+    const __m256i vpref = _mm256_set1_epi8((char)PREFIX);
+    for (; i + 32 <= n; i += 32) {
+        const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+        const __m256i x = _mm256_sub_epi8(v, vzero);
+        __m256i m = _mm256_cmpeq_epi8(_mm256_min_epu8(x, vnine), x);
+        m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, vpref));
+        const unsigned mask = (unsigned)_mm256_movemask_epi8(m);
+        if (mask) return i + (size_t)__builtin_ctz(mask);
+    }
+#endif
+    for (; i < n; ++i) {
+        uint8_t c = p[i];
+        if ((uint8_t)(c - '0') <= 9 || c == PREFIX) return i;
+    }
+    return n;
+}
+
+static inline size_t find_url_pat(const uint8_t* d, size_t n, const char* pat, size_t plen, size_t from) {
+    if (from + plen > n) return n;
+    const uint8_t* q = (const uint8_t*)memmem(d + from, n - from, pat, plen);
+    return q ? (size_t)(q - d) : n;
 }
 
 // Fixed-width fast path for small numbers: single byte token for 0..15
@@ -108,36 +131,36 @@ static bool numeric_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         if (recent_n < RD) recent_n++;
     };
 
+    size_t pos_https = find_url_pat(in.data(), n, "https://", 8, 0);
+    size_t pos_http  = find_url_pat(in.data(), n, "http://", 7, 0);
+    size_t pos_www   = find_url_pat(in.data(), n, "www.", 4, 0);
     while (i < n) {
+        if (pos_https < i) pos_https = find_url_pat(in.data(), n, "https://", 8, i);
+        if (pos_http < i)  pos_http  = find_url_pat(in.data(), n, "http://", 7, i);
+        if (pos_www < i)   pos_www   = find_url_pat(in.data(), n, "www.", 4, i);
+        size_t next_url = pos_https < pos_http ? pos_https : pos_http;
+        if (pos_www < next_url) next_url = pos_www;
+        size_t ev = i + scan_numeric_special(in.data() + i, n - i);
+        if (next_url < ev) ev = next_url;
+        if (ev > i) {
+            out.insert(out.end(), in.begin() + (ptrdiff_t)i, in.begin() + (ptrdiff_t)ev);
+            i = ev;
+        }
+        if (i >= n) break;
+        if (i == next_url) {
+            if (i == pos_https) {
+                out.push_back(PREFIX); out.push_back(T_HTTPS); i += 8;
+                pos_https = find_url_pat(in.data(), n, "https://", 8, i);
+            } else if (i == pos_http) {
+                out.push_back(PREFIX); out.push_back(T_HTTP); i += 7;
+                pos_http = find_url_pat(in.data(), n, "http://", 7, i);
+            } else {
+                out.push_back(PREFIX); out.push_back(T_WWW); i += 4;
+                pos_www = find_url_pat(in.data(), n, "www.", 4, i);
+            }
+            continue;
+        }
         uint8_t c = in[i];
-
-        // URL prefixes
-        if (c == 'h') {
-            if (prefix_at(in, i, "https://", 8)) {
-                out.push_back(PREFIX); out.push_back(T_HTTPS);
-                i += 8; continue;
-            }
-            if (prefix_at(in, i, "http://", 7)) {
-                out.push_back(PREFIX); out.push_back(T_HTTP);
-                i += 7; continue;
-            }
-        }
-        if (c == 'w' && prefix_at(in, i, "www.", 4)) {
-            out.push_back(PREFIX); out.push_back(T_WWW);
-            i += 4; continue;
-        }
-        if (c == '.' && prefix_at(in, i, ".com", 4)) {
-            out.push_back(PREFIX); out.push_back(T_COM);
-            i += 4; continue;
-        }
-        if (c == '.' && prefix_at(in, i, ".org", 4)) {
-            out.push_back(PREFIX); out.push_back(T_ORG);
-            i += 4; continue;
-        }
-        if (c == '.' && prefix_at(in, i, ".net", 4)) {
-            out.push_back(PREFIX); out.push_back(T_NET);
-            i += 4; continue;
-        }
         if (c == PREFIX) {
             out.push_back(PREFIX); out.push_back(T_LITERAL); i++;
             continue;
@@ -284,8 +307,16 @@ static bool numeric_decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     };
 
     while (i < n) {
-        uint8_t c = in[i];
-        if (c != PREFIX) { out.push_back(c); i++; continue; }
+        const uint8_t* pp = (const uint8_t*)memchr(in.data() + i, PREFIX, n - i);
+        if (!pp) {
+            out.insert(out.end(), in.begin() + (ptrdiff_t)i, in.end());
+            break;
+        }
+        size_t pos = (size_t)(pp - in.data());
+        if (pos > i) {
+            out.insert(out.end(), in.begin() + (ptrdiff_t)i, in.begin() + (ptrdiff_t)pos);
+            i = pos;
+        }
         i++;
         if (i >= n) return false;
         uint8_t t = in[i++];
