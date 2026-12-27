@@ -47,21 +47,52 @@ static const char TAG_CLOSE[] = "</title>";
 static const size_t TAG_OPEN_LEN = 7;
 static const size_t TAG_CLOSE_LEN = 8;
 
-static inline size_t scan2(const uint8_t* p, size_t n, uint8_t a, uint8_t b) {
+#if defined(__AVX2__)
+static const __m256i TITLE_SCAN_V_LT = _mm256_set1_epi8('<');
+static const __m256i TITLE_SCAN_V_ESC = _mm256_set1_epi8((char)ESC);
+#endif
+static inline size_t scan_tag_or_esc(const uint8_t* p, size_t n) {
     size_t i = 0;
 #if defined(__AVX2__)
-    const __m256i va = _mm256_set1_epi8((char)a);
-    const __m256i vb = _mm256_set1_epi8((char)b);
     for (; i + 32 <= n; i += 32) {
         const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
-        const __m256i m = _mm256_or_si256(_mm256_cmpeq_epi8(v, va), _mm256_cmpeq_epi8(v, vb));
+        unsigned m = (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, TITLE_SCAN_V_LT));
+        m |= (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, TITLE_SCAN_V_ESC));
+        while (m) {
+            int off = __builtin_ctz(m);
+            size_t pos = i + (size_t)off;
+            if (p[pos] == '<') {
+                if (pos + TAG_OPEN_LEN <= n && memcmp(p + pos, TAG_OPEN, TAG_OPEN_LEN) == 0) return pos;
+                m &= m - 1;
+            } else {
+                return pos;
+            }
+        }
+    }
+#endif
+    for (; i < n; ++i) {
+        if (p[i] == '<') {
+            if (i + TAG_OPEN_LEN <= n && memcmp(p + i, TAG_OPEN, TAG_OPEN_LEN) == 0) return i;
+        } else if (p[i] == ESC) {
+            return i;
+        }
+    }
+    return n;
+}
+
+static inline size_t scan2(const uint8_t* p, size_t n) {
+    size_t i = 0;
+#if defined(__AVX2__)
+    for (; i + 32 <= n; i += 32) {
+        const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+        const __m256i m = _mm256_or_si256(_mm256_cmpeq_epi8(v, TITLE_SCAN_V_LT), _mm256_cmpeq_epi8(v, TITLE_SCAN_V_ESC));
         const unsigned mask = (unsigned)_mm256_movemask_epi8(m);
         if (mask) return i + (size_t)__builtin_ctz(mask);
     }
 #endif
     for (; i < n; ++i) {
         uint8_t c = p[i];
-        if (c == a || c == b) return i;
+        if (c == '<' || c == ESC) return i;
     }
     return n;
 }
@@ -95,6 +126,64 @@ static inline bool match_at(const uint8_t* p, const uint8_t* pat, size_t len) {
     return memcmp(p + 2, pat + 2, len - 2) == 0;
 }
 
+struct TitleScan {
+    bool use_p4 = true;
+    int np4 = 0;
+    uint32_t p4s[10];
+#if defined(__AVX2__)
+    __m256i vp4[10];
+    __m256i vesc;
+#endif
+    void reset() { use_p4 = true; np4 = 0; }
+    void add4(uint32_t v) {
+        for (int k = 0; k < np4; ++k) if (p4s[k] == v) return;
+        if (np4 < 10) p4s[np4++] = v;
+    }
+    void add_active(const vector<uint8_t>& pat, uint8_t e1, uint8_t e2) {
+        if (pat.empty()) return;
+        uint8_t f = pat[0];
+        if (f != e1 && f != e2) return;
+        if (pat.size() < 4) { use_p4 = false; return; }
+        uint32_t v;
+        memcpy(&v, pat.data(), 4);
+        add4(v);
+    }
+    void finalize() {
+#if defined(__AVX2__)
+        for (int k = 0; k < np4; ++k) vp4[k] = _mm256_set1_epi32((int)p4s[k]);
+        vesc = _mm256_set1_epi8((char)ESC);
+#endif
+    }
+    size_t scan(const uint8_t* p, size_t n) const {
+        size_t i = 0;
+#if defined(__AVX2__)
+        for (; i + 35 <= n; i += 32) {
+            const __m256i a0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+            const __m256i a1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i + 1));
+            const __m256i a2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i + 2));
+            const __m256i a3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i + 3));
+            unsigned m = (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(a0, vesc));
+            for (int k = 0; k < np4; ++k) {
+                const __m256i vp = vp4[k];
+                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a0, vp)) & 0x11111111u);
+                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a1, vp)) & 0x11111111u) << 1;
+                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a2, vp)) & 0x11111111u) << 2;
+                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a3, vp)) & 0x11111111u) << 3;
+            }
+            if (m) return i + (size_t)__builtin_ctz(m);
+        }
+#endif
+        for (; i + 4 <= n; ++i) {
+            if (p[i] == ESC) return i;
+            uint32_t v;
+            memcpy(&v, p + i, 4);
+            for (int k = 0; k < np4; ++k) if (p4s[k] == v) return i;
+        }
+        for (; i < n; ++i) if (p[i] == ESC) return i;
+        return n;
+    }
+};
+
 static inline size_t title_base_cut(const vector<uint8_t>& t) {
     static const size_t minc = 2;
     size_t n = t.size();
@@ -127,11 +216,19 @@ static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
     bool have_base = false, have_base_lower = false;
     bool have_base_under = false, have_base_under_lower = false;
 
+    TitleScan ts;
+    ts.reset();
+    {
+        uint32_t tagp;
+        memcpy(&tagp, "<tit", 4);
+        ts.add4(tagp);
+    }
+    ts.finalize();
     size_t i = 0;
     while (i < n) {
         if (in_title) {
             size_t start = i;
-            i += scan2(data + i, n - i, '<', ESC);
+            i += scan2(data + i, n - i);
             if (i > start) {
                 title.insert(title.end(), data + start, data + i);
                 out.insert(out.end(), data + start, data + i);
@@ -177,6 +274,26 @@ static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
                         have_under_lower = false;
                         have_base = have_base_lower = have_base_under = have_base_under_lower = false;
                     }
+                    ts.reset();
+                    {
+                        uint32_t tagp;
+                        memcpy(&tagp, "<tit", 4);
+                        ts.add4(tagp);
+                    }
+                    if (have_title) {
+                        uint8_t e1 = title[0], e2 = lower_t.empty() ? title[0] : lower_t[0];
+                        ts.add_active(title, e1, e2);
+                        if (!same_case) ts.add_active(lower_t, e1, e2);
+                        if constexpr (EXT) {
+                            if (have_under) ts.add_active(under_t, e1, e2);
+                            if (have_under_lower) ts.add_active(under_lower, e1, e2);
+                            if (have_base) ts.add_active(base_t, e1, e2);
+                            if (have_base_lower) ts.add_active(base_lower, e1, e2);
+                            if (have_base_under) ts.add_active(base_under, e1, e2);
+                            if (have_base_under_lower) ts.add_active(base_under_lower, e1, e2);
+                        }
+                    }
+                    ts.finalize();
                 } else {
                     title.push_back('<');
                     out.push_back('<');
@@ -193,10 +310,12 @@ static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
 
         // Outside title: copy ordinary bytes in bulk until a possible event.
         size_t start = i;
-        if (have_title) {
+        if (ts.use_p4) {
+            i += ts.scan(data + i, n - i);
+        } else if (have_title) {
             i += scan4(data + i, n - i, ESC, '<', title[0], lower_t[0]);
         } else {
-            i += scan2(data + i, n - i, ESC, '<');
+            i += scan2(data + i, n - i);
         }
         if (i > start) out.insert(out.end(), data + start, data + i);
         if (i >= n) break;
@@ -293,7 +412,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     while (i < n) {
         if (in_title) {
             size_t start = i;
-            i += scan2(data + i, n - i, '<', ESC);
+            i += scan2(data + i, n - i);
             if (i > start) {
                 title.insert(title.end(), data + start, data + i);
                 out.insert(out.end(), data + start, data + i);
@@ -337,7 +456,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         }
 
         size_t start = i;
-        i += scan2(data + i, n - i, '<', ESC);
+        i += scan_tag_or_esc(data + i, n - i);
         if (i > start) out.insert(out.end(), data + start, data + i);
         if (i >= n) break;
 

@@ -16,21 +16,23 @@ using namespace std;
 
 static const uint8_t ESC = 0x01;
 
-static inline size_t scan2(const uint8_t* p, size_t n, uint8_t a, uint8_t b) {
+#if defined(__AVX2__)
+static const __m256i LINK_SCAN_V_OPEN = _mm256_set1_epi8('[');
+static const __m256i LINK_SCAN_V_ESC = _mm256_set1_epi8((char)ESC);
+#endif
+static inline size_t scan2(const uint8_t* p, size_t n) {
     size_t i = 0;
 #if defined(__AVX2__)
-    const __m256i va = _mm256_set1_epi8((char)a);
-    const __m256i vb = _mm256_set1_epi8((char)b);
     for (; i + 32 <= n; i += 32) {
         const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
-        const __m256i m = _mm256_or_si256(_mm256_cmpeq_epi8(v, va), _mm256_cmpeq_epi8(v, vb));
+        const __m256i m = _mm256_or_si256(_mm256_cmpeq_epi8(v, LINK_SCAN_V_OPEN), _mm256_cmpeq_epi8(v, LINK_SCAN_V_ESC));
         const unsigned mask = (unsigned)_mm256_movemask_epi8(m);
         if (mask) return i + (size_t)__builtin_ctz(mask);
     }
 #endif
     for (; i < n; ++i) {
         uint8_t c = p[i];
-        if (c == a || c == b) return i;
+        if (c == '[' || c == ESC) return i;
     }
     return n;
 }
@@ -283,7 +285,7 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
             continue;
         }
         size_t start = i;
-        i += scan2(data + i, n - i, '[', ESC);
+        i += scan2(data + i, n - i);
         out.insert(out.end(), data + start, data + i);
     }
 }
@@ -474,7 +476,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
             out.push_back('['); i++; continue;
         }
         size_t start = i;
-        i += scan2(data + i, n - i, '[', ESC);
+        i += scan2(data + i, n - i);
         out.insert(out.end(), data + start, data + i);
     }
 }
@@ -656,7 +658,7 @@ static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
             continue;
         }
         size_t start = i;
-        i += scan2(data + i, n - i, '[', ESC);
+        i += scan2(data + i, n - i);
         out.insert(out.end(), data + start, data + i);
     }
 }
@@ -853,7 +855,7 @@ static void decode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
             out.push_back('['); i++; continue;
         }
         size_t start = i;
-        i += scan2(data + i, n - i, '[', ESC);
+        i += scan2(data + i, n - i);
         out.insert(out.end(), data + start, data + i);
     }
 }
