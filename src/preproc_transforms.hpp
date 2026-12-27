@@ -2788,7 +2788,7 @@ struct W6Schaetzer {
     if (nfen == 0) return t_letzt;
     int64_t a[32];
     for (int i = 0; i < nfen; ++i) a[i] = fen[i];
-    std::sort(a, a + nfen);
+    std::nth_element(a, a + nfen / 2, a + nfen);
     const int64_t med = a[nfen / 2];
     const int64_t drev = rev - rev_letzt;
     return t_letzt + w6_fdiv128((__int128)drev * (__int128)med, 1LL << 20);
@@ -2873,6 +2873,7 @@ static inline bool w6_header_ts_encode(const std::vector<uint8_t>& in,
   if (revs.size() != lines.size() - split_idx) return false;
   W6Schaetzer sch;
   std::vector<uint8_t> prev_p;
+  std::vector<uint8_t> p_act;
   int64_t prev_sec = 0;
   out.clear();
   out.reserve(in.size() + 1024);
@@ -2889,7 +2890,6 @@ static inline bool w6_header_ts_encode(const std::vector<uint8_t>& in,
       const uint8_t* colon = static_cast<const uint8_t*>(std::memchr(lp, ':', f0));
       if (!colon) return false;
       const size_t p_len = (size_t)(colon - lp);
-      std::vector<uint8_t> p_act;
       if (p_len == 1 && lp[0] == 0x02) {
         if (prev_p.empty()) return false;
         p_act = prev_p;
@@ -2955,6 +2955,7 @@ static inline bool w6_header_ts_decode(const std::vector<uint8_t>& in,
   if (revs.size() != lines.size() - split_idx) return false;
   W6Schaetzer sch;
   std::vector<uint8_t> prev_p;
+  std::vector<uint8_t> p_act;
   int64_t prev_sec = 0;
   out.clear();
   out.reserve(in.size() + 1024);
@@ -2988,7 +2989,7 @@ static inline bool w6_header_ts_decode(const std::vector<uint8_t>& in,
       ++ri;
       int64_t yy = 0, mt = 0, sek = 0;
       w6_sek_zu_ts(t, yy, mt, sek);
-      std::vector<uint8_t> p_act;
+      p_act.clear();
       if (yy < 0) return false;
       if (yy < 10) p_act.push_back('0');
       w2_append_decimal(p_act, yy);
@@ -3101,8 +3102,8 @@ static constexpr uint8_t kSkMarkExact = 0xFB;
 static constexpr uint8_t kSkMarkUnit = 0xFC;
 static constexpr uint8_t kSkReservedArr[] = {0xF1,0xF2,0xF3,0xF4,0xF5,0xF6,0xF8,0xF9,0xFA,0xFB,0xFC};
 static inline bool sk_is_reserved(uint8_t c) {
-  for (uint8_t u : kSkReservedArr) if (u == c) return true;
-  return false;
+  const uint32_t d = static_cast<uint32_t>(c) - 0xF1u;
+  return d < 12u && ((0xFBFu >> d) & 1u) != 0;
 }
 static inline bool sk_has_reserved(const std::string& s) {
   for (unsigned char c : s) if (sk_is_reserved(c)) return true;
@@ -3211,11 +3212,7 @@ static std::string sk_unit_predict(const computed_values::Zahl& x, const uint8_t
   return std::string((const char*)o, (size_t)(n + k));
 }
 
-static bool sk_unit_encode(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
-  for (uint8_t b : in) if (b == kSkMarkUnit) return false;
-  out.clear();
-  out.reserve(in.size());
-  const uint8_t* d = in.data(); size_t n = in.size();
+static bool sk_unit_encode(const uint8_t* d, size_t n, std::vector<uint8_t>& out) {
   size_t cursor = 0;
   size_t search = 0;
   while (search < n) {
@@ -3257,10 +3254,10 @@ static bool sk_unit_encode(const std::vector<uint8_t>& in, std::vector<uint8_t>&
   return true;
 }
 
-static bool sk_unit_decode(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
+static bool sk_unit_decode(const uint8_t* in, size_t in_len, std::vector<uint8_t>& out) {
   out.clear();
-  out.reserve(in.size() + (in.size() >> 6));
-  for (size_t idx = 0; idx < in.size(); ++idx) {
+  out.reserve(in_len + (in_len >> 6));
+  for (size_t idx = 0; idx < in_len; ++idx) {
     uint8_t b = in[idx];
     if (b != kSkMarkUnit) { out.push_back(b); continue; }
     size_t n = out.size();
@@ -3405,34 +3402,33 @@ struct SkDerivation { uint8_t marker; std::string bytes; };
 // Python derivations order with duplicate suppression; returns all derivations mapped to markers
 static void sk_build_derivations(const std::string& title, std::vector<SkDerivation>& out) {
   out.clear();
-  auto add_raw = [&](uint8_t marker, const std::string& s, std::vector<std::pair<uint8_t,std::string>>& all) {
+  auto add_raw = [&](uint8_t marker, const std::string& s) {
     if (s.empty()) return;
-    for (auto& e : all) if (e.second == s) return;
-    all.emplace_back(marker, s);
+    for (auto& e : out) if (e.bytes == s) return;
+    out.push_back({marker, s});
   };
-  std::vector<std::pair<uint8_t,std::string>> all;
   std::vector<std::string> toks;
   sk_split_tokens(title, toks);
   std::string stripped = sk_stripped_title(title);
-  add_raw(kSkMarkExact, title, all);
+  add_raw(kSkMarkExact, title);
   if (toks.size() >= 2) {
     std::string lf = toks.back();
     lf += ", ";
     for (size_t k=0;k+1<toks.size();++k) { if (k) lf += ' '; lf += toks[k]; }
-    add_raw(kSkMarkLastFirst, lf, all);
-    add_raw(kSkMarkLastOnly, toks.back(), all);
+    add_raw(kSkMarkLastFirst, lf);
+    add_raw(kSkMarkLastOnly, toks.back());
     if (ieq3(toks[0], "the") || (toks[0].size()>=3 && (toks[0][0]|32)=='t' && (toks[0][1]|32)=='h' && (toks[0][2]|32)=='e' && toks[0].size()==3)) {
       // Python lower()==b'the' means size==3 exact
       if (toks[0].size()==3 && (toks[0][0]|32)=='t' && (toks[0][1]|32)=='h' && (toks[0][2]|32)=='e') {
         std::string rest = title.substr(toks[0].size() + 1);
         std::string v = rest + ", " + toks[0];
-        add_raw(kSkMarkTheEnd, v, all);
+        add_raw(kSkMarkTheEnd, v);
       }
     }
     std::string lfuc = lf; lfuc[0] = (char)up1((uint8_t)lfuc[0]);
-    add_raw(kSkMarkLastFirstUC, lfuc, all);
+    add_raw(kSkMarkLastFirstUC, lfuc);
     std::string louc = toks.back(); louc[0] = (char)up1((uint8_t)louc[0]);
-    add_raw(kSkMarkLastOnlyUC, louc, all);
+    add_raw(kSkMarkLastOnlyUC, louc);
   }
   if (!stripped.empty()) {
     std::vector<std::string> st;
@@ -3440,17 +3436,22 @@ static void sk_build_derivations(const std::string& title, std::vector<SkDerivat
     if (st.size() >= 2) {
       std::string slf = st.back(); slf += ", ";
       for (size_t k=0;k+1<st.size();++k) { if (k) slf += ' '; slf += st[k]; }
-      add_raw(kSkMarkStripLastFirst, slf, all);
+      add_raw(kSkMarkStripLastFirst, slf);
       if (st[0].size()==3 && (st[0][0]|32)=='t' && (st[0][1]|32)=='h' && (st[0][2]|32)=='e') {
         std::string rest = stripped.substr(st[0].size() + 1);
         std::string v = rest + ", " + st[0];
-        add_raw(kSkMarkStripTheEnd, v, all);
+        add_raw(kSkMarkStripTheEnd, v);
       }
     }
   }
-  for (auto& e : all) {
-    if (!e.second.empty() && !sk_has_reserved(e.second)) out.push_back({e.first, e.second});
+  size_t w = 0;
+  for (size_t i = 0; i < out.size(); ++i) {
+    if (!out[i].bytes.empty() && !sk_has_reserved(out[i].bytes)) {
+      if (w != i) out[w] = std::move(out[i]);
+      ++w;
+    }
   }
+  out.resize(w);
 }
 
 static void sk_encode_sortkey_page(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
@@ -3462,15 +3463,9 @@ static void sk_encode_sortkey_page(const uint8_t* p, size_t n, std::vector<uint8
   size_t blen = n - (nl + 1);
   std::vector<SkDerivation> derivs;
   sk_build_derivations(title, derivs);
-  std::vector<std::pair<std::string,uint8_t>> mp; // key -> marker, derivation order
-  for (auto& d : derivs) {
-    bool dup=false;
-    for (auto& e : mp) if (e.first == d.bytes) { dup=true; break; }
-    if (!dup) mp.emplace_back(d.bytes, d.marker);
-  }
   int jb=0, jd=0;
   sk_lead_years(p, n, jb, jd);
-  if (mp.empty() && !jb && !jd) { out.insert(out.end(), p, p+n); return; }
+  if (derivs.empty() && !jb && !jd) { out.insert(out.end(), p, p+n); return; }
   out.insert(out.end(), p, p+nl+1); // title + newline
   size_t i = 0;
   const char* cat = "[Category:";
@@ -3487,28 +3482,20 @@ static void sk_encode_sortkey_page(const uint8_t* p, size_t n, std::vector<uint8
     size_t cs = ci + 10, ce = cj;
     // year prefix
     size_t cpos = cs;
-    std::string content;
-    bool year_replaced = false;
     if (cs < ce && body[cs] >= '0' && body[cs] <= '9') {
       size_t d = cs;
       while (d < ce && body[d] >= '0' && body[d] <= '9') ++d;
       size_t nd = d - cs;
       if ((nd == 3 || nd == 4) && d < ce && body[d] == ' ') {
         size_t ks = d + 1;
-        size_t klen = 0;
-        if (ks + 6 <= ce && memcmp(body+ks, "births", 6)==0) klen = 6;
-        else if (ks + 6 <= ce && memcmp(body+ks, "deaths", 6)==0) klen = 6;
-        if (klen) {
+        if (ks + 6 <= ce && memcmp(body+ks, "births", 6)==0) {
           int y = 0;
           for (size_t k=cs;k<d;++k) y = y*10 + (body[k]-'0');
-          bool is_birth = memcmp(body+ks, "births", 6)==0;
-          if (is_birth && jb && y == jb) {
-            out.push_back(kSkMarkBirth);
-            cpos = ks + 6; year_replaced = true;
-          } else if (!is_birth && jd && y == jd) {
-            out.push_back(kSkMarkDeath);
-            cpos = ks + 6; year_replaced = true;
-          }
+          if (jb && y == jb) { out.push_back(kSkMarkBirth); cpos = ks + 6; }
+        } else if (ks + 6 <= ce && memcmp(body+ks, "deaths", 6)==0) {
+          int y = 0;
+          for (size_t k=cs;k<d;++k) y = y*10 + (body[k]-'0');
+          if (jd && y == jd) { out.push_back(kSkMarkDeath); cpos = ks + 6; }
         }
       }
     }
@@ -3522,9 +3509,9 @@ static void sk_encode_sortkey_page(const uint8_t* p, size_t n, std::vector<uint8
       out.insert(out.end(), body+rem_start, body+pp+1);
       // key
       uint8_t mk = 0; bool found=false;
-      for (auto& e : mp) {
-        if (e.first.size() == rem_end - (pp+1) && memcmp(e.first.data(), body+pp+1, e.first.size())==0) {
-          mk = e.second; found=true; break;
+      for (auto& e : derivs) {
+        if (e.bytes.size() == rem_end - (pp+1) && memcmp(e.bytes.data(), body+pp+1, e.bytes.size())==0) {
+          mk = e.marker; found=true; break;
         }
       }
       size_t klen = rem_end - (pp+1);
@@ -3547,9 +3534,6 @@ static void sk_decode_sortkey_page(const uint8_t* p, size_t n, std::vector<uint8
   size_t blen = n - (nl + 1);
   std::vector<SkDerivation> derivs;
   sk_build_derivations(title, derivs);
-  // reverse map: marker -> bytes (all derivations, no reserved skip? Python rev includes all derivations with RM regardless sk_has_reserved? derivations bytes don't contain unused normally)
-  std::vector<std::pair<uint8_t,std::string>> rev;
-  for (auto& d : derivs) rev.emplace_back(d.marker, d.bytes);
   int jb=0,jd=0;
   sk_lead_years(p, n, jb, jd);
   out.insert(out.end(), p, p+nl+1);
@@ -3585,8 +3569,8 @@ static void sk_decode_sortkey_page(const uint8_t* p, size_t n, std::vector<uint8
       size_t klen = ce - ks;
       bool expanded=false;
       if (klen == 1) {
-        for (auto& e : rev) {
-          if (e.first == body[ks]) { out.insert(out.end(), e.second.begin(), e.second.end()); expanded=true; break; }
+        for (auto& e : derivs) {
+          if (e.marker == body[ks]) { out.insert(out.end(), e.bytes.begin(), e.bytes.end()); expanded=true; break; }
         }
       }
       if (!expanded) out.insert(out.end(), body+ks, body+ce);
@@ -3600,19 +3584,14 @@ static void sk_decode_sortkey_page(const uint8_t* p, size_t n, std::vector<uint8
 
 
 // page-level combined encode/decode (sort-key/year then numeric unit echo)
-static inline bool sk_encode_page(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
-  std::vector<uint8_t> st1;
-  sk_encode_sortkey_page(p, n, st1);
-  std::vector<uint8_t> st2;
-  if (!sk_unit_encode(st1, st2)) return false;
-  out.insert(out.end(), st2.begin(), st2.end());
-  return true;
+static inline bool sk_encode_page(const uint8_t* p, size_t n, std::vector<uint8_t>& scratch, std::vector<uint8_t>& out) {
+  scratch.clear();
+  sk_encode_sortkey_page(p, n, scratch);
+  return sk_unit_encode(scratch.data(), scratch.size(), out);
 }
-static inline bool sk_decode_page(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
-  std::vector<uint8_t> in(p, p + n);
-  std::vector<uint8_t> st1;
-  if (!sk_unit_decode(in, st1)) return false;
-  sk_decode_sortkey_page(st1.data(), st1.size(), out);
+static inline bool sk_decode_page(const uint8_t* p, size_t n, std::vector<uint8_t>& scratch, std::vector<uint8_t>& out) {
+  if (!sk_unit_decode(p, n, scratch)) return false;
+  sk_decode_sortkey_page(scratch.data(), scratch.size(), out);
   return true;
 }
 
@@ -3629,6 +3608,7 @@ static inline bool sk_ready_encode(const std::vector<uint8_t>& in, std::vector<u
   for (size_t i = hlen; i < in.size(); ++i) if (sk_is_reserved(in[i])) return false;
   out.clear();
   out.reserve(in.size());
+  std::vector<uint8_t> scratch;
   if (has_hdr) out.insert(out.end(), in.begin(), in.begin() + hlen);
   const size_t n = in.size();
   size_t pos = hlen;
@@ -3636,7 +3616,7 @@ static inline bool sk_ready_encode(const std::vector<uint8_t>& in, std::vector<u
     const uint8_t* hit = (pos < n) ? w2_find_page_end(in.data(), pos, n) : nullptr;
     const size_t end = hit ? (size_t)(hit - in.data()) : n;
     const size_t plen = end - pos;
-    if (plen) { if (!sk_encode_page(in.data() + pos, plen, out)) return false; }
+    if (plen) { if (!sk_encode_page(in.data() + pos, plen, scratch, out)) return false; }
     if (!hit) break;
     out.insert(out.end(), kPageEnd, kPageEnd + kPageEndLen);
     pos = end + kPageEndLen;
@@ -3656,7 +3636,8 @@ static inline bool sk_ready_decode(const std::vector<uint8_t>& in, std::vector<u
     has_hdr = true;
   }
   out.clear();
-  out.reserve(in.size());
+  out.reserve(in.size() + (in.size() >> 3) + 4096);
+  std::vector<uint8_t> scratch;
   if (has_hdr) out.insert(out.end(), in.begin(), in.begin() + hlen);
   const size_t n = in.size();
   size_t pos = hlen;
@@ -3664,7 +3645,7 @@ static inline bool sk_ready_decode(const std::vector<uint8_t>& in, std::vector<u
     const uint8_t* hit = (pos < n) ? w2_find_page_end(in.data(), pos, n) : nullptr;
     const size_t end = hit ? (size_t)(hit - in.data()) : n;
     const size_t plen = end - pos;
-    if (plen) { if (!sk_decode_page(in.data() + pos, plen, out)) return false; }
+    if (plen) { if (!sk_decode_page(in.data() + pos, plen, scratch, out)) return false; }
     if (!hit) break;
     out.insert(out.end(), kPageEnd, kPageEnd + kPageEndLen);
     pos = end + kPageEndLen;

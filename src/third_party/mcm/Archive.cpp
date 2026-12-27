@@ -234,10 +234,7 @@ Filter* Archive::Algorithm::createFilter(Stream* stream, Analyzer* analyzer, Arc
         }
       }
       CodeWordMap dict_codes;
-      // dict_codes.Add(0, 32);
       dict_codes.Add(128, 256);
-      size_t num_code_bytes = 128 + 0;
-      // size_t num_code_bytes = 128;
       if (code_words.GetCodeWords()->empty()) {
         int dmin = 5, dn1 = 64, dn2 = 32;
         if (const char* e = getenv("MCM_DICT_MIN")) { int v = atoi(e); if (v >= 2 && v <= 20) dmin = v; }

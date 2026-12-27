@@ -50,8 +50,8 @@ enwik9 byte-exact (SHA-256
 
 ## Program sizes (decompressor-side assets)
 
-- Max wrapper: `build/compressonium.neif` — **285,460 B**
-- MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **878,724 B**
+- Max wrapper: `build/compressonium.neif` — **285,164 B**
+- MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **878,640 B**
 - Fast binary: `build/compressonium` — **1,814,864 B**
 
 ## Guardrails

@@ -1142,12 +1142,6 @@ namespace cm {
       auto* ctx_ptr = base_contexts;
 
       const size_t bpos = buffer_.Pos();
-      const size_t blast = bpos - 1; // Last seen char
-      const size_t
-        p0 = static_cast<uint8_t>(last_bytes_ >> 0),
-        p1 = static_cast<uint8_t>(last_bytes_ >> 8),
-        p2 = static_cast<uint8_t>(last_bytes_ >> 16),
-        p3 = static_cast<uint8_t>(last_bytes_ >> 24);
 
       size_t expected_char = 0;
       size_t mm_len = 0;
@@ -1188,6 +1182,7 @@ namespace cm {
               ent.EncodeBits(stream, c, 8);
             }
           } else {
+            const size_t p0 = static_cast<uint8_t>(last_bytes_ >> 0);
             auto* s0 = &hash_table_[o2pos + (last_bytes_ & 0xFFFF) * o0size];
             auto* s1 = &hash_table_[o1pos + p0 * o0size];
             auto* s2 = &hash_table_[o0pos];
@@ -1262,7 +1257,6 @@ namespace cm {
           }
         }
         if (mm_len >= cur_profile_.MinLZPLen()) {
-          size_t extra_len = mm_len - match_model_.getMinMatch();
           dcheck(mm_len >= match_model_.getMinMatch());
           size_t bit = decode ? 0 : expected_char == c;
           sse_ctx_ = 256 * (1 + expected_char);

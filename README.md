@@ -61,8 +61,8 @@ byte-exact: SHA-256
 | Fast — `N=8` | 172,915,388 B | 13.71 s | 4.20 s | 5.31 / 3.74 GB |
 
 Compressed size excludes decompressor program files. For anyone adding them
-separately: the Max path uses the NEI8 wrapper (**285,460 B**) plus the MCM
-0.84 helper (**878,724 B**); the Fast path binary is **1,814,864 B**.
+separately: the Max path uses the NEI8 wrapper (**285,164 B**) plus the MCM
+0.84 helper (**878,640 B**); the Fast path binary is **1,814,864 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run. Fast-path rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers,

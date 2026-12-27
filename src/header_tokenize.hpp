@@ -239,8 +239,7 @@ static bool encode_inplace(vector<uint8_t> &v) {
                 vector<uint8_t> out;
                 out.reserve(w + (n - r) + ((n - r) >> 4) + 64);
                 out.insert(out.end(), data, data + w);
-                vector<uint8_t> rem(data + r, data + n);
-                encode_append(rem.data(), rem.size(), out);
+                encode_append(data + r, n - r, out);
                 v.swap(out);
                 return true;
             }
