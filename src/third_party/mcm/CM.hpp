@@ -93,6 +93,7 @@ namespace cm {
     kModelQzWordSkip,
     kModelQzInd1,
     kModelQzW1O2,
+    kModelInd0,
 
     kModelCount,
   };
@@ -348,7 +349,7 @@ namespace cm {
 
     // CM state table.
     static const uint32_t kNumStates = 256;
-    uint8_t state_trans_[kNumStates][2];
+    uint8_t state_trans_[2][kNumStates];
 
     // Huffman preprocessing.
     static const bool use_huffman = false;
@@ -374,6 +375,7 @@ namespace cm {
     bool qz_ctx_valid_ = false;
     uint32_t qz_ctx_idx_[3] = {};
     uint16_t qz_ind1_[65536] = {};
+    uint16_t ind0_[256] = {};
 
     // Current (active) profile.
     CMProfile cur_profile_;
@@ -394,7 +396,9 @@ namespace cm {
     static const size_t kProbCtx = kProbCtxPer * 2;
     //FastProbMap<StationaryModel, 256> probs_[kProbCtx];
     // DynamicProbMap<StationaryModel, 256> probs_[kProbCtx];
-    FastAdaptiveProbMap<256> probs_[kProbCtx];
+    uint32_t prob_p_[kProbCtx][256];
+    int16_t stp_p_[kProbCtx][256];
+    uint8_t learn_p_[kProbCtx];
     int16_t fast_probs_[256];
     uint32_t prob_ctx_add_ = 0;
 
@@ -541,19 +545,28 @@ namespace cm {
       mixers_[0].SetContext(mixer_ctx << 8);
     }
 
-    ALWAYS_INLINE uint8_t NextState(uint32_t index, uint8_t state, size_t bit, uint32_t updater, uint32_t ctx, size_t update = 9) {
+    ALWAYS_INLINE uint8_t NextState(uint32_t* probs, int16_t* stps, uint8_t learn, const uint8_t* trans, uint8_t state, size_t updater, size_t update = 9) {
       if (!kFixedProbs) {
-        probs_[ctx + prob_ctx_add_].Update(state, updater, table_, update);
+        const uint32_t lower = probs[state];
+        probs[state] = lower + static_cast<uint32_t>((static_cast<uint64_t>(updater) - lower) >> learn);
+        stps[state] = static_cast<int16_t>(table_.st(lower >> (31 - 12)));
       }
-      return state_trans_[state][bit];
+      return trans[state];
     }
 
     ALWAYS_INLINE int getP(uint8_t state, uint32_t ctx) const {
-      return probs_[ctx + kProbCtxPer].GetP(state);
+      return prob_p_[ctx + kProbCtxPer][state] >> (31 - 12);
     }
 
-    ALWAYS_INLINE int GetSTP(uint8_t state, uint32_t ctx) const {
-      return probs_[ctx + prob_ctx_add_].GetSTP(state, table_);
+    ALWAYS_INLINE size_t Sse3Context(size_t mixer_ctx, size_t mml) const {
+      const size_t flags = (mml > 0 ? 1 : 0) | (mml >= 8 ? 2 : 0) | (word_model_.getLength() > 1 ? 4 : 0);
+      return ((((last_bytes_ & 0xFF) << 3) | flags) * 256) + mixer_ctx;
+    }
+
+    ALWAYS_INLINE size_t Sse3NextContext(size_t mixer_ctx, uint32_t bit) const {
+      const size_t cur_len = match_model_.getLength();
+      const size_t next_len = (cur_len > 0 && bit == match_model_.GetExpectedBit()) ? cur_len : 0;
+      return Sse3Context(mixer_ctx, next_len);
     }
 
     enum BitType {
@@ -572,12 +585,20 @@ namespace cm {
 			if (!kDecode) {
         code = c << (sizeof(uint32_t) * kBitsPerByte - kBits);
 			}
-      size_t base_ctx = 0;
       size_t cur_ctx = 0;
       size_t bits = kBits;
+      const size_t ctx_off = (kBits == kBitsPerByte) ? 0 : ctx_add;
+      CMMixer* const mixer_base = mixers_[0].GetMixer();
+      Prefetch(mixer_base);
+      if (kUseSSE && kBitType == kBitTypeNormal) {
+        sse3_.prefetchContext(Sse3Context(0, match_model_.getLength()));
+      }
+      uint32_t (* const prob_maps)[256] = &prob_p_[prob_ctx_add_];
+      int16_t (* const stp_maps)[256] = &stp_p_[prob_ctx_add_];
+      uint8_t* const learned = &learn_p_[prob_ctx_add_];
 			do {
-        const size_t mixer_ctx = base_ctx + cur_ctx;
-        const size_t ctx = mixer_ctx + ctx_add;
+        const size_t mixer_ctx = cur_ctx;
+        const size_t ctx = mixer_ctx + ctx_off;
 				size_t bit = 0;
         size_t next_ctx = cur_ctx;
 				if (!kDecode) {
@@ -585,9 +606,22 @@ namespace cm {
           code <<= 1;
           if (kBits == kBitsPerByte && bits > 1) {
             next_ctx = ctx_state_.Next(cur_ctx, bit);
-            const size_t next_ctx_off = next_ctx + ctx_add;
-            for (size_t i = 0; i < kInputs; ++i) {
-              Prefetch(hash_table_ + (base_contexts[i] ^ next_ctx_off));
+            if (kUseSSE && kBitType == kBitTypeNormal) {
+              sse3_.prefetchContext(Sse3NextContext(next_ctx, static_cast<uint32_t>(bit)));
+            }
+            Prefetch(mixer_base + next_ctx);
+            if (bits == kBitsPerByte) {
+              const size_t next_ctx_off = next_ctx + ctx_off;
+              for (size_t i = 0; i < kInputs; ++i) {
+                Prefetch(hash_table_ + (base_contexts[i] ^ next_ctx_off));
+              }
+            }
+            if (bits > 2) {
+              const size_t next2_ctx = ctx_state_.Next(next_ctx, code >> (sizeof(uint32_t) * 8 - 1));
+              const size_t next2_off = next2_ctx + ctx_off;
+              for (size_t i = 0; i < kInputs; ++i) {
+                Prefetch(hash_table_ + (base_contexts[i] ^ next2_off));
+              }
             }
           }
 				}
@@ -618,7 +652,7 @@ namespace cm {
 					if (kInputs > 0) {
 						sp0 = &ht[base_contexts[0] ^ ctx_xor];
 						s0 = *sp0;
-						p0 = GetSTP(s0, 0);
+						p0 = stp_maps[0][s0];
 					}
 				} else {
 					if (kInputs > 0) {
@@ -645,23 +679,23 @@ namespace cm {
 				if (kInputs > 14) s14 = *(sp14 = &ht[base_contexts[14] ^ ctx_xor]);
 				if (kInputs > 15) s15 = *(sp15 = &ht[base_contexts[15] ^ ctx_xor]);
 
-				if (kInputs > 1) p1 = GetSTP(s1, 1);
-				if (kInputs > 2) p2 = GetSTP(s2, 2);
-				if (kInputs > 3) p3 = GetSTP(s3, 3);
-				if (kInputs > 4) p4 = GetSTP(s4, 4);
-				if (kInputs > 5) p5 = GetSTP(s5, 5);
-				if (kInputs > 6) p6 = GetSTP(s6, 6);
-				if (kInputs > 7) p7 = GetSTP(s7, 7);
-				if (kInputs > 8 && !kSkipOrder7) p8 = GetSTP(s8, 8);
-				if (kInputs > 9) p9 = GetSTP(s9, 9);
-				if (kInputs > 10) p10 = GetSTP(s10, 10);
-				if (kInputs > 11) p11 = GetSTP(s11, 11);
-				if (kInputs > 12) p12 = GetSTP(s12, 12);
-				if (kInputs > 13) p13 = GetSTP(s13, 13);
-				if (kInputs > 14) p14 = GetSTP(s14, 14);
-				if (kInputs > 15) p15 = GetSTP(s15, 15);
+				if (kInputs > 1) p1 = stp_maps[1][s1];
+				if (kInputs > 2) p2 = stp_maps[2][s2];
+				if (kInputs > 3) p3 = stp_maps[3][s3];
+				if (kInputs > 4) p4 = stp_maps[4][s4];
+				if (kInputs > 5) p5 = stp_maps[5][s5];
+				if (kInputs > 6) p6 = stp_maps[6][s6];
+				if (kInputs > 7) p7 = stp_maps[7][s7];
+				if (kInputs > 8 && !kSkipOrder7) p8 = stp_maps[8][s8];
+				if (kInputs > 9) p9 = stp_maps[9][s9];
+				if (kInputs > 10) p10 = stp_maps[10][s10];
+				if (kInputs > 11) p11 = stp_maps[11][s11];
+				if (kInputs > 12) p12 = stp_maps[12][s12];
+				if (kInputs > 13) p13 = stp_maps[13][s13];
+				if (kInputs > 14) p14 = stp_maps[14][s14];
+				if (kInputs > 15) p15 = stp_maps[15][s15];
 				int m0p, m1p, m2p, stage2p;
-				CMMixer* m0 = mixers_[0].GetMixer() + mixer_ctx;
+				CMMixer* m0 = mixer_base + mixer_ctx;
 				m0p = m0->P(kMixerBits, p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15);
 				int stp = m0p;
 				int mixer_p = table_.sqfast(stp); // Mix probabilities.
@@ -682,7 +716,7 @@ namespace cm {
               constexpr uint32_t kDiv = 32;
               const uint32_t blend = sse3_blend_;
               int input_p = stp + kMaxValue / 2;
-							p = (p * blend + sse3_.p(input_p, (last_bytes_ & 0xFF) * 256 + mixer_ctx) * (kDiv - blend)) / kDiv;
+							p = (p * blend + sse3_.p(input_p, ((((last_bytes_ & 0xFF) << 3) | ((mm_l > 0 ? 1 : 0) | (mm_l >= 8 ? 2 : 0) | (word_model_.getLength() > 1 ? 4 : 0))) * 256 + mixer_ctx)) * (kDiv - blend)) / kDiv;
 							// p = (p * opt_var_ + sse3_.p(stp + kMaxValue / 2, (interval_model_ & 0xFF) * 256 + mixer_ctx) * (kDiv - opt_var_)) / kDiv;
 							// p = sse3_.p(stp + kMaxValue / 2, (interval_model_ & 0xFF) * 256 + mixer_ctx);
 							// p = sse3_.p(stp + kMaxValue / 2, mixer_ctx);
@@ -705,7 +739,11 @@ namespace cm {
 					if (kBits == kBitsPerByte) {
 						next_ctx = ctx_state_.Next(cur_ctx, bit);
 						if (bits > 1) {
-							const size_t next_ctx_off = next_ctx + ctx_add;
+							if (kUseSSE && kBitType == kBitTypeNormal) {
+								sse3_.prefetchContext(Sse3NextContext(next_ctx, static_cast<uint32_t>(bit)));
+							}
+							Prefetch(mixer_base + next_ctx);
+							const size_t next_ctx_off = next_ctx + ctx_off;
 							for (size_t i = 0; i < kInputs; ++i) {
 								Prefetch(hash_table_ + (base_contexts[i] ^ next_ctx_off));
 							}
@@ -727,25 +765,26 @@ namespace cm {
 				// Only update the states / predictions if the mixer was far enough from the bounds, helps 60k on enwik8 and 1-2sec.
 				const bool kOptP = false;
 				if (ret) {
-					auto updater = probs_[0].GetUpdater(bit);
+					const size_t updater = bit << 31;
+          const uint8_t* const trans = state_trans_[bit];
           if (kBitType != kBitTypeLZP && mm_l == 0) {
-            if (kInputs > 0) *sp0 = NextState(sp0 - hash_table_, s0, bit, updater, 0, kOptP ? opts_[0] : 23);
+            if (kInputs > 0) *sp0 = NextState(prob_maps[0], stp_maps[0], learned[0], trans, s0, updater, kOptP ? opts_[0] : 23);
           }
-					if (kInputs > 1) *sp1 = NextState(sp1 - hash_table_, s1, bit, updater, 1, kOptP ? opts_[1] : 10);
-					if (kInputs > 2) *sp2 = NextState(sp2 - hash_table_, s2, bit, updater, 2, kOptP ? opts_[2] : 9);
-					if (kInputs > 3) *sp3 = NextState(sp3 - hash_table_, s3, bit, updater, 3, kOptP ? opts_[3] : 9);
-					if (kInputs > 4) *sp4 = NextState(sp4 - hash_table_, s4, bit, updater, 4, kOptP ? opts_[4] : 9);
-					if (kInputs > 5) *sp5 = NextState(sp5 - hash_table_, s5, bit, updater, 5, kOptP ? opts_[5] : 9);
-					if (kInputs > 6) *sp6 = NextState(sp6 - hash_table_, s6, bit, updater, 6, kOptP ? opts_[6] : 9);
-					if (kInputs > 7) *sp7 = NextState(sp7 - hash_table_, s7, bit, updater, 7, kOptP ? opts_[7] : 9);
-					if (kInputs > 8 && !kSkipOrder7) *sp8 = NextState(sp8 - hash_table_, s8, bit, updater, 8, kOptP ? opts_[8] : 9);
-					if (kInputs > 9) *sp9 = NextState(sp9 - hash_table_, s9, bit, updater, 9, kOptP ? opts_[9] : 9);
-					if (kInputs > 10) *sp10 = NextState(sp10 - hash_table_, s10, bit, updater, 10, kOptP ? opts_[10] : 9);
-					if (kInputs > 11) *sp11 = NextState(sp11 - hash_table_, s11, bit, updater, 11, kOptP ? opts_[11] : 9);
-					if (kInputs > 12) *sp12 = NextState(sp12 - hash_table_, s12, bit, updater, 12, kOptP ? opts_[12] : 9);
-					if (kInputs > 13) *sp13 = NextState(sp13 - hash_table_, s13, bit, updater, 13, kOptP ? opts_[13] : 9);
-					if (kInputs > 14) *sp14 = NextState(sp14 - hash_table_, s14, bit, updater, 14, kOptP ? opts_[14] : 9);
-					if (kInputs > 15) *sp15 = NextState(sp15 - hash_table_, s15, bit, updater, 15, kOptP ? opts_[15] : 9);
+					if (kInputs > 1) *sp1 = NextState(prob_maps[1], stp_maps[1], learned[1], trans, s1, updater, kOptP ? opts_[1] : 10);
+					if (kInputs > 2) *sp2 = NextState(prob_maps[2], stp_maps[2], learned[2], trans, s2, updater, kOptP ? opts_[2] : 9);
+					if (kInputs > 3) *sp3 = NextState(prob_maps[3], stp_maps[3], learned[3], trans, s3, updater, kOptP ? opts_[3] : 9);
+					if (kInputs > 4) *sp4 = NextState(prob_maps[4], stp_maps[4], learned[4], trans, s4, updater, kOptP ? opts_[4] : 9);
+					if (kInputs > 5) *sp5 = NextState(prob_maps[5], stp_maps[5], learned[5], trans, s5, updater, kOptP ? opts_[5] : 9);
+					if (kInputs > 6) *sp6 = NextState(prob_maps[6], stp_maps[6], learned[6], trans, s6, updater, kOptP ? opts_[6] : 9);
+					if (kInputs > 7) *sp7 = NextState(prob_maps[7], stp_maps[7], learned[7], trans, s7, updater, kOptP ? opts_[7] : 9);
+					if (kInputs > 8 && !kSkipOrder7) *sp8 = NextState(prob_maps[8], stp_maps[8], learned[8], trans, s8, updater, kOptP ? opts_[8] : 9);
+					if (kInputs > 9) *sp9 = NextState(prob_maps[9], stp_maps[9], learned[9], trans, s9, updater, kOptP ? opts_[9] : 9);
+					if (kInputs > 10) *sp10 = NextState(prob_maps[10], stp_maps[10], learned[10], trans, s10, updater, kOptP ? opts_[10] : 9);
+					if (kInputs > 11) *sp11 = NextState(prob_maps[11], stp_maps[11], learned[11], trans, s11, updater, kOptP ? opts_[11] : 9);
+					if (kInputs > 12) *sp12 = NextState(prob_maps[12], stp_maps[12], learned[12], trans, s12, updater, kOptP ? opts_[12] : 9);
+					if (kInputs > 13) *sp13 = NextState(prob_maps[13], stp_maps[13], learned[13], trans, s13, updater, kOptP ? opts_[13] : 9);
+					if (kInputs > 14) *sp14 = NextState(prob_maps[14], stp_maps[14], learned[14], trans, s14, updater, kOptP ? opts_[14] : 9);
+					if (kInputs > 15) *sp15 = NextState(prob_maps[15], stp_maps[15], learned[15], trans, s15, updater, kOptP ? opts_[15] : 9);
 				}
 				if (kUseLZP) {
 					if (kUseLZPSSE) {
@@ -759,7 +798,9 @@ namespace cm {
 				if (sse3) {
 					sse3_.update(bit);
 				}
-				if (kBitType != kBitTypeLZP) {
+				if (kBitType == kBitTypeLZP) {
+					match_model_.UpdateLZP(bit, 7);
+				} else {
 					match_model_.UpdateBit(bit, true, 7);
 				}
 				if (kStatistics) ++mixer_skip_[ret];
@@ -857,7 +898,9 @@ namespace cm {
         *(ctx_ptr++) = HashLookup(HashFunc(p3, HashFunc(p2, 0x651A833E)), false); // Order 34
       }
       if (cur.ModelEnabled(kModelOrder2, enabled)) {
-        *(ctx_ptr++) = o2pos + (last_bytes_ & 0xFFFF) * o0size;
+        const size_t base = o2pos + (last_bytes_ & 0xFFFF) * o0size;
+        Prefetch(hash_table_ + base);
+        *(ctx_ptr++) = base;
       }
       uint32_t order = 3;
       for (; order <= cur.MaxOrder(); ++order) {
@@ -867,7 +910,7 @@ namespace cm {
         }
       }
       if (cur.ModelEnabled(kModelWord1, enabled)) {
-        *(ctx_ptr++) = HashLookup(word_model_.getMixedHash() + 99912312, false); // Already prefetched.
+        *(ctx_ptr++) = HashLookup(word_model_.getMixedHash() + 99912312, true);
       }
       if (cur.ModelEnabled(kModelWord2, enabled)) {
         *(ctx_ptr++) = HashLookup(word_model_.getPrevHash() + 111992, false);
@@ -886,7 +929,7 @@ namespace cm {
       }
       if (cur.ModelEnabled(kModelBracket, enabled)) {
         auto hash = bracket_.GetHash();
-        *(ctx_ptr++) = HashLookup(hashify(hash + 82123123 * 9) + 0x20019412, false);
+        *(ctx_ptr++) = HashLookup(hashify(hash + 82123123 * 9) + 0x20019412, true);
       }
       if (cur.ModelEnabled(kModelQzWordSkip, enabled)) {
         // current word + word two back (skip-bigram)
@@ -911,6 +954,10 @@ namespace cm {
         } else {
           *(ctx_ptr++) = HashLookup(HashFunc(last_bytes_ & 0xFFFF, word_model_.getPrevHash() * 7 + 0x6A09E667), true);
         }
+      }
+      if (cur.ModelEnabled(kModelInd0, enabled)) {
+        const uint32_t lb = static_cast<uint8_t>(last_bytes_ & 0xFF);
+        *(ctx_ptr++) = HashLookup(HashFunc((static_cast<uint64_t>(lb) << 16) | ind0_[lb], 0x7F4A7C15), true);
       }
     }
 
@@ -1065,9 +1112,9 @@ namespace cm {
                 ch <<= 1;
               }
               pr->update(bit, 10);
-              *st0 = state_trans_[*st0][bit];
-              *st1 = state_trans_[*st1][bit];
-              *st2 = state_trans_[*st2][bit];
+              *st0 = state_trans_[bit][*st0];
+              *st1 = state_trans_[bit][*st1];
+              *st2 = state_trans_[bit][*st2];
               ctx += ctx + bit;
               if (ctx & 0x10) {
                 if (second_nibble) {
@@ -1098,7 +1145,11 @@ namespace cm {
         prob_ctx_add_ = 0;
       }
       GetHashes(h, cur, ctx_ptr, nullptr);
-      match_model_.setHash(h);
+      {
+        uint32_t mh = HashFunc((last_bytes_ & 0xFFFF) * 3, 0x4ec457c1 * 19);
+        for (size_t order = 3; order <= 8; ++order) mh = HashFunc(buffer_[bpos - order], mh);
+        match_model_.setHash(static_cast<uint32_t>(mh));
+      }
       dcheck(ctx_ptr - base_contexts <= kInputs + 1);
       sse_ctx_ = 0;
 
@@ -1168,10 +1219,8 @@ namespace cm {
       GetHashes(h, cur_profile_, base_ctx, enabled);
       GetHashes(h, cur_match_profile_, base_ctx, match_enabled);
       for (size_t i = 0; i < kInputs; ++i) {
-        for (size_t j = 0; j < 256; ++j) {
-          probs_[i].SetLearn(j, learn[static_cast<size_t>(enabled[i])]);
-          probs_[i + kProbCtxPer].SetLearn(j, learn[static_cast<size_t>(match_enabled[i])]);
-        }
+        learn_p_[i] = learn[static_cast<size_t>(enabled[i])];
+        learn_p_[i + kProbCtxPer] = learn[static_cast<size_t>(match_enabled[i])];
       }
     }
 
@@ -1239,6 +1288,10 @@ namespace cm {
       interval_model_ = (interval_model_ << 4) | current_interval_map_[c];
       interval_model2_ = (interval_model2_ << 4) | current_interval_map2_[c];
       small_interval_model_ = (small_interval_model_ * 8) + current_small_interval_map_[c];
+      {
+        uint16_t& slot0 = ind0_[last_bytes_ & 0xFF];
+        slot0 = static_cast<uint16_t>((slot0 << 8) | static_cast<uint8_t>(c));
+      }
       if (qz_ind_on_) {
         // Order-2 context (the two bytes before c) -> append c to its follower history.
         uint16_t& slot = qz_ind1_[last_bytes_ & 0xFFFF];

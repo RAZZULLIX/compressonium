@@ -142,7 +142,7 @@ Compressor* Archive::Algorithm::CreateCompressor(const FrequencyCounter<256>& fr
     auto* c = new cm::CM<13, /*sse*/true>(freq, mem_usage_, lzp_enabled_, profile_);
     c->qz_text_ext_ = true;
     c->qz_v2_ = true;
-    c->sse3_blend_ = 8;
+    c->sse3_blend_ = 6;
     return c;
   }
   }

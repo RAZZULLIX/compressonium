@@ -50,7 +50,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   }
   // Text model.
   const size_t text_mm_order = 7;
-  const size_t text_min_lzp_len = lzp_enabled_ ? (qz_v2_ ? 28 : 12) : kMaxMatch + 1;
+  const size_t text_min_lzp_len = lzp_enabled_ ? (qz_v2_ ? 32 : 12) : kMaxMatch + 1;
   {
     size_t idx = 0;
     text_profile_ = CMProfile();
@@ -145,6 +145,11 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
       text_profile_.DisableModel(kModelQzW1O2);
       text_profile_.EnableModel(kModelOrder7);
     }
+  }
+  if (kInputs == 13 && qz_text_ext_) {
+    text_profile_.DisableModel(kModelOrder0);
+    text_profile_.EnableModel(kModelInd0);
+    text_match_profile_.EnableModel(kModelInd0);
   }
   qz_ctx_valid_ = false;
   qz_ind_on_ = text_profile_.ModelEnabled(kModelQzInd1) || text_match_profile_.ModelEnabled(kModelQzInd1);
@@ -259,7 +264,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
 
   sse_.init(257 * 256, &table_);
   sse2_.init(257 * 256, &table_);
-  sse3_.init(257 * 256, &table_);
+  sse3_.init(257 * 256 * 8, &table_);
   mixer_sse_ctx_ = 0;
   sse_ctx_ = 0;
 
@@ -272,7 +277,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
 
   // Match model.
   match_model_.resize(buffer_.Size() >> 1);
-  match_model_.init(MatchModelType::kMinMatch, 80U);
+  match_model_.init(MatchModelType::kMinMatch, 32U);
   fixed_match_probs_.resize(81U * 2);
   int magic_array[100];
   for (size_t i = 1; i < 100; ++i) magic_array[i] = (kMaxValue / 2) / i;
@@ -346,7 +351,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   // Optimization
   for (uint32_t i = 0; i < kNumStates; ++i) {
     for (uint32_t j = 0; j < 2; ++j) {
-      state_trans_[i][j] = sm.getTransition(i, j);
+      state_trans_[j][i] = sm.getTransition(i, j);
     }
   }
 
@@ -366,9 +371,11 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   for (uint32_t j = 0; j < kProbCtx;++j) {
     for (uint32_t k = 0; k < kNumStates; ++k) {
       int p = initial_probs[std::min(j, 9U)][k];
-      probs_[j].SetP(k, p, table_);
+      prob_p_[j][k] = static_cast<uint32_t>(p) << (31 - 12);
+      stp_p_[j][k] = static_cast<int16_t>(table_.st(p));
       if (j == 0) fast_probs_[k] = table_.st(p);
     }
+    learn_p_[j] = 9;
   }
 
   /*
@@ -455,7 +462,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::compress(Stream* in_stream, Strea
       std::ofstream fout("probs.txt");
       for (size_t i = 0; i < kInputs; ++i) {
         fout << "{";
-        for (uint32_t j = 0; j < 256; ++j) fout << probs_[i].GetP(j) << ",";
+        for (uint32_t j = 0; j < 256; ++j) fout << (prob_p_[i][j] >> (31 - 12)) << ",";
         fout << "}," << std::endl;
       }
       // Print average weights so that we find out which contexts are good and which are not.

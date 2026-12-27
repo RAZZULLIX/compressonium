@@ -72,6 +72,12 @@ public:
     return (models[s1].getP() * (1 + kProbMask - mask) + models[s1 + 1].getP() * mask) >> (kProbBits - kStemBits);
   }
 
+  ALWAYS_INLINE void prefetchContext(size_t ctx) const {
+    const StationaryModel* p = &models[ctx * kStems];
+    Prefetch(p);
+    Prefetch(p + kStems / 2);
+  }
+
   ALWAYS_INLINE void update(size_t bit) {
 #if 0
     // 4 bits to 9 bits.

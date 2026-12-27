@@ -9,6 +9,7 @@ public:
   static const size_t kMinMatch = 4; // TODO: Tweak this??????
   static const size_t kSmallMatch = 8;
   static const size_t kMaxCtx = 256U;
+  static const size_t kBitPos = 8;
   static const size_t kMaxValue = 1 << 12;
   static const size_t kMaxCtxLen = 32;
   static const bool kMultiMatch = false;
@@ -16,7 +17,6 @@ public:
 private:
   static const size_t kBitsPerChar = 16;
   std::vector<Model> models;
-  Model* model_base; // Bits expected 0 x 8, 1 x 8.
 
   // Current minimum match
   size_t cur_min_match;
@@ -36,8 +36,9 @@ private:
   size_t hash_mask_prefetch_;
   MemMap hash_storage;
   uint32_t* hash_table_;
-  Model* cur_mdl;
   uint32_t expected_code;
+  size_t ctx_ = 0;
+  size_t bit_pos_ = 0;
   static const uint32_t kCodeBitShift = sizeof(uint32_t) * 8 - 1;
 public:
   typedef CyclicBuffer<uint8_t> Buffer;
@@ -56,9 +57,15 @@ public:
     hash_table_ = reinterpret_cast<uint32_t*>(AlignUp(hash_storage.getData(), kCacheLineSize));
   }
 
+  ALWAYS_INLINE Model* modelAt(size_t expected_bit) {
+    const size_t len_idx = 2 * std::min(len - kMinMatch, cur_max_match);
+    const size_t block = ctx_ * kBitPos + bit_pos_;
+    return &models[block * num_length_models_ + len_idx + expected_bit];
+  }
+
   ALWAYS_INLINE int getP(const short* st, size_t expected_bit) {
     dcheck(len != 0);
-    return st[cur_mdl[expected_bit].getP()];
+    return st[modelAt(expected_bit)->getP()];
   }
 
   ALWAYS_INLINE size_t getPos() const {
@@ -77,24 +84,24 @@ public:
     hash_ = 0;
     cur_max_match = max_match;
     num_length_models_ = (cur_max_match + 1) * 2;
-    models.resize(kMaxCtx * num_length_models_);
+    models.resize(kMaxCtx * kBitPos * num_length_models_);
     cur_min_match = min_match;
     expected_code = 0;
     pos = len = dist = 0;
+    bit_pos_ = 0;
     for (auto& m : models) m.init();
-    for (size_t c = 0; c < kMaxCtx; ++c) {
-      setCtx(c);
+    for (size_t block = 0; block < kMaxCtx * kBitPos; ++block) {
+      Model* base = &models[block * num_length_models_];
       for (size_t i = 0; i < num_length_models_; ++i) {
-        const size_t len = kMinMatch + 4 + i / 2;
+        const size_t model_len = kMinMatch + 4 + i / 2;
         if ((i & 1) != 0) {
-          model_base[i].setP(kMaxValue - 1 - (kMaxValue / 2) / len);
+          base[i].setP(kMaxValue - 1 - (kMaxValue / 2) / model_len);
         } else {
-          model_base[i].setP((kMaxValue / 2) / len);
+          base[i].setP((kMaxValue / 2) / model_len);
         }
       }
     }
     setCtx(0);
-    updateCurMdl();
   }
 
   ALWAYS_INLINE size_t getLength() const {
@@ -106,7 +113,7 @@ public:
   }
 
   ALWAYS_INLINE void setCtx(size_t ctx) {
-    model_base = &models[ctx * num_length_models_];
+    ctx_ = ctx;
   }
 
   NO_INLINE void search(Buffer& buffer, size_t spos) {
@@ -166,9 +173,6 @@ public:
   }
 
   ALWAYS_INLINE void updateCurMdl() {
-    if (len) {
-      cur_mdl = model_base + 2 * std::min(len - kMinMatch, cur_max_match);
-    }
   }
 
   ALWAYS_INLINE uint32_t getExpectedChar(Buffer& buffer) const {
@@ -176,11 +180,18 @@ public:
   }
 
   void updateExpectedCode(uint32_t code, uint32_t bit_len = 8) {
+    bit_pos_ = 0;
     expected_code = code << (kCodeBitShift + 1 - bit_len);
   }
 
   ALWAYS_INLINE void updateCurMdl(size_t expected_bit, uint32_t bit, size_t learn_rate) {
-    cur_mdl[expected_bit].update(bit, learn_rate);
+    modelAt(expected_bit)->update(bit, learn_rate);
+  }
+
+  ALWAYS_INLINE void UpdateLZP(uint32_t bit, uint32_t learn_rate = 7) {
+    if (len) {
+      modelAt(1)->update(bit, learn_rate);
+    }
   }
 
   ALWAYS_INLINE void UpdateBit(uint32_t bit, bool update_mdl = true, uint32_t learn_rate = 9) {
@@ -188,10 +199,11 @@ public:
       const auto expected_bit = GetExpectedBit();
       uint32_t diff = expected_bit ^ bit;
       if (update_mdl) {
-        cur_mdl[expected_bit].update(bit, learn_rate);
+        modelAt(expected_bit)->update(bit, learn_rate);
       }
       len &= -(1 ^ diff);
       expected_code <<= 1;
+      bit_pos_ = (bit_pos_ + 1) & (kBitPos - 1);
     }
   }
 };
