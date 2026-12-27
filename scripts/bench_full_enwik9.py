@@ -127,9 +127,13 @@ def main() -> int:
             return 1
 
     decomp_files = []
-    # cmcm083/cmcm083fl need no WRT dictionary asset.
+    # Only explicit WRT fast modes need the external WRT dictionary. The
+    # default fast mode `c` selects the current wiki mode without WRT, and the
+    # max `neif` path carries its own helper/profile assets.
+    wrt_modes = {"cwrt", "cwrtwiki", "cwrtwikinumeric",
+                 "cwrtwikinumericcensus", "cwrtwikinumericcensusrev"}
     assets = [Path(args.binary)]
-    if args.mode not in ("cmcm083", "cmcm083fl", "cmcm084fl", "neif"):
+    if args.mode in wrt_modes:
         assets.append(Path(args.dict))
     if args.mode in ("cmcm083", "cmcm083fl"):
         helper = Path(__file__).resolve().parent.parent / "src" / "third_party" / "mcm083" / "mcm-text"

@@ -249,9 +249,10 @@ path. Environment overrides: `COMPRESSONIUM_MCM084`,
 This README deliberately reports only the current version. The complete trail is
 kept in the repository:
 
-- [`research/v5-baseline.md`](research/v5-baseline.md) — current version baseline table and component notes
+- [`research/README.md`](research/README.md) — research index
+- [`research/current-baseline.md`](research/current-baseline.md) — current version baseline table and component notes
 - [`research/experiment-log.tsv`](research/experiment-log.tsv) — every arm, fixed-slice result, full-enwik9 result, and keep/kill decision
-- [`research/core-baselines.md`](research/core-baselines.md) — core-stage comparison data
+- [`research/core-baselines.md`](research/core-baselines.md) — historical core-stage comparison data (v1–v4)
 - [`research/bandit-search-doctrine.md`](research/bandit-search-doctrine.md) — the fixed-slice, variance-aware search discipline
 
 ## Repository map
@@ -273,9 +274,9 @@ src/
     mcm083/, mcm084/         pinned MCM helpers and GPL notices
     super_fast_sort/         MIT uint32 sorter used by preprocessing
 research/
-  v5-baseline.md             current baseline table and component notes
+  current-baseline.md        current baseline table and component notes
   experiment-log.tsv         full decision trail
-  core-baselines.md          core-stage reference data
+  core-baselines.md          historical core-stage reference data
   bandit-search-doctrine.md  search methodology
 scripts/
   bench_full_enwik9.py       full-corpus benchmark + RSS reporter

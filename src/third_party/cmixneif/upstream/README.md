@@ -3,7 +3,8 @@
 This directory is the complete corresponding source snapshot used to build the
 prebuilt compressor-side helper `../pre/cmix_stream` in Compressonium.
 
-- Binary SHA-256: `f569879fc8b38abc1f70487ce3a64edc04b05d9739d9351c13a7585662079931`
+- Binary SHA-256: `ff65dcbd620b236cbdcc9381fe2f34e95406c67307f87caf7a4549e6822e60b9`
+- Binary size: 1,057,744 B
 - Build log: `build.log` (clang++-17 / lld-17, `TRAIN_MODE=1`)
 - Build inputs: `makefile`, `src/`, `encoder_split.lds`,
   `runtime_exports.map`, `super_fast_sort/`

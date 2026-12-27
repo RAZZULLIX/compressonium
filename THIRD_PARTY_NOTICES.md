@@ -43,13 +43,15 @@ copyright notices retained in the source headers.
     `src/third_party/mcm083/upstream/` (upstream MCM commit
     `02b4e7d50a39f94d17ab3bf3d49a597a10b1f4a1`, with its `COPYING`).
   - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, statically linked
-    generic x86-64, UPX-packed (825,768 B), SHA-256
-    `3daa48a297ad611d2631dea5952ca0b72e18fbc39350d7525925b39723e50593`.
+    x86-64, built with `-march=native -fno-stack-protector`, UPX-packed
+    (878,724 B), SHA-256
+    `deb374cc8e1841f7946c1e0b342dc40cb447b02756815218f5ed9a844f3b5026`.
     Corresponding modified source is `src/third_party/mcm/`;
-    build recipe: `src/third_party/mcm084/build.sh`.
-    This helper adds the shared-dictionary filter and primed-body modes used by
-    communicating splits (`mcm_extra.hpp` in the source tree), the cache/TLB
-    alignment buffer tweaks, and a batching probe in the mixer update.
+    build recipe: `src/third_party/mcm084/build.sh` (rebuild on another host
+    when using a non-matching instruction set). This helper adds the
+    shared-dictionary filter and primed-body modes used by communicating splits
+    (`mcm_extra.hpp` in the source tree), the Qz v2 text profile, the cache/TLB
+    alignment buffer tweaks, and the current prefetch/SSE3 speed patches.
 - Compressonium modifications in `src/third_party/mcm/`:
   - `BracketModel.hpp` — FLZ-inspired tabular line/column/above-byte context,
     gated to tabular lines.
@@ -82,10 +84,11 @@ component lineage.
   - `src/third_party/cmixneif/` — preprocessing headers, derived transforms,
     and NEIF preprocessor assets.
   - `src/third_party/cmixneif/pre/cmix_stream` — prebuilt compressor-side
-    helper, SHA-256
-    `f569879fc8b38abc1f70487ce3a64edc04b05d9739d9351c13a7585662079931`,
+    helper, 1,057,744 B, SHA-256
+    `ff65dcbd620b236cbdcc9381fe2f34e95406c67307f87caf7a4549e6822e60b9`,
     built with clang++-17 / lld-17 from the source snapshot in
-    `src/third_party/cmixneif/upstream/` (see `upstream/build.log`).
+    `src/third_party/cmixneif/upstream/` (see `upstream/build.log`; the shipped
+    binary is the O3 rebuild recorded in Compressonium's preprocessing baseline).
   - `src/third_party/cmixneif/upstream/` — the complete corresponding source
     snapshot used to build `cmix_stream`, including `runner.cpp`, the modified
     preprocessing files, `makefile`, `encoder_split.lds`,
