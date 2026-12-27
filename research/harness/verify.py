@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+
+# Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This file is part of Compressonium. It is free software: you can redistribute
+# it and/or modify it under the terms of the GNU General Public License as
+# published by the Free Software Foundation, either version 3 of the License,
+# or (at your option) any later version. Distributed WITHOUT ANY WARRANTY;
+# see LICENSE for the full terms.
 """Verify a compression candidate: c(input)->archive, d(archive)->identical output."""
 from __future__ import annotations
 import hashlib, json, subprocess, sys

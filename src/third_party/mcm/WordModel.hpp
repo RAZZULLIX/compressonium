@@ -1,3 +1,6 @@
+/* Compressonium modifications Copyright (c) 2026 LABORATORI RAZZULLIX SRL
+   <https://laboratorirazzullix.it>. Released under GPL-3.0-or-later.
+   See COPYRIGHT and THIRD_PARTY_NOTICES.md. */
 /*	MCM file compressor
 
   Copyright (C) 2016, Google Inc.

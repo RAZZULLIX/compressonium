@@ -1,3 +1,11 @@
+// Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This file is part of Compressonium. It is free software: you can redistribute
+// it and/or modify it under the terms of the GNU General Public License as
+// published by the Free Software Foundation, either version 3 of the License,
+// or (at your option) any later version. Distributed WITHOUT ANY WARRANTY;
+// see LICENSE for the full terms.
 // Compressonium - hybrid BWT compressor and KAISEN feature testbed.
 // Container v3: CMP3 | mode(1) | orig_size(8) | payload
 //   0: own BWT context codec (raw)

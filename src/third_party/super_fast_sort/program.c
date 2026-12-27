@@ -1,3 +1,6 @@
+/* Copyright (c) 2026 LABORATORI RAZZULLIX SRL <https://laboratorirazzullix.it>
+ * SPDX-License-Identifier: MIT
+ * Licensed under the MIT License; see LICENSE in this directory. */
 #include <inttypes.h>
 #include <math.h>
 #include <time.h>

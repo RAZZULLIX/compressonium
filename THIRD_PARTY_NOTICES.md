@@ -1,14 +1,18 @@
 # Third-party notices and attributions
 
-Compressonium original code is Copyright (c) 2026 **LABORATORI RAZZULLIX**
-(<https://laboratorirazzullix.it>) and is distributed as a combined work under
+Compressonium original code and Compressonium modifications are Copyright
+(c) 2026 **LABORATORI RAZZULLIX SRL** (<https://laboratorirazzullix.it>) and
+are distributed as a combined work under
 the **GNU General Public License, version 3.0 or later** (GPL-3.0-or-later;
-`LICENSE` contains the GPLv3 text, `NOTICE` records the project notice). The
-components below remain under their respective licenses; all are
-compatible with GPL-3.0. Inherited files that carry a GPL-3.0-only notice
-remain under those original terms. This file records the provenance, authors,
-licenses, source locations, and Compressonium changes for the third-party
-material in this repository.
+`LICENSE` contains the GPLv3 text, `NOTICE` records the project notice, and
+`COPYRIGHT` summarizes ownership and license scope). The components below
+remain under their respective licenses; all are compatible with GPL-3.0.
+Inherited files that carry a GPL-3.0-only notice remain under those original
+terms. Original Compressonium files carry a copyright/SPDX/license header;
+files with Compressonium modifications to upstream code carry a separate
+Compressonium-modifications notice in addition to the upstream header. This
+file records the provenance, authors, licenses, source locations, and
+Compressonium changes for the third-party material in this repository.
 
 ## Summary
 
@@ -19,7 +23,7 @@ material in this repository.
 | **fx2 WRT preprocessor and dictionary** | fx2-cmix / fx2-cmix-transformer lineage; adapted from paq8l, paq8hp12any, paq8px | GPL-3.0-or-later / GPL-3.0 | `src/third_party/fx2wrt/` |
 | **libbsc / libsais / libcubwt** | Ilya Grebnov and contributors (see `AUTHORS`) | Apache-2.0 | `src/third_party/libbsc/` |
 | **libsais (harness copy)** | Ilya Grebnov | Apache-2.0 | `research/harness/libsais.c`, `research/harness/libsais.LICENSE` |
-| **super_fast_sort** | LABORATORI RAZZULLIX | MIT | `src/third_party/super_fast_sort/` |
+| **super_fast_sort** | LABORATORI RAZZULLIX SRL | MIT | `src/third_party/super_fast_sort/` |
 | **enwik9 / Wikipedia content** | Wikipedia contributors; LTCB / Hutter Prize distribution | CC BY-SA / GFDL (data, not redistributed here) | external benchmark input |
 
 ## MCM 0.83 / 0.84
@@ -150,7 +154,7 @@ and others).
 
 - Location: `src/third_party/super_fast_sort/`
 - License: MIT (`src/third_party/super_fast_sort/LICENSE`)
-- Copyright (c) 2026 LABORATORI RAZZULLIX (https://laboratorirazzullix.it)
+- Copyright (c) 2026 LABORATORI RAZZULLIX SRL (https://laboratorirazzullix.it)
 - Used for specialized `uint32_t` sorting in preprocessing/article-order work.
 
 ## Data, benchmark inputs, and artwork
@@ -174,7 +178,8 @@ Full license texts are kept next to their components:
   GPL-3.0-or-later in this file and README, with inherited GPL-3.0-only files
   remaining under their original notices
 - `NOTICE` (repository root) — project copyright notice: Copyright (c) 2026
-  LABORATORI RAZZULLIX, https://laboratorirazzullix.it
+  LABORATORI RAZZULLIX SRL, https://laboratorirazzullix.it
+- `COPYRIGHT` (repository root) — project copyright and license scope summary
 - `src/third_party/mcm/COPYING`
 - `src/third_party/mcm083/COPYING`
 - `src/third_party/mcm083/upstream/COPYING`

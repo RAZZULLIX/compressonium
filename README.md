@@ -371,6 +371,7 @@ scripts/
   split_stream.cpp           standalone split encode/decode utility
 Makefile                     fast / max / NEIF builds (portable, optional UPX)
 NOTICE                       project copyright notice
+COPYRIGHT                    project copyright and license scope
 THIRD_PARTY_NOTICES.md       complete attribution and license inventory
 ```
 
@@ -510,13 +511,15 @@ in [`research/bandit-search-doctrine.md`](research/bandit-search-doctrine.md).
 
 ## License and third-party attribution
 
-Copyright (c) 2026 **LABORATORI RAZZULLIX** — <https://laboratorirazzullix.it>.
+Copyright (c) 2026 **LABORATORI RAZZULLIX SRL** — <https://laboratorirazzullix.it>.
 
 Compressonium is distributed under the **GNU General Public License v3.0 or
-later** (GPL-3.0-or-later; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)). This is required by the
-GPL-3.0 components it builds on, principally MCM and the cmix-neif/fx2-cmix
-preprocessing lineage; inherited files marked GPL-3.0-only remain under their
-original terms.
+later** (GPL-3.0-or-later; see [`LICENSE`](LICENSE), [`NOTICE`](NOTICE), and
+[`COPYRIGHT`](COPYRIGHT)). This is required by the GPL-3.0 components it builds
+on, principally MCM and the cmix-neif/fx2-cmix preprocessing lineage; inherited
+files marked GPL-3.0-only remain under their original terms. Original source
+files carry copyright, SPDX, and license headers; modified upstream files add
+a separate Compressonium-modifications notice.
 
 A complete inventory — component, author, license, source location, and
 modifications — is in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
@@ -539,7 +542,7 @@ Highlights:
   `src/third_party/fx2wrt/`.
 - **libbsc / libsais / libcubwt** — Ilya Grebnov and contributors — Apache-2.0,
   with license texts in `src/third_party/libbsc/`.
-- **super_fast_sort** — MIT, Copyright (c) 2026 LABORATORI RAZZULLIX (https://laboratorirazzullix.it), in
+- **super_fast_sort** — MIT, Copyright (c) 2026 LABORATORI RAZZULLIX SRL (https://laboratorirazzullix.it), in
   `src/third_party/super_fast_sort/`.
 
 `enwik9` and the Wikipedia text it contains are external benchmark data:
@@ -574,4 +577,4 @@ is the map for that next climb.
 *Built for the love of bits, tight tables, and the moment a 1 GB file reappears
 one byte at a time.*
 
-Copyright (c) 2026 **LABORATORI RAZZULLIX** — <https://laboratorirazzullix.it>
+Copyright (c) 2026 **LABORATORI RAZZULLIX SRL** — <https://laboratorirazzullix.it>

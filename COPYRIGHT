@@ -1,0 +1,39 @@
+Compressonium
+Copyright (c) 2026 LABORATORI RAZZULLIX SRL
+https://laboratorirazzullix.it
+
+This file records project copyright and licensing. The full GNU GPL v3 text is
+in LICENSE; third-party attributions are in THIRD_PARTY_NOTICES.md.
+
+Original Compressonium code
+---------------------------
+Unless a file states otherwise, the original Compressonium source files,
+scripts, build files, documentation, and artwork in this repository are
+Copyright (c) 2026 LABORATORI RAZZULLIX SRL and are licensed under the GNU
+General Public License, version 3 or (at your option) any later version
+(GPL-3.0-or-later). Each original source file carries a copyright, SPDX, and
+license notice in its header.
+
+Compressonium modifications to upstream code
+--------------------------------------------
+Compressonium's modifications to MCM and to the cmix-neif / fx2-cmix / paq8
+lineage are Copyright (c) 2026 LABORATORI RAZZULLIX SRL and are released under
+GPL-3.0-or-later where the upstream file permits "or later". Inherited files
+carrying GPL-3.0-only or other original notices remain under those original
+terms. Modified upstream files carry a separate Compressonium-modification
+notice in addition to the upstream copyright and license.
+
+Third-party components
+----------------------
+MCM, cmix-neif and its lineage, fx2-cmix/WRT, libbsc/libsais/libcubwt, and
+the research-harness copy of libsais remain Copyright their respective authors
+and are distributed under their original licenses (GPL-3.0-or-later / GPL-3.0,
+Apache-2.0). Their notices are preserved in the source files and license files
+listed in THIRD_PARTY_NOTICES.md. The MIT-licensed super_fast_sort component is
+Copyright (c) 2026 LABORATORI RAZZULLIX SRL.
+
+Warranty
+--------
+Compressonium is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See LICENSE for the full GPL-3.0 terms.
