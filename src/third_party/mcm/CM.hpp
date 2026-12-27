@@ -373,6 +373,9 @@ namespace cm {
     // QZip-style text contexts: order-2 indirect follower table + skip-bigram word contexts.
     bool qz_ind_on_ = false;
     bool qz_ctx_valid_ = false;
+    bool qz_need_wordskip_ = false;
+    bool qz_need_ind1_ = false;
+    bool qz_need_w1o2_ = false;
     uint32_t qz_ctx_idx_[3] = {};
     uint16_t qz_ind1_[65536] = {};
     uint16_t ind0_[256] = {};
@@ -588,7 +591,7 @@ namespace cm {
       size_t cur_ctx = 0;
       size_t bits = kBits;
       const size_t ctx_off = (kBits == kBitsPerByte) ? 0 : ctx_add;
-      CMMixer* const mixer_base = mixers_[0].GetMixer();
+      CMMixer* __restrict const mixer_base = mixers_[0].GetMixer();
       Prefetch(mixer_base);
       const size_t sse3_base = (last_bytes_ & 0xFF) << 11;
       const size_t sse3_word_flag = (word_model_.getLength() > 1) ? 4 : 0;
@@ -600,9 +603,9 @@ namespace cm {
         const size_t flags = (cur_len > 0 ? 1 : 0) | (cur_len >= 8 ? 2 : 0) | sse3_word_flag;
         sse3_.prefetchContext(sse3_base + (flags << 8));
       }
-      uint32_t (* const prob_maps)[256] = &prob_p_[prob_ctx_add_];
-      int16_t (* const stp_maps)[256] = &stp_p_[prob_ctx_add_];
-      uint8_t* const learned = &learn_p_[prob_ctx_add_];
+      uint32_t (* __restrict const prob_maps)[256] = &prob_p_[prob_ctx_add_];
+      int16_t (* __restrict const stp_maps)[256] = &stp_p_[prob_ctx_add_];
+      uint8_t* __restrict const learned = &learn_p_[prob_ctx_add_];
 			do {
         const size_t mixer_ctx = cur_ctx;
         const size_t ctx = mixer_ctx + ctx_off;
@@ -635,30 +638,6 @@ namespace cm {
             }
           }
 				}
-				if (kDecode && kBits == kBitsPerByte && bits > 1) {
-					const size_t c0 = ctx_state_.Next(cur_ctx, 0) + ctx_off;
-					const size_t c1 = ctx_state_.Next(cur_ctx, 1) + ctx_off;
-					Prefetch(mixer_base + c0);
-					Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + c0) + sizeof(CMMixer) - 1);
-					Prefetch(mixer_base + c1);
-					Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + c1) + sizeof(CMMixer) - 1);
-					if (kUseSSE && kBitType == kBitTypeNormal) {
-						const size_t cur_mm = match_model_.getLength();
-						size_t len0 = 0, len1 = 0;
-						if (cur_mm > 0) {
-							if (match_model_.GetExpectedBit() == 0) len0 = cur_mm;
-							else len1 = cur_mm;
-						}
-						const size_t flags0 = (len0 > 0 ? 1 : 0) | (len0 >= 8 ? 2 : 0) | sse3_word_flag;
-						const size_t flags1 = (len1 > 0 ? 1 : 0) | (len1 >= 8 ? 2 : 0) | sse3_word_flag;
-						sse3_.prefetchContext(sse3_base + (flags0 << 8) + c0);
-						sse3_.prefetchContext(sse3_base + (flags1 << 8) + c1);
-					}
-					for (size_t i = 0; i < kInputs; ++i) {
-						Prefetch(hash_table_ + (base_contexts[i] ^ c0));
-						Prefetch(hash_table_ + (base_contexts[i] ^ c1));
-					}
-				}
 				const auto mm_l = match_model_.getLength();
 				uint8_t
 					*rst sp0, *rst sp1, *rst sp2, *rst sp3, *rst sp4, *rst sp5, *rst sp6, *rst sp7,
@@ -673,7 +652,7 @@ namespace cm {
 					p8 = 0, p9 = 0, p10 = 0, p11 = 0, p12 = 0, p13 = 0, p14 = 0, p15 = 0;
 				constexpr bool kUseAdd = false;
 				auto ctx_xor = kUseAdd ? 0 : ctx;
-				auto ht = kUseAdd ? hash_table_ + ctx : hash_table_;
+				uint8_t* __restrict const ht = kUseAdd ? hash_table_ + ctx : hash_table_;
 				if (kBitType == kBitTypeLZP) {
 					if (kInputs > 0) {
 						if (kFixedMatchProbs) {
@@ -767,6 +746,30 @@ namespace cm {
 					sse3 = true;
 				}
 
+				if (kDecode && kBits == kBitsPerByte && bits > 1) {
+					const size_t c0 = ctx_state_.Next(cur_ctx, 0) + ctx_off;
+					const size_t c1 = ctx_state_.Next(cur_ctx, 1) + ctx_off;
+					Prefetch(mixer_base + c0);
+					Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + c0) + sizeof(CMMixer) - 1);
+					Prefetch(mixer_base + c1);
+					Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + c1) + sizeof(CMMixer) - 1);
+					if (kUseSSE && kBitType == kBitTypeNormal) {
+						const size_t cur_mm = match_model_.getLength();
+						size_t len0 = 0, len1 = 0;
+						if (cur_mm > 0) {
+							if (match_model_.GetExpectedBit() == 0) len0 = cur_mm;
+							else len1 = cur_mm;
+						}
+						const size_t flags0 = (len0 > 0 ? 1 : 0) | (len0 >= 8 ? 2 : 0) | sse3_word_flag;
+						const size_t flags1 = (len1 > 0 ? 1 : 0) | (len1 >= 8 ? 2 : 0) | sse3_word_flag;
+						sse3_.prefetchContext(sse3_base + (flags0 << 8) + c0);
+						sse3_.prefetchContext(sse3_base + (flags1 << 8) + c1);
+					}
+					for (size_t i = 0; i < kInputs; ++i) {
+						Prefetch(hash_table_ + (base_contexts[i] ^ c0));
+						Prefetch(hash_table_ + (base_contexts[i] ^ c1));
+					}
+				}
 				if (kDecode) {
 					bit = ent.getDecodedBit(p, kShift);
 					if (kBits == kBitsPerByte) {
@@ -789,7 +792,7 @@ namespace cm {
 				const bool kOptP = false;
 				if (ret) {
 					const size_t updater = bit << 31;
-          const uint8_t* const trans = state_trans_[bit];
+          const uint8_t* __restrict const trans = state_trans_[bit];
           if (kBitType != kBitTypeLZP && mm_l == 0) {
             if (kInputs > 0) *sp0 = NextState(prob_maps[0], stp_maps[0], learned[0], trans, s0, updater, kOptP ? opts_[0] : 23);
           }
@@ -887,7 +890,7 @@ namespace cm {
       }
     }
 
-    ALWAYS_INLINE void GetHashes(uint32_t& h, const CMProfile& cur, size_t* ctx_ptr, ModelType* enabled) {
+    ALWAYS_INLINE void GetHashes(uint32_t& h, const CMProfile& cur, size_t* ctx_ptr, ModelType* enabled, bool do_prefetch = true) {
       const size_t
         p0 = static_cast<uint8_t>(last_bytes_ >> 0),
         p1 = static_cast<uint8_t>(last_bytes_ >> 8),
@@ -898,7 +901,7 @@ namespace cm {
         *(ctx_ptr++) = o0pos;
       }
       if (cur.ModelEnabled(kModelSpecialChar, enabled)) {
-        *(ctx_ptr++) = HashLookup(special_char_model_.GetHash(), true);
+        *(ctx_ptr++) = HashLookup(special_char_model_.GetHash(), do_prefetch);
       }
       if (cur.ModelEnabled(kModelOrder1, enabled)) {
         *(ctx_ptr++) = o1pos + p0 * o0size;
@@ -920,18 +923,33 @@ namespace cm {
       }
       if (cur.ModelEnabled(kModelOrder2, enabled)) {
         const size_t base = o2pos + (last_bytes_ & 0xFFFF) * o0size;
-        Prefetch(hash_table_ + base);
+        if (do_prefetch) Prefetch(hash_table_ + base);
         *(ctx_ptr++) = base;
       }
       uint32_t order = 3;
-      for (; order <= cur.MaxOrder(); ++order) {
-        h = HashFunc(buffer_[buffer_.Pos() - order], h);
+      const size_t bpos = buffer_.Pos();
+      const uint32_t max_order = cur.MaxOrder();
+      if (max_order == 7) {
+        h = HashFunc(buffer_[bpos - 3], h);
+        if (cur.ModelEnabled(kModelOrder3, enabled)) *(ctx_ptr++) = HashLookup(h, do_prefetch);
+        h = HashFunc(buffer_[bpos - 4], h);
+        if (cur.ModelEnabled(kModelOrder4, enabled)) *(ctx_ptr++) = HashLookup(h, do_prefetch);
+        h = HashFunc(buffer_[bpos - 5], h);
+        if (cur.ModelEnabled(kModelOrder5, enabled)) *(ctx_ptr++) = HashLookup(h, do_prefetch);
+        h = HashFunc(buffer_[bpos - 6], h);
+        if (cur.ModelEnabled(kModelOrder6, enabled)) *(ctx_ptr++) = HashLookup(h, do_prefetch);
+        h = HashFunc(buffer_[bpos - 7], h);
+        if (cur.ModelEnabled(kModelOrder7, enabled)) *(ctx_ptr++) = HashLookup(h, do_prefetch);
+        order = 8;
+      }
+      for (; order <= max_order; ++order) {
+        h = HashFunc(buffer_[bpos - order], h);
         if (cur.ModelEnabled(static_cast<ModelType>(kModelOrder0 + order), enabled)) {
-          *(ctx_ptr++) = HashLookup(h, true);
+          *(ctx_ptr++) = HashLookup(h, do_prefetch);
         }
       }
       if (cur.ModelEnabled(kModelWord1, enabled)) {
-        *(ctx_ptr++) = HashLookup(word_model_.getMixedHash() + 99912312, true);
+        *(ctx_ptr++) = HashLookup(word_model_.getMixedHash() + 99912312, do_prefetch);
       }
       if (cur.ModelEnabled(kModelWord2, enabled)) {
         *(ctx_ptr++) = HashLookup(word_model_.getPrevHash() + 111992, false);
@@ -943,21 +961,21 @@ namespace cm {
         uint64_t hash = interval_model_ & interval_mask_;
         // hash = hash
         const uint32_t interval_add = 7 * 0x97654321;
-        *(ctx_ptr++) = HashLookup(IntervalHash(hash) + interval_add, true);
+        *(ctx_ptr++) = HashLookup(IntervalHash(hash) + interval_add, do_prefetch);
       }
       if (cur.ModelEnabled(kModelInterval2, enabled)) {
-        *(ctx_ptr++) = HashLookup(hashify(interval_model2_ & interval2_mask_) + (22 * 123456781 + 1), true);
+        *(ctx_ptr++) = HashLookup(hashify(interval_model2_ & interval2_mask_) + (22 * 123456781 + 1), do_prefetch);
       }
       if (cur.ModelEnabled(kModelBracket, enabled)) {
         auto hash = bracket_.GetHash();
-        *(ctx_ptr++) = HashLookup(hashify(hash + 82123123 * 9) + 0x20019412, true);
+        *(ctx_ptr++) = HashLookup(hashify(hash + 82123123 * 9) + 0x20019412, do_prefetch);
       }
       if (cur.ModelEnabled(kModelQzWordSkip, enabled)) {
         // current word + word two back (skip-bigram)
         if (qz_ind_on_ && qz_ctx_valid_) {
           *(ctx_ptr++) = qz_ctx_idx_[0];
         } else {
-          *(ctx_ptr++) = HashLookup(HashFunc(word_model_.getHash(), word_model_.getPrev2Hash() + 0x0BADF00D), true);
+          *(ctx_ptr++) = HashLookup(HashFunc(word_model_.getHash(), word_model_.getPrev2Hash() + 0x0BADF00D), do_prefetch);
         }
       }
       if (cur.ModelEnabled(kModelQzInd1, enabled)) {
@@ -965,7 +983,7 @@ namespace cm {
         if (qz_ind_on_ && qz_ctx_valid_) {
           *(ctx_ptr++) = qz_ctx_idx_[1];
         } else {
-          *(ctx_ptr++) = HashLookup(HashFunc((p0 << 16) | qz_ind1_[last_bytes_ & 0xFFFF], 0x3779B97F), true);
+          *(ctx_ptr++) = HashLookup(HashFunc((p0 << 16) | qz_ind1_[last_bytes_ & 0xFFFF], 0x3779B97F), do_prefetch);
         }
       }
       if (cur.ModelEnabled(kModelQzW1O2, enabled)) {
@@ -973,17 +991,87 @@ namespace cm {
         if (qz_ind_on_ && qz_ctx_valid_) {
           *(ctx_ptr++) = qz_ctx_idx_[2];
         } else {
-          *(ctx_ptr++) = HashLookup(HashFunc(last_bytes_ & 0xFFFF, word_model_.getPrevHash() * 7 + 0x6A09E667), true);
+          *(ctx_ptr++) = HashLookup(HashFunc(last_bytes_ & 0xFFFF, word_model_.getPrevHash() * 7 + 0x6A09E667), do_prefetch);
         }
       }
       if (cur.ModelEnabled(kModelInd0, enabled)) {
         const uint32_t lb = static_cast<uint8_t>(last_bytes_ & 0xFF);
-        *(ctx_ptr++) = HashLookup(HashFunc((static_cast<uint64_t>(lb) << 16) | ind0_[lb], 0x7F4A7C15), true);
+        *(ctx_ptr++) = HashLookup(HashFunc((static_cast<uint64_t>(lb) << 16) | ind0_[lb], 0x7F4A7C15), do_prefetch);
+      }
+    }
+
+    ALWAYS_INLINE void PrefetchNextByteContexts() {
+      const CMProfile& c0 = cur_profile_;
+      const CMProfile& c1 = cur_match_profile_;
+      auto need = [&](ModelType m) { return c0.ModelEnabled(m) || c1.ModelEnabled(m); };
+      const size_t bpos = buffer_.Pos();
+      const size_t lb64 = last_bytes_;
+      const uint8_t p0 = static_cast<uint8_t>(lb64 >> 0);
+      const uint8_t p1 = static_cast<uint8_t>(lb64 >> 8);
+      const uint8_t p2 = static_cast<uint8_t>(lb64 >> 16);
+      const uint8_t p3 = static_cast<uint8_t>(lb64 >> 24);
+      if (need(kModelOrder0)) Prefetch(hash_table_ + o0pos);
+      if (need(kModelOrder1)) Prefetch(hash_table_ + o1pos + p0 * o0size);
+      if (need(kModelSparse2)) Prefetch(hash_table_ + s2pos + p1 * o0size);
+      if (need(kModelSparse3)) Prefetch(hash_table_ + s3pos + p2 * o0size);
+      if (need(kModelSparse4)) Prefetch(hash_table_ + s4pos + p3 * o0size);
+      if (need(kModelSparse23)) HashLookup(HashFunc(p2, HashFunc(p1, 0x37220B98)), true);
+      if (need(kModelSparse34)) HashLookup(HashFunc(p3, HashFunc(p2, 0x651A833E)), true);
+      if (need(kModelOrder2)) {
+        const size_t base = o2pos + (lb64 & 0xFFFF) * o0size;
+        Prefetch(hash_table_ + base);
+      }
+      uint32_t h = HashFunc((lb64 & 0xFFFF) * 3, 0x4ec457c1 * 19);
+      const uint32_t max_order = std::max(c0.MaxOrder(), c1.MaxOrder());
+      for (uint32_t order = 3; order <= max_order && order <= 9; ++order) {
+        h = HashFunc(buffer_[bpos - order], h);
+        if (need(static_cast<ModelType>(kModelOrder0 + order))) HashLookup(h, true);
+      }
+      if (need(kModelSpecialChar)) HashLookup(special_char_model_.GetHash(), true);
+      if (need(kModelWord1)) HashLookup(word_model_.getMixedHash() + 99912312, true);
+      if (need(kModelWord2)) HashLookup(word_model_.getPrevHash() + 111992, true);
+      if (need(kModelWord12)) HashLookup(word_model_.get01Hash() + 5111321, true);
+      if (need(kModelInterval)) {
+        const uint64_t hash = interval_model_ & interval_mask_;
+        const uint32_t interval_add = 7 * 0x97654321;
+        HashLookup(IntervalHash(hash) + interval_add, true);
+      }
+      if (need(kModelInterval2)) {
+        HashLookup(hashify(interval_model2_ & interval2_mask_) + (22 * 123456781 + 1), true);
+      }
+      if (need(kModelBracket)) {
+        auto hash = bracket_.GetHash();
+        HashLookup(hashify(hash + 82123123 * 9) + 0x20019412, true);
+      }
+      if (need(kModelQzWordSkip)) {
+        if (qz_ind_on_ && qz_ctx_valid_) {
+          Prefetch(hash_table_ + qz_ctx_idx_[0]);
+        } else {
+          HashLookup(HashFunc(word_model_.getHash(), word_model_.getPrev2Hash() + 0x0BADF00D), true);
+        }
+      }
+      if (need(kModelQzInd1)) {
+        if (qz_ind_on_ && qz_ctx_valid_) {
+          Prefetch(hash_table_ + qz_ctx_idx_[1]);
+        } else {
+          HashLookup(HashFunc((p0 << 16) | qz_ind1_[lb64 & 0xFFFF], 0x3779B97F), true);
+        }
+      }
+      if (need(kModelQzW1O2)) {
+        if (qz_ind_on_ && qz_ctx_valid_) {
+          Prefetch(hash_table_ + qz_ctx_idx_[2]);
+        } else {
+          HashLookup(HashFunc(lb64 & 0xFFFF, word_model_.getPrevHash() * 7 + 0x6A09E667), true);
+        }
+      }
+      if (need(kModelInd0)) {
+        const uint32_t lb = static_cast<uint8_t>(lb64 & 0xFF);
+        HashLookup(HashFunc((static_cast<uint64_t>(lb) << 16) | ind0_[lb], 0x7F4A7C15), true);
       }
     }
 
     // Optimal leaf algorithm.
-    uint64_t SolveOptimalLeaves(const uint64_t* cost) {
+     uint64_t SolveOptimalLeaves(const uint64_t* cost) {
       // DP array [node][remain] = max leaf values
       static const size_t kCount = 1 << 16;
       int64_t total[kCount];
@@ -1157,15 +1245,9 @@ namespace cm {
         }
       }
 
-      CMProfile cur;
-      if (mm_len != 0) {
-        cur = cur_match_profile_;
-        prob_ctx_add_ = kProbCtxPer;
-      } else {
-        cur = cur_profile_;
-        prob_ctx_add_ = 0;
-      }
-      GetHashes(h, cur, ctx_ptr, nullptr);
+      const CMProfile& cur = (mm_len != 0) ? cur_match_profile_ : cur_profile_;
+      prob_ctx_add_ = (mm_len != 0) ? kProbCtxPer : 0;
+      GetHashes(h, cur, ctx_ptr, nullptr, !decode);
       match_model_.setHash(h);
       dcheck(ctx_ptr - base_contexts <= kInputs + 1);
       sse_ctx_ = 0;
@@ -1289,17 +1371,12 @@ namespace cm {
         if (markup_depth_ != 0) --markup_depth_;
       }
       if (c == reorder_['\n']) markup_depth_ = 0;
-      if (cur_profile_.ModelEnabled(kModelWord1) ||
-        cur_profile_.ModelEnabled(kModelWord2) ||
-        cur_profile_.ModelEnabled(kModelWord12) ||
-        true) {
-        word_model_.update(c);
-        if (kPrefetchWordModel && word_model_.getLength() > 2) {
-          HashLookup(word_model_.getHash(), true);
-        }
-        if (kPrefetchWordModel && cur_profile_.ModelEnabled(kModelWord12)) {
-          HashLookup(word_model_.get01Hash(), true);
-        }
+      word_model_.update(c);
+      if (kPrefetchWordModel && word_model_.getLength() > 2) {
+        HashLookup(word_model_.getHash(), true);
+      }
+      if (kPrefetchWordModel && cur_profile_.ModelEnabled(kModelWord12)) {
+        HashLookup(word_model_.get01Hash(), true);
       }
       buffer_.Push(c);
       interval_model_ = (interval_model_ << 4) | current_interval_map_[c];
@@ -1309,7 +1386,7 @@ namespace cm {
         uint16_t& slot0 = ind0_[last_bytes_ & 0xFF];
         slot0 = static_cast<uint16_t>((slot0 << 8) | static_cast<uint8_t>(c));
       }
-      if (qz_ind_on_) {
+      if (qz_need_ind1_) {
         // Order-2 context (the two bytes before c) -> append c to its follower history.
         uint16_t& slot = qz_ind1_[last_bytes_ & 0xFFFF];
         slot = static_cast<uint16_t>((slot << 8) | static_cast<uint8_t>(c));
@@ -1317,9 +1394,9 @@ namespace cm {
       last_bytes_ = (last_bytes_ << 8) | static_cast<uint8_t>(c);
       if (qz_ind_on_) {
         const uint32_t p0n = static_cast<uint8_t>(last_bytes_);
-        qz_ctx_idx_[0] = HashLookup(HashFunc(word_model_.getHash(), word_model_.getPrev2Hash() + 0x0BADF00D), true);
-        qz_ctx_idx_[1] = HashLookup(HashFunc((p0n << 16) | qz_ind1_[last_bytes_ & 0xFFFF], 0x3779B97F), true);
-        qz_ctx_idx_[2] = HashLookup(HashFunc(last_bytes_ & 0xFFFF, word_model_.getPrevHash() * 7 + 0x6A09E667), true);
+        if (qz_need_wordskip_) qz_ctx_idx_[0] = HashLookup(HashFunc(word_model_.getHash(), word_model_.getPrev2Hash() + 0x0BADF00D), true);
+        if (qz_need_ind1_) qz_ctx_idx_[1] = HashLookup(HashFunc((p0n << 16) | qz_ind1_[last_bytes_ & 0xFFFF], 0x3779B97F), true);
+        if (qz_need_w1o2_) qz_ctx_idx_[2] = HashLookup(HashFunc(last_bytes_ & 0xFFFF, word_model_.getPrevHash() * 7 + 0x6A09E667), true);
         qz_ctx_valid_ = true;
       }
       bracket_.Update(c);

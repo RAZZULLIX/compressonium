@@ -2342,4 +2342,358 @@ static inline bool wave4_ready_decode(const std::vector<uint8_t>& in,
   return true;
 }
 
+// ===================== wave5 extended title echo (NEI6) =====================
+// Mirrors agent_model_arch/ext_title_echo.py byte-for-byte:
+// page split on "  </page>\n"; exact/lowercase/space->underscore/lowercase-underscore
+// title markers with single-byte markers 0x06/0x08/0x0c/0x0d and escape 0x1f.
+// Streaming/no-allocation implementation: patterns are prepared on the stack
+// once per page; body bytes are scanned directly into the output vector.
+
+static constexpr uint8_t kExtTitleEsc = 0x1F;
+static constexpr uint8_t kExtTitleMark0 = 0x06;
+static constexpr uint8_t kExtTitleMark1 = 0x08;
+static constexpr uint8_t kExtTitleMark2 = 0x0C;
+static constexpr uint8_t kExtTitleMark3 = 0x0D;
+
+static inline bool ext_title_is_reserved(uint8_t c) {
+  return c == kExtTitleEsc || c == kExtTitleMark0 || c == kExtTitleMark1 ||
+         c == kExtTitleMark2 || c == kExtTitleMark3;
+}
+
+static inline bool ext_title_valid(const uint8_t* p, size_t n) {
+  if (n < 3 || n > 255) return false;
+  for (size_t i = 0; i < n; ++i) {
+    const uint8_t c = p[i];
+    if (c < 32 || c >= 127 || c == '<' || c == '>') return false;
+  }
+  return true;
+}
+
+// Build up to four title variants in the same order as ext_title_echo.py:
+// exact, lowercase, spaces->underscores, lowercase+spaces->underscores;
+// duplicates are skipped; all variants have the title length so Python's
+// stable length sort preserves this order.
+static inline void ext_title_build_variants(const uint8_t* T, size_t n,
+                                            uint8_t pats[4][256],
+                                            uint8_t codes[4], int& np) {
+  np = 0;
+  uint8_t low[256], usc[256], low_usc[256];
+  for (size_t i = 0; i < n; ++i) {
+    const uint8_t c = T[i];
+    const uint8_t lc = (c >= 'A' && c <= 'Z') ? static_cast<uint8_t>(c + 32) : c;
+    low[i] = lc;
+    usc[i] = (c == ' ') ? static_cast<uint8_t>('_') : c;
+    low_usc[i] = (lc == ' ') ? static_cast<uint8_t>('_') : lc;
+  }
+  auto add = [&](uint8_t code, const uint8_t* v) {
+    for (int k = 0; k < np; ++k)
+      if (std::memcmp(pats[k], v, n) == 0) return;
+    std::memcpy(pats[np], v, n);
+    codes[np] = code;
+    ++np;
+  };
+  add(kExtTitleMark0, T);
+  add(kExtTitleMark1, low);
+  add(kExtTitleMark2, usc);
+  add(kExtTitleMark3, low_usc);
+}
+
+static inline void ext_title_echo_encode_part(const uint8_t* part, size_t n,
+                                              std::vector<uint8_t>& out) {
+  const uint8_t* nl = static_cast<const uint8_t*>(std::memchr(part, '\n', n));
+  if (!nl || nl == part) {
+    out.insert(out.end(), part, part + n);
+    return;
+  }
+  const size_t tl = static_cast<size_t>(nl - part);
+  if (!ext_title_valid(part, tl)) {
+    out.insert(out.end(), part, part + n);
+    return;
+  }
+  out.insert(out.end(), part, nl + 1);
+  const size_t bstart = tl + 1;
+  if (bstart >= n) return;
+  const uint8_t* body = part + bstart;
+  const size_t bn = n - bstart;
+  uint8_t pats[4][256];
+  uint8_t codes[4];
+  int np = 0;
+  ext_title_build_variants(part, tl, pats, codes, np);
+  size_t i = 0, run = 0;
+  while (i < bn) {
+    const uint8_t c = body[i];
+    if (ext_title_is_reserved(c)) {
+      if (i > run) out.insert(out.end(), body + run, body + i);
+      out.push_back(kExtTitleEsc);
+      out.push_back(c);
+      ++i;
+      run = i;
+      continue;
+    }
+    bool hit = false;
+    if (i + tl <= bn) {
+      for (int k = 0; k < np; ++k) {
+        if (c == pats[k][0] && std::memcmp(body + i, pats[k], tl) == 0) {
+          if (i > run) out.insert(out.end(), body + run, body + i);
+          out.push_back(codes[k]);
+          i += tl;
+          run = i;
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (!hit) ++i;
+  }
+  if (bn > run) out.insert(out.end(), body + run, body + bn);
+}
+
+static inline void ext_title_echo_decode_part(const uint8_t* part, size_t n,
+                                              std::vector<uint8_t>& out) {
+  const uint8_t* nl = static_cast<const uint8_t*>(std::memchr(part, '\n', n));
+  if (!nl || nl == part) {
+    out.insert(out.end(), part, part + n);
+    return;
+  }
+  const size_t tl = static_cast<size_t>(nl - part);
+  if (!ext_title_valid(part, tl)) {
+    out.insert(out.end(), part, part + n);
+    return;
+  }
+  out.insert(out.end(), part, nl + 1);
+  const size_t bstart = tl + 1;
+  if (bstart >= n) return;
+  const uint8_t* body = part + bstart;
+  const size_t bn = n - bstart;
+  uint8_t pats[4][256];
+  uint8_t codes[4];
+  int np = 0;
+  ext_title_build_variants(part, tl, pats, codes, np);
+  const uint8_t* p06 = nullptr;
+  const uint8_t* p08 = nullptr;
+  const uint8_t* p0c = nullptr;
+  const uint8_t* p0d = nullptr;
+  for (int k = 0; k < np; ++k) {
+    if (codes[k] == kExtTitleMark0) p06 = pats[k];
+    else if (codes[k] == kExtTitleMark1) p08 = pats[k];
+    else if (codes[k] == kExtTitleMark2) p0c = pats[k];
+    else if (codes[k] == kExtTitleMark3) p0d = pats[k];
+  }
+  const bool has_esc = std::memchr(body, kExtTitleEsc, bn) != nullptr;
+  size_t i = 0, run = 0;
+  if (!has_esc) {
+    while (i < bn) {
+      const uint8_t c = body[i];
+      const uint8_t* rep = nullptr;
+      if (c == kExtTitleMark0) rep = p06;
+      else if (c == kExtTitleMark1) rep = p08;
+      else if (c == kExtTitleMark2) rep = p0c;
+      else if (c == kExtTitleMark3) rep = p0d;
+      if (rep) {
+        if (i > run) out.insert(out.end(), body + run, body + i);
+        out.insert(out.end(), rep, rep + tl);
+        ++i;
+        run = i;
+      } else {
+        ++i;
+      }
+    }
+    if (bn > run) out.insert(out.end(), body + run, body + bn);
+    return;
+  }
+  while (i < bn) {
+    const uint8_t c = body[i];
+    if (c == kExtTitleEsc) {
+      if (i > run) out.insert(out.end(), body + run, body + i);
+      if (i + 1 < bn) out.push_back(body[i + 1]);
+      i += 2;
+      run = i < bn ? i : bn;
+      continue;
+    }
+    const uint8_t* rep = nullptr;
+    if (c == kExtTitleMark0) rep = p06;
+    else if (c == kExtTitleMark1) rep = p08;
+    else if (c == kExtTitleMark2) rep = p0c;
+    else if (c == kExtTitleMark3) rep = p0d;
+    if (rep) {
+      if (i > run) out.insert(out.end(), body + run, body + i);
+      out.insert(out.end(), rep, rep + tl);
+      ++i;
+      run = i;
+    } else {
+      ++i;
+    }
+  }
+  if (bn > run) out.insert(out.end(), body + run, body + bn);
+}
+
+static inline bool ext_title_has_reserved(const uint8_t* p, size_t n) {
+  if (n == 0) return false;
+  return std::memchr(p, kExtTitleEsc, n) != nullptr ||
+         std::memchr(p, kExtTitleMark0, n) != nullptr ||
+         std::memchr(p, kExtTitleMark1, n) != nullptr ||
+         std::memchr(p, kExtTitleMark2, n) != nullptr ||
+         std::memchr(p, kExtTitleMark3, n) != nullptr;
+}
+
+// Fast path for the normal case where the input contains none of the reserved
+// bytes. Output is then guaranteed to be no larger than the input (title
+// replacements shrink), so it is written directly into a pre-sized buffer.
+static inline void ext_title_echo_encode_part_fast(const uint8_t* part, size_t n,
+                                                   uint8_t* dst, size_t& op) {
+  const uint8_t* nl = static_cast<const uint8_t*>(std::memchr(part, '\n', n));
+  if (!nl || nl == part) {
+    if (n) std::memcpy(dst + op, part, n);
+    op += n;
+    return;
+  }
+  const size_t tl = static_cast<size_t>(nl - part);
+  if (!ext_title_valid(part, tl)) {
+    std::memcpy(dst + op, part, n);
+    op += n;
+    return;
+  }
+  const size_t hdr = tl + 1;
+  std::memcpy(dst + op, part, hdr);
+  op += hdr;
+  if (hdr >= n) return;
+  const uint8_t* body = part + hdr;
+  const size_t bn = n - hdr;
+  uint8_t pats[4][256];
+  uint8_t codes[4];
+  int np = 0;
+  ext_title_build_variants(part, tl, pats, codes, np);
+  uint8_t fbs[4];
+  int nfb = 0;
+  for (int k = 0; k < np; ++k) {
+    const uint8_t fb = pats[k][0];
+    bool seen = false;
+    for (int f = 0; f < nfb; ++f) if (fbs[f] == fb) { seen = true; break; }
+    if (!seen) fbs[nfb++] = fb;
+  }
+  size_t i = 0, run = 0;
+  while (i < bn) {
+    const uint8_t* best = nullptr;
+    for (int f = 0; f < nfb; ++f) {
+      const uint8_t* q = static_cast<const uint8_t*>(
+          std::memchr(body + i, fbs[f], bn - i));
+      if (q && (!best || q < best)) best = q;
+    }
+    if (!best) break;
+    const size_t qpos = static_cast<size_t>(best - body);
+    bool hit = false;
+    if (qpos + tl <= bn) {
+      const uint8_t fc = body[qpos];
+      for (int k = 0; k < np; ++k) {
+        if (pats[k][0] == fc && std::memcmp(body + qpos, pats[k], tl) == 0) {
+          if (qpos > run) {
+            std::memcpy(dst + op, body + run, qpos - run);
+            op += qpos - run;
+          }
+          dst[op++] = codes[k];
+          i = qpos + tl;
+          run = i;
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (!hit) i = qpos + 1;
+  }
+  if (bn > run) {
+    std::memcpy(dst + op, body + run, bn - run);
+    op += bn - run;
+  }
+}
+
+static inline void ext_title_echo_encode(const std::vector<uint8_t>& in,
+                                         std::vector<uint8_t>& out) {
+  out.clear();
+  if (in.empty()) return;
+  const uint8_t* base = in.data();
+  const size_t n = in.size();
+  if (!ext_title_has_reserved(base, n)) {
+    out.resize(n);
+    uint8_t* dst = out.data();
+    size_t op = 0;
+    const uint8_t* first = w2_find_page_end(base, 0, n);
+    if (!first) {
+      std::memcpy(dst, base, n);
+      out.resize(n);
+      return;
+    }
+    const size_t pre = static_cast<size_t>(first - base);
+    if (pre) { std::memcpy(dst, base, pre); op = pre; }
+    const uint8_t* cur = first;
+    while (cur) {
+      std::memcpy(dst + op, kPageEnd, kPageEndLen);
+      op += kPageEndLen;
+      const size_t start = static_cast<size_t>(cur - base) + kPageEndLen;
+      const uint8_t* next = (start < n) ? w2_find_page_end(base, start, n) : nullptr;
+      const size_t end = next ? static_cast<size_t>(next - base) : n;
+      ext_title_echo_encode_part_fast(base + start, end - start, dst, op);
+      cur = next;
+    }
+    out.resize(op);
+    return;
+  }
+  out.reserve(in.size() + 1024);
+  const uint8_t* first = w2_find_page_end(base, 0, n);
+  if (!first) {
+    out.insert(out.end(), base, base + n);
+    return;
+  }
+  out.insert(out.end(), base, first);
+  const uint8_t* cur = first;
+  while (cur) {
+    out.insert(out.end(), kPageEnd, kPageEnd + kPageEndLen);
+    const size_t start = static_cast<size_t>(cur - base) + kPageEndLen;
+    const uint8_t* next = (start < n) ? w2_find_page_end(base, start, n) : nullptr;
+    const size_t end = next ? static_cast<size_t>(next - base) : n;
+    ext_title_echo_encode_part(base + start, end - start, out);
+    cur = next;
+  }
+}
+
+static inline void ext_title_echo_decode(const std::vector<uint8_t>& in,
+                                         std::vector<uint8_t>& out) {
+  out.clear();
+  out.reserve(in.size() + in.size() / 64 + 1024);
+  if (in.empty()) return;
+  const uint8_t* base = in.data();
+  const size_t n = in.size();
+  const uint8_t* first = w2_find_page_end(base, 0, n);
+  if (!first) {
+    out.insert(out.end(), base, base + n);
+    return;
+  }
+  out.insert(out.end(), base, first);
+  const uint8_t* cur = first;
+  while (cur) {
+    out.insert(out.end(), kPageEnd, kPageEnd + kPageEndLen);
+    const size_t start = static_cast<size_t>(cur - base) + kPageEndLen;
+    const uint8_t* next = (start < n) ? w2_find_page_end(base, start, n) : nullptr;
+    const size_t end = next ? static_cast<size_t>(next - base) : n;
+    ext_title_echo_decode_part(base + start, end - start, out);
+    cur = next;
+  }
+}
+
+static inline bool wave5_ready_encode(const std::vector<uint8_t>& ready,
+                                      std::vector<uint8_t>& out) {
+  std::vector<uint8_t> w4;
+  if (!wave4_ready_encode(ready, w4)) return false;
+  ext_title_echo_encode(w4, out);
+  return true;
+}
+
+static inline bool wave5_ready_decode(const std::vector<uint8_t>& in,
+                                      std::vector<uint8_t>& out) {
+  std::vector<uint8_t> w4, raw;
+  ext_title_echo_decode(in, w4);
+  if (!wave4_ready_decode(w4, raw)) return false;
+  out.swap(raw);
+  return true;
+}
+
 }  // namespace preproc_tf

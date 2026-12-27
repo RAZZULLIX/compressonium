@@ -153,6 +153,9 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   }
   qz_ctx_valid_ = false;
   qz_ind_on_ = text_profile_.ModelEnabled(kModelQzInd1) || text_match_profile_.ModelEnabled(kModelQzInd1);
+  qz_need_wordskip_ = text_profile_.ModelEnabled(kModelQzWordSkip) || text_match_profile_.ModelEnabled(kModelQzWordSkip);
+  qz_need_ind1_ = text_profile_.ModelEnabled(kModelQzInd1) || text_match_profile_.ModelEnabled(kModelQzInd1);
+  qz_need_w1o2_ = text_profile_.ModelEnabled(kModelQzW1O2) || text_match_profile_.ModelEnabled(kModelQzW1O2);
   if (qz_ind_on_) {
     memset(qz_ind1_, 0, sizeof(qz_ind1_));
   }
@@ -572,6 +575,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress(Stream* in_stream, Str
     }
     size_t c = processByte<true>(sin);
     update(c);
+    PrefetchNextByteContexts();
     if (force_profile_) {
       sout.put(reorder_.Backward(c));
     } else {
@@ -810,6 +814,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body(Stream* prefix_st
     for (uint64_t i = 0; i < prefix_count; ++i) {
       size_t c = processByte<true>(psin);
       update(c);
+      PrefetchNextByteContexts();
     }
   }
   BufferedStreamReader<4 * KB> sin(in_stream);
@@ -818,6 +823,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body(Stream* prefix_st
   for (uint64_t i = 0; i < out_count; ++i) {
     size_t c = processByte<true>(sin);
     update(c);
+    PrefetchNextByteContexts();
     sout.put(reorder_.Backward(c));
   }
   sout.flush();
@@ -845,6 +851,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_prime_one(
       for (uint64_t i = 0; i < prefix_count; ++i) {
         size_t c = processByte<true>(psin);
         update(c);
+        PrefetchNextByteContexts();
         sout.put(reorder_.Backward(c));
       }
       sout.flush();
@@ -852,6 +859,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_prime_one(
       for (uint64_t i = 0; i < prefix_count; ++i) {
         size_t c = processByte<true>(psin);
         update(c);
+        PrefetchNextByteContexts();
       }
     }
   }
@@ -882,6 +890,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_chain_prime(
       for (uint64_t i = 0; i < count; ++i) {
         size_t c = processByte<true>(psin);
         update(c);
+        PrefetchNextByteContexts();
         sout.put(reorder_.Backward(c));
       }
       sout.flush();
@@ -889,6 +898,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_chain_prime(
       for (uint64_t i = 0; i < count; ++i) {
         size_t c = processByte<true>(psin);
         update(c);
+        PrefetchNextByteContexts();
       }
     }
   };
@@ -905,6 +915,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_continuation(
   for (uint64_t i = 0; i < out_count; ++i) {
     size_t c = processByte<true>(sin);
     update(c);
+    PrefetchNextByteContexts();
     sout.put(reorder_.Backward(c));
   }
   sout.flush();
@@ -933,6 +944,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_chain(
     for (uint64_t i = 0; i < count; ++i) {
       size_t c = processByte<true>(psin);
       update(c);
+      PrefetchNextByteContexts();
     }
   };
   decode_prefix(prefix1_stream, prefix1_count);
@@ -943,6 +955,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_chain(
   for (uint64_t i = 0; i < out_count; ++i) {
     size_t c = processByte<true>(sin);
     update(c);
+    PrefetchNextByteContexts();
     sout.put(reorder_.Backward(c));
   }
   sout.flush();
