@@ -70,12 +70,19 @@ static INLINE int bsc_coder_num_blocks(int n)
         {   2,   2 * 2 * 65536 },
     };
 
+    int blocks = 1;
     for (int i = 0; i < sizeof(break_points) / sizeof(break_points[0]); i += 1)
     {
-        if (n >= break_points[i].threshold) { return break_points[i].blocks; }
+        if (n >= break_points[i].threshold) { blocks = break_points[i].blocks; break; }
     }
-
-    return 1;
+#ifdef LIBBSC_OPENMP
+    int threads = omp_get_max_threads();
+    if (threads < 1) threads = 1;
+    int cap = threads * 2;
+    if (cap < 1) cap = 1;
+    if (blocks > cap) blocks = cap;
+#endif
+    return blocks;
 }
 
 int bsc_coder_encode_block(const unsigned char * input, unsigned char * output, int inputSize, int outputSize, int coder)
