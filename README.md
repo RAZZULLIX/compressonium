@@ -24,8 +24,8 @@ It turns the 1,000,000,000-byte `enwik9` benchmark into a
 per byte**. On the local reference machine the complete pipeline encodes in
 **451.40 s** and decodes in **370.04 s**, restoring enwik9 byte-exact.
 
-The fast path spans **157,720,178 bytes** (22.07 s encode / 6.00 s decode, one
-chunk) down to **173,288,906 bytes** (14.30 s / 4.30 s, eight parallel chunks)
+The fast path spans **157,680,810 bytes** (22.71 s encode / 5.96 s decode, one
+chunk) down to **173,074,364 bytes** (14.75 s / 4.26 s, eight parallel chunks)
 on the full 1,000,000,000-byte input.
 
 > This repository is a working research codebase, not a product fork. The
@@ -56,10 +56,10 @@ byte-exact: SHA-256
 | Max — `N=4` (`--splits 4`) | 127,970,722 B | 314.09 s | 230.20 s | 51.28 / 39.21 GB |
 | Max — `N=8` (`--splits 8`) | 128,483,897 B | 358.74 s | 271.26 s | 67.56 / 62.54 GB |
 | Max — `N=2` (`--splits 2`) | 128,498,595 B | 285.73 s | 209.40 s | 18.06 / 15.85 GB |
-| Fast — `N=1` | 157,720,178 B | 22.07 s | 6.00 s | 5.50 / 4.81 GB |
-| Fast — `N=2` | 162,669,062 B | 18.53 s | 5.03 s | 5.51 / 4.82 GB |
-| Fast — `N=4` | 167,876,434 B | 15.44 s | 4.49 s | 5.53 / 4.83 GB |
-| Fast — `N=8` | 173,288,906 B | 14.30 s | 4.30 s | 5.56 / 4.32 GB |
+| Fast — `N=1` | 157,680,810 B | 22.71 s | 5.96 s | 5.50 / 4.80 GB |
+| Fast — `N=2` | 162,591,108 B | 19.75 s | 5.07 s | 5.51 / 4.82 GB |
+| Fast — `N=4` | 167,727,222 B | 15.58 s | 4.58 s | 5.53 / 4.83 GB |
+| Fast — `N=8` | 173,074,364 B | 14.75 s | 4.26 s | 5.56 / 3.98 GB |
 
 Compressed size excludes decompressor program files. For anyone adding them
 separately: the Max path uses the NEI5 wrapper (**257,344 B**) plus the MCM
@@ -174,9 +174,11 @@ with disambiguation-base markers, normalized link-relation coding, title-word
 echo (all alphabetic title words length ≥4 with exact/lower/Title/UPPER case
 variants), and the numeric/URL tokenizer feed the libbsc/BWT/QLFC backend. Large
 allocations use 2 MiB-aligned `MADV_HUGEPAGE` memory; marker/title/link scanners
-are AVX2/memchr accelerated, decode uses direct destination spans, and BWT uses
-the tuned 16-thread cap. Legacy modes 13–15, 36, 37 and 38 remain decodable. It
-is intentionally separate from the max path; do not compare its ratio to the
+are AVX2/memchr accelerated, decode uses direct destination spans, BWT uses
+the tuned 16-thread cap, and QLFC block count is capped at `2 × threads` for
+better block/ratio balance. Page-ID decode reserves the exact output size
+before expansion. Legacy modes 13–15, 36, 37 and 38 remain decodable. It is
+intentionally separate from the max path; do not compare its ratio to the
 NEIF path without noting the time budget difference.
 
 ## Benchmark environments
@@ -317,8 +319,8 @@ here.
 ## Status
 
 Current version: **v5f** — max archive **126,738,329 B**, full encode **451.40 s**,
-full decode **370.04 s**; fast archive **157,720,178 B**, encode **22.07 s**,
-decode **6.00 s**; exact enwik9 SHA-256. The open research target is
+full decode **370.04 s**; fast archive **157,680,810 B**, encode **22.71 s**,
+decode **5.96 s**; exact enwik9 SHA-256. The open research target is
 **≤110 MB compressed enwik9 with ≤600 s decompression**; closing the remaining
 gap requires a materially stronger model or backend. See `research/` for the
 complete experiment trail.

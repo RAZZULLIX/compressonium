@@ -557,6 +557,7 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
         vector<uint8_t>().swap(wordw);
         wiki_title_echo::decode(dt, idt);
         vector<uint8_t>().swap(dt);
+        out.reserve((size_t)orig);
         if (!pageid_delta::decode(idt, out)) { cerr << "page-id decode failed\n"; exit(1); }
         vector<uint8_t>().swap(idt);
     } else if (mode == 37) {
@@ -569,6 +570,7 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
         vector<uint8_t>().swap(numw);
         wiki_title_echo::decode(dt, idt);
         vector<uint8_t>().swap(dt);
+        out.reserve((size_t)orig);
         if (!pageid_delta::decode(idt, out)) { cerr << "page-id decode failed\n"; exit(1); }
         vector<uint8_t>().swap(idt);
     } else if (mode == 36) {
@@ -579,6 +581,7 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
         vector<uint8_t>().swap(work);
         wiki_title_echo::decode(dt, idt);
         vector<uint8_t>().swap(dt);
+        out.reserve((size_t)orig);
         if (!pageid_delta::decode(idt, out)) { cerr << "page-id decode failed\n"; exit(1); }
         vector<uint8_t>().swap(idt);
     } else if (mode >= 13 && mode <= 15) {
