@@ -41,6 +41,57 @@ static inline bool is_link_char(uint8_t c) {
     return c != '[' && c != ']' && c != '\n' && c != 0;
 }
 
+#if defined(__AVX2__)
+static const __m256i LT_V_ESC = _mm256_set1_epi8((char)ESC);
+static const __m256i LT_V_BAR = _mm256_set1_epi8('|');
+static const __m256i LT_V_RB = _mm256_set1_epi8(']');
+static const __m256i LT_V_LB = _mm256_set1_epi8('[');
+static const __m256i LT_V_NL = _mm256_set1_epi8('\n');
+static const __m256i LT_V_ZERO = _mm256_setzero_si256();
+#endif
+static inline size_t scan_target_enc(const uint8_t* p, size_t n) {
+    size_t i = 0;
+#if defined(__AVX2__)
+    for (; i + 32 <= n; i += 32) {
+        const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+        __m256i m = _mm256_cmpeq_epi8(v, LT_V_BAR);
+        m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, LT_V_RB));
+        m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, LT_V_LB));
+        m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, LT_V_NL));
+        m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, LT_V_ZERO));
+        const unsigned mask = (unsigned)_mm256_movemask_epi8(m);
+        if (mask) return i + (size_t)__builtin_ctz(mask);
+    }
+#endif
+    for (; i < n; ++i) {
+        uint8_t c = p[i];
+        if (c == '|' || !is_link_char(c)) return i;
+    }
+    return n;
+}
+
+static inline size_t scan_target_dec(const uint8_t* p, size_t n) {
+    size_t i = 0;
+#if defined(__AVX2__)
+    for (; i + 32 <= n; i += 32) {
+        const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+        __m256i m = _mm256_cmpeq_epi8(v, LT_V_ESC);
+        m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, LT_V_BAR));
+        m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, LT_V_RB));
+        m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, LT_V_LB));
+        m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, LT_V_NL));
+        m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, LT_V_ZERO));
+        const unsigned mask = (unsigned)_mm256_movemask_epi8(m);
+        if (mask) return i + (size_t)__builtin_ctz(mask);
+    }
+#endif
+    for (; i < n; ++i) {
+        uint8_t c = p[i];
+        if (c == ESC || c == '|' || c == ']' || c == '[' || c == '\n' || c == 0) return i;
+    }
+    return n;
+}
+
 static inline void emit_escaped(vector<uint8_t> &out, const uint8_t *p, size_t len) {
     const uint8_t *end = p + len;
     while (p < end) {
@@ -70,22 +121,17 @@ static inline size_t esc_len(const uint8_t *p, size_t len) {
 
 static bool find_sub(const uint8_t *hay, size_t hlen, const uint8_t *needle, size_t nlen, size_t &pos) {
     if (nlen == 0 || nlen > hlen) return false;
-    for (size_t i = 0; i + nlen <= hlen; i++) {
-        if (memcmp(hay + i, needle, nlen) == 0) { pos = i; return true; }
-    }
-    return false;
+    const uint8_t* q = (const uint8_t*)memmem(hay, hlen, needle, nlen);
+    if (!q) return false;
+    pos = (size_t)(q - hay);
+    return true;
 }
 
 static size_t longest_common_prefix(const uint8_t *L, size_t Llen, const uint8_t *T, size_t Tlen) {
     size_t m = min(Llen, Tlen);
-    if (m == 0) return 0;
-    size_t lo = 0, hi = m;
-    while (lo < hi) {
-        size_t mid = (lo + hi + 1) / 2;
-        if (memcmp(L, T, mid) == 0) lo = mid;
-        else hi = mid - 1;
-    }
-    return lo;
+    size_t i = 0;
+    while (i < m && L[i] == T[i]) i++;
+    return i;
 }
 
 static size_t longest_common_suffix(const uint8_t *L, size_t Llen, const uint8_t *T, size_t Tlen) {
@@ -136,7 +182,7 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         if (data[i] == '[' && i + 1 < n && data[i+1] == '[') {
             size_t j = i + 2;
             size_t tstart = j;
-            while (j < n && is_link_char(data[j]) && data[j] != '|') j++;
+            j += scan_target_enc(data + j, n - j);
             size_t tend = j;
             if (j < n && data[j] == '|' && tend > tstart) {
                 size_t lstart = j + 1;
@@ -335,14 +381,19 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
             target.clear();
             bool ok = true;
             while (j < n) {
+                size_t adv = scan_target_dec(data + j, n - j);
+                if (adv) {
+                    target.insert(target.end(), data + j, data + j + adv);
+                    j += adv;
+                }
+                if (j >= n) break;
                 uint8_t c = data[j];
                 if (c == ESC) {
                     if (j + 1 >= n) { ok = false; break; }
                     if (data[j+1] == 0x00) { target.push_back(ESC); j += 2; }
                     else { ok = false; break; }
                 } else if (c == '|') break;
-                else if (c == ']' || c == '[' || c == '\n' || c == 0) { ok = false; break; }
-                else { target.push_back(c); j++; }
+                else { ok = false; break; }
             }
             if (ok && j < n && data[j] == '|' && !target.empty()) {
                 pre.clear();
@@ -503,7 +554,7 @@ static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
         if (data[i] == '[' && i + 1 < n && data[i+1] == '[') {
             size_t j = i + 2;
             size_t tstart = j;
-            while (j < n && is_link_char(data[j]) && data[j] != '|') j++;
+            j += scan_target_enc(data + j, n - j);
             size_t tend = j;
             if (j < n && data[j] == '|' && tend > tstart) {
                 size_t lstart = j + 1;
@@ -709,14 +760,19 @@ static void decode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
             target.clear();
             bool ok = true;
             while (j < n) {
+                size_t adv = scan_target_dec(data + j, n - j);
+                if (adv) {
+                    target.insert(target.end(), data + j, data + j + adv);
+                    j += adv;
+                }
+                if (j >= n) break;
                 uint8_t c = data[j];
                 if (c == ESC) {
                     if (j + 1 >= n) { ok = false; break; }
                     if (data[j+1] == 0x00) { target.push_back(ESC); j += 2; }
                     else { ok = false; break; }
                 } else if (c == '|') break;
-                else if (c == ']' || c == '[' || c == '\n' || c == 0) { ok = false; break; }
-                else { target.push_back(c); j++; }
+                else { ok = false; break; }
             }
             if (ok && j < n && data[j] == '|' && !target.empty()) {
                 pre.clear();

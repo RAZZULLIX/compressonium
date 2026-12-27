@@ -104,6 +104,49 @@ static inline size_t find_url_pat(const uint8_t* d, size_t n, const char* pat, s
     return q ? (size_t)(q - d) : n;
 }
 
+static inline bool valid_url_at(const uint8_t* d, size_t n, size_t pos) {
+    if (pos + 7 <= n && memcmp(d + pos, "http://", 7) == 0) return true;
+    if (pos + 8 <= n && memcmp(d + pos, "https://", 8) == 0) return true;
+    if (pos + 4 <= n && memcmp(d + pos, "www.", 4) == 0) return true;
+    return false;
+}
+
+static inline size_t find_next_url_fast(const uint8_t* d, size_t n, size_t from) {
+    size_t i = from;
+#if defined(__AVX2__)
+    const __m256i vp1 = _mm256_set1_epi32(0x70747468); // "http"
+    const __m256i vp2 = _mm256_set1_epi32(0x2e777777); // "www."
+    for (; i + 35 <= n; i += 32) {
+        const __m256i a0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i));
+        const __m256i a1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i + 1));
+        const __m256i a2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i + 2));
+        const __m256i a3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i + 3));
+        unsigned m = ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a0, vp1)) & 0x11111111u);
+        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a1, vp1)) & 0x11111111u) << 1;
+        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a2, vp1)) & 0x11111111u) << 2;
+        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a3, vp1)) & 0x11111111u) << 3;
+        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a0, vp2)) & 0x11111111u);
+        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a1, vp2)) & 0x11111111u) << 1;
+        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a2, vp2)) & 0x11111111u) << 2;
+        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a3, vp2)) & 0x11111111u) << 3;
+        while (m) {
+            int off = __builtin_ctz(m);
+            size_t pos = i + (size_t)off;
+            if (valid_url_at(d, n, pos)) return pos;
+            m &= m - 1;
+        }
+    }
+#endif
+    for (; i < n; ++i) {
+        uint8_t c = d[i];
+        if ((c == 'h' && i + 4 <= n && memcmp(d + i, "http", 4) == 0) ||
+            (c == 'w' && i + 4 <= n && memcmp(d + i, "www.", 4) == 0)) {
+            if (valid_url_at(d, n, i)) return i;
+        }
+    }
+    return n;
+}
+
 // Fixed-width fast path for small numbers: single byte token for 0..15
 static bool numeric_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     out.clear();
@@ -131,15 +174,10 @@ static bool numeric_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         if (recent_n < RD) recent_n++;
     };
 
-    size_t pos_https = find_url_pat(in.data(), n, "https://", 8, 0);
-    size_t pos_http  = find_url_pat(in.data(), n, "http://", 7, 0);
-    size_t pos_www   = find_url_pat(in.data(), n, "www.", 4, 0);
+    size_t pos_url = find_next_url_fast(in.data(), n, 0);
     while (i < n) {
-        if (pos_https < i) pos_https = find_url_pat(in.data(), n, "https://", 8, i);
-        if (pos_http < i)  pos_http  = find_url_pat(in.data(), n, "http://", 7, i);
-        if (pos_www < i)   pos_www   = find_url_pat(in.data(), n, "www.", 4, i);
-        size_t next_url = pos_https < pos_http ? pos_https : pos_http;
-        if (pos_www < next_url) next_url = pos_www;
+        if (pos_url < i) pos_url = find_next_url_fast(in.data(), n, i);
+        size_t next_url = pos_url;
         size_t ev = i + scan_numeric_special(in.data() + i, n - i);
         if (next_url < ev) ev = next_url;
         if (ev > i) {
@@ -148,16 +186,14 @@ static bool numeric_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         }
         if (i >= n) break;
         if (i == next_url) {
-            if (i == pos_https) {
+            if (i + 8 <= n && memcmp(in.data() + i, "https://", 8) == 0) {
                 out.push_back(PREFIX); out.push_back(T_HTTPS); i += 8;
-                pos_https = find_url_pat(in.data(), n, "https://", 8, i);
-            } else if (i == pos_http) {
+            } else if (i + 7 <= n && memcmp(in.data() + i, "http://", 7) == 0) {
                 out.push_back(PREFIX); out.push_back(T_HTTP); i += 7;
-                pos_http = find_url_pat(in.data(), n, "http://", 7, i);
             } else {
                 out.push_back(PREFIX); out.push_back(T_WWW); i += 4;
-                pos_www = find_url_pat(in.data(), n, "www.", 4, i);
             }
+            pos_url = find_next_url_fast(in.data(), n, i);
             continue;
         }
         uint8_t c = in[i];

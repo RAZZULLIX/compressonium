@@ -26,7 +26,9 @@
 // 37: page-id delta -> extended title/link echo -> numeric/URL tokenizer ->
 //     libbsc QLFC/BWT
 // 38: page-id delta -> extended title/link echo -> title-word echo ->
-//     numeric/URL tokenizer -> libbsc QLFC/BWT (auto for wiki-like inputs)
+//     numeric/URL tokenizer -> libbsc QLFC/BWT
+// 39: like 38 with exact/lower/Title/UPPER title-word case variants
+//     (auto for wiki-like inputs)
 //  14: wiki title echo -> libbsc QLFC/BWT
 //  15: wiki link echo -> libbsc QLFC/BWT
 // 16: fx2 WRT/dictionary preprocessing -> libbsc QLFC/BWT
@@ -292,7 +294,7 @@ static void encode(vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, 
     const uint64_t orig_size = (uint64_t)in.size();
     if (auto_mode) {
         if (record_filter_like(in)) mode = 3;
-        else if (wiki_like(in)) mode = 38;
+        else if (wiki_like(in)) mode = 39;
         else mode = 2;
     }
 
@@ -351,7 +353,7 @@ static void encode(vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, 
         payload.insert(payload.end(), rcs.begin(), rcs.end());
     } else if (mode == 11 || mode == 12) {
         mcm_codec(in, payload, false, mode == 11 ? "-m9" : "-h9");
-    } else if (mode == 38) {
+    } else if (mode == 39) {
         vector<uint8_t> idt;
         if (!pageid_delta::encode(in, idt)) {
             vector<uint8_t>().swap(idt);
@@ -492,7 +494,7 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
     const uint8_t* pdata = in.data() + p;
     size_t plen = in.size() - p;
     bool bsc_span = (mode == 2 || mode == 3 || (mode >= 13 && mode <= 15) ||
-                     mode == 36 || mode == 37 || mode == 38 ||
+                     mode == 36 || mode == 37 || mode == 38 || mode == 39 ||
                      mode == 16 || mode == 17 || mode == 27 || mode == 29 || mode == 30);
     vector<uint8_t> payload;
     if (!bsc_span) payload.assign(in.begin() + (ptrdiff_t)p, in.end());
@@ -542,13 +544,14 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
         out = std::move(T);
     } else if (mode == 11 || mode == 12) {
         mcm_codec(payload, out, true, "");
-    } else if (mode == 38) {
+    } else if (mode == 38 || mode == 39) {
         bsc_decode_span(pdata, plen, work);
         vector<uint8_t>().swap(in);
         vector<uint8_t> numw, wordw, dt, idt;
         if (!numeric_decode(work, numw)) { cerr << "numeric decode failed\n"; exit(1); }
         vector<uint8_t>().swap(work);
-        wiki_word_echo::decode(numw, wordw);
+        if (mode == 38) wiki_word_echo::decode_v1(numw, wordw);
+        else wiki_word_echo::decode_v2(numw, wordw);
         vector<uint8_t>().swap(numw);
         wiki_link_echo::decode_norm(wordw, dt);
         vector<uint8_t>().swap(wordw);
