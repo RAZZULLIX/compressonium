@@ -55,9 +55,14 @@ static inline bool run(const vector<uint8_t>& in, vector<uint8_t>& out, bool dec
         return false;
     }
     string read_path = decompress ? ip : ap;
-    ifstream f(read_path, ios::binary);
+    ifstream f(read_path, ios::binary | ios::ate);
     if (!f) { filesystem::remove_all(dir); return false; }
-    out.assign((istreambuf_iterator<char>(f)), {});
+    const streamoff sz = f.tellg();
+    if (sz < 0) { filesystem::remove_all(dir); return false; }
+    out.resize((size_t)sz);
+    f.seekg(0, ios::beg);
+    if (sz > 0) f.read(reinterpret_cast<char*>(out.data()), (streamsize)sz);
+    if (!f) { filesystem::remove_all(dir); return false; }
     f.close();
     filesystem::remove_all(dir);
     return true;

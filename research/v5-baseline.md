@@ -7,16 +7,17 @@ Local reference machine: AMD Ryzen 9 5950X, 32 logical CPUs, 125 GB RAM.
 | v4 baseline (`1490275`) | 127,721,567 B | 487.59 s | 409.96 s | 7.81 GB | yes |
 | v5b (best_lite, wave1) | 127,069,782 B | 448.00 s | 386.79 s | 7.86 GB | yes |
 | v5c (+mixer-only, wave2) | 127,014,035 B | 455.03 s | 394.54 s | 7.86 GB | yes |
-| **v5d (current: +wave3 transforms)** | **126,783,002 B** | **453.01 s** | **396.73 s** | **7.86 GB** | yes |
+| v5d (+wave3 transforms) | 126,783,002 B | 453.01 s | 396.73 s | 7.86 GB | yes |
+| **v5e (current: +wave4 & speed-opt transforms, bulk IO)** | **126,738,329 B** | **444.59 s** | **379.20 s** | **7.86 GB** | yes |
 
-vs v4: **−938,565 B (−0.735%)**, encode **−34.58 s**, decode **−13.23 s**.
-vs v5b: **−286,780 B**, encode +5.01 s, decode +9.94 s (still far below 600 s).
+vs v4: **−983,238 B (−0.770%)**, encode **−43.00 s**, decode **−30.76 s**.
+vs v5b: **−331,453 B**, encode **−3.41 s**, decode **−7.59 s** — faster and smaller.
 
 Verified on the full 1,000,000,000-byte enwik9 input through the complete
 `compressonium.neif` wrapper. Restored SHA-256:
 `159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc`.
 Archive SHA-256:
-`0c12b3dde716c26c03c0bb605c5b77221abdca3ac51abd9d8eb723c8730c5d5a`.
+`a68fea3db9f55018fc9f1bf82a1de02e6258d25953865e59901df4a81a974e26`.
 
 Components included:
 
@@ -30,7 +31,11 @@ Components included:
 3. **Preprocessing transforms:** wave1 `titledup_len6` ready + `rle_so_ascii`
    side; wave2 header contributor-ID delta, redirect-target backrefs, side
    schema/columnar transpose; wave3 piped-link label relation coding,
-   redirected-link extension, consecutive author/timestamp-day markers.
-   NEI4 container; NEI3/NEI2/NEIF legacy decode retained.
+   redirected-link extension, consecutive author/timestamp-day markers;
+   wave4 header revision-ID interpolation residual. NEI5 container;
+   NEI4/NEI3/NEI2/NEIF legacy decode retained.
+4. **Transform speed:** AVX2 marker scans, memchr bulk copies, fast page-end
+   scanning, allocation-free label encoder, reserved/reused vectors; bulk
+   archive/helper I/O reads (ready transform 5.06s→1.88s, inverse 5.64s→1.59s).
 
 Private commit: see `research/current`; roll back to `1490275` for v4.

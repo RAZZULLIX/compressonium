@@ -7,9 +7,8 @@
 // or (at your option) any later version. Distributed WITHOUT ANY WARRANTY;
 // see LICENSE for the full terms.
 //
-// Reversible preprocessing prototype for NEIF v4 (isolated copy).
-//  - titledup_encode/decode: page-title backreference transform (min title len 6)
-//  - rle_side_encode/decode: side-block run-length transform for tab/0x80/0x81
+// Reversible preprocessing transforms for NEIF v5.
+//  - wave1..wave4 transforms including title/redirect/link-relation/header coding.
 // Byte-exact match with the Python reference functions in make_transforms.py.
 #pragma once
 #include <cstdint>
@@ -17,6 +16,9 @@
 #include <vector>
 #include <algorithm>
 #include <map>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 namespace preproc_tf {
 
@@ -62,16 +64,35 @@ static inline void rstrip_crlf(std::vector<uint8_t>& v) {
 }
 
 static inline void esc_append(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
-  for (size_t i = 0; i < n; ++i) {
-    const uint8_t c = p[i];
-    if (c == kEsc || c == kMarkTitle || c == kMarkBase) out.push_back(kEsc);
-    out.push_back(c);
+  size_t i = 0;
+  while (i < n) {
+    const uint8_t* q0 = static_cast<const uint8_t*>(std::memchr(p + i, kEsc, n - i));
+    const uint8_t* q7 = static_cast<const uint8_t*>(std::memchr(p + i, kMarkTitle, n - i));
+    const uint8_t* q8 = static_cast<const uint8_t*>(std::memchr(p + i, kMarkBase, n - i));
+    size_t pos = n;
+    if (q0) pos = (size_t)(q0 - p);
+    if (q7) { size_t x = (size_t)(q7 - p); if (x < pos) pos = x; }
+    if (q8) { size_t x = (size_t)(q8 - p); if (x < pos) pos = x; }
+    if (pos == n) {
+      out.insert(out.end(), p + i, p + n);
+      break;
+    }
+    if (pos > i) out.insert(out.end(), p + i, p + pos);
+    out.push_back(kEsc);
+    out.push_back(p[pos]);
+    i = pos + 1;
   }
 }
 
 static inline bool valid_title(const std::vector<uint8_t>& t) {
   if (t.size() < kTitledupMinLen) return false;
   for (uint8_t c : t) if (c < 32 || c >= 127) return false;
+  return true;
+}
+
+static inline bool valid_title_range(const uint8_t* p, size_t n) {
+  if (n < kTitledupMinLen) return false;
+  for (size_t i = 0; i < n; ++i) if (p[i] < 32 || p[i] >= 127) return false;
   return true;
 }
 
@@ -111,16 +132,40 @@ static inline void titledup_encode(const std::vector<uint8_t>& in, std::vector<u
       const uint8_t* tptr = title.data();
       size_t i = 0;
       while (i < len) {
-        if (i + tlen <= len && start[i] == tptr[0] &&
-            std::memcmp(start + i, tptr, tlen) == 0) {
-          out.push_back(kMarkTitle);
-          i += tlen;
-          ++reps;
-          continue;
+        size_t tmatch = len;
+        if (i + tlen <= len) {
+          size_t from = i;
+          while (from + tlen <= len) {
+            const uint8_t* q = static_cast<const uint8_t*>(
+                std::memchr(start + from, tptr[0], len - tlen - from + 1));
+            if (!q) break;
+            const size_t pos = (size_t)(q - start);
+            if (std::memcmp(start + pos, tptr, tlen) == 0) { tmatch = pos; break; }
+            from = pos + 1;
+          }
         }
-        const uint8_t c = start[i++];
-        if (c == kEsc || c == kMarkTitle || c == kMarkBase) out.push_back(kEsc);
-        out.push_back(c);
+        size_t spos = len;
+        const uint8_t* q0 = static_cast<const uint8_t*>(std::memchr(start + i, kEsc, len - i));
+        const uint8_t* q7 = static_cast<const uint8_t*>(std::memchr(start + i, kMarkTitle, len - i));
+        const uint8_t* q8 = static_cast<const uint8_t*>(std::memchr(start + i, kMarkBase, len - i));
+        if (q0) spos = (size_t)(q0 - start);
+        if (q7) { size_t x = (size_t)(q7 - start); if (x < spos) spos = x; }
+        if (q8) { size_t x = (size_t)(q8 - start); if (x < spos) spos = x; }
+        const size_t next = tmatch < spos ? tmatch : spos;
+        if (next >= len) {
+          out.insert(out.end(), start + i, start + len);
+          break;
+        }
+        if (next > i) out.insert(out.end(), start + i, start + next);
+        if (next == tmatch) {
+          out.push_back(kMarkTitle);
+          i = next + tlen;
+          ++reps;
+        } else {
+          out.push_back(kEsc);
+          out.push_back(start[next]);
+          i = next + 1;
+        }
       }
     } else {
       esc_append(start, len, out);
@@ -130,7 +175,7 @@ static inline void titledup_encode(const std::vector<uint8_t>& in, std::vector<u
 
 static inline void titledup_decode(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
   out.clear();
-  out.reserve(in.size());
+  out.reserve(in.size() + (in.size() >> 6) + 4096);
   bool awaiting_title = false;
   bool have_title = false;
   std::vector<uint8_t> title, un;
@@ -142,9 +187,12 @@ static inline void titledup_decode(const std::vector<uint8_t>& in, std::vector<u
       unesc_line(start, len, un);
       size_t tend = un.size();
       while (tend > 0 && (un[tend - 1] == '\r' || un[tend - 1] == '\n')) --tend;
-      std::vector<uint8_t> cand(un.begin(), un.begin() + tend);
-      if (valid_title(cand)) { title = cand; have_title = true; }
-      else { have_title = false; }
+      if (valid_title_range(un.data(), tend)) {
+        title.assign(un.begin(), un.begin() + tend);
+        have_title = true;
+      } else {
+        have_title = false;
+      }
       out.insert(out.end(), un.begin(), un.end());
       awaiting_title = false;
       continue;
@@ -155,17 +203,27 @@ static inline void titledup_decode(const std::vector<uint8_t>& in, std::vector<u
       awaiting_title = true;
       continue;
     }
-    for (size_t i = 0; i < len; ) {
-      const uint8_t c = start[i];
-      if (c == kEsc) {
-        if (i + 1 < len) { out.push_back(start[i + 1]); i += 2; }
-        else { out.push_back(kEsc); ++i; }
-      } else if (c == kMarkTitle && have_title) {
-        out.insert(out.end(), title.begin(), title.end());
-        ++i;
+    size_t i = 0;
+    while (i < len) {
+      const uint8_t* q0 = static_cast<const uint8_t*>(
+          std::memchr(start + i, kEsc, len - i));
+      const uint8_t* q7 = have_title
+          ? static_cast<const uint8_t*>(std::memchr(start + i, kMarkTitle, len - i))
+          : nullptr;
+      size_t pos = len;
+      if (q0) pos = (size_t)(q0 - start);
+      if (q7) { size_t x = (size_t)(q7 - start); if (x < pos) pos = x; }
+      if (pos >= len) {
+        out.insert(out.end(), start + i, start + len);
+        break;
+      }
+      if (pos > i) out.insert(out.end(), start + i, start + pos);
+      if (start[pos] == kEsc) {
+        if (pos + 1 < len) { out.push_back(start[pos + 1]); i = pos + 2; }
+        else { out.push_back(kEsc); i = pos + 1; }
       } else {
-        out.push_back(c);
-        ++i;
+        out.insert(out.end(), title.begin(), title.end());
+        i = pos + 1;
       }
     }
   }
@@ -535,7 +593,7 @@ static inline bool header_id_delta_decode(const std::vector<uint8_t>& in,
     pos = next;
   }
   if (!found) return false;
-  out.reserve((size_t)orig_len + 64);
+  out.reserve((size_t)orig_len + (in.size() - 16 - (size_t)elen) + 64);
   out.insert(out.end(), body.begin(), body.begin() + contrib_start);
   pos = contrib_start;
   int64_t prev = 0;
@@ -566,6 +624,24 @@ static inline bool header_id_delta_decode(const std::vector<uint8_t>& in,
 }
 
 // ---------- redirect target backreference ----------
+static inline const uint8_t* w2_find_page_end(const uint8_t* base, size_t pos, size_t n) {
+  if (pos + kPageEndLen > n) return nullptr;
+  const uint8_t* h = base + pos + 2;
+  const uint8_t* qmax = base + n - 8;
+  if (h > qmax) return nullptr;
+  while (h <= qmax) {
+    const uint8_t* q = static_cast<const uint8_t*>(
+        std::memchr(h, '<', (size_t)(qmax - h + 1)));
+    if (!q) return nullptr;
+    if (q[-1] == ' ' && q[-2] == ' ' &&
+        std::memcmp(q, "</page>\n", 8) == 0) {
+      return q - 2;
+    }
+    h = q + 1;
+  }
+  return nullptr;
+}
+
 static inline const uint8_t* w2_find_bytes(const uint8_t* h, size_t n,
                                            const uint8_t* needle, size_t m) {
   if (m == 0) return h;
@@ -654,49 +730,77 @@ static inline bool w2_redir_segment(const uint8_t* p, size_t n, bool decode,
   out.insert(out.end(), p, p + head_end);
   size_t i = head_end;
   if (!decode) {
+    size_t nz = n, nt = n, nb = n;
+    auto find_from = [&](size_t pos) {
+      const uint8_t* q0 = pos < n ? static_cast<const uint8_t*>(
+          std::memchr(p + pos, 0, n - pos)) : nullptr;
+      const uint8_t* qt = pos < n ? w2_find_bytes(p + pos, n - pos, tgt_p, tgt_len) : nullptr;
+      const uint8_t* qb = (pos < n && bare_len) ? w2_find_bytes(p + pos, n - pos, bare_p, bare_len) : nullptr;
+      nz = q0 ? (size_t)(q0 - p) : n;
+      nt = qt ? (size_t)(qt - p) : n;
+      nb = qb ? (size_t)(qb - p) : n;
+    };
+    find_from(i);
     while (i < n) {
-      const uint8_t b = p[i];
-      if (b == 0) {
+      if (nz < i || nt < i || nb < i) {
+        if (nz < i) { const uint8_t* q = static_cast<const uint8_t*>(std::memchr(p + i, 0, n - i)); nz = q ? (size_t)(q - p) : n; }
+        if (nt < i) { const uint8_t* q = w2_find_bytes(p + i, n - i, tgt_p, tgt_len); nt = q ? (size_t)(q - p) : n; }
+        if (nb < i) { const uint8_t* q = bare_len ? w2_find_bytes(p + i, n - i, bare_p, bare_len) : nullptr; nb = q ? (size_t)(q - p) : n; }
+      }
+      size_t next = nz;
+      if (nt < next) next = nt;
+      if (nb < next) next = nb;
+      if (next > i) out.insert(out.end(), p + i, p + next);
+      if (next >= n) break;
+      i = next;
+      if (nz == i) {
         out.push_back(0);
         out.push_back(i + 1 < n ? p[i + 1] : 0);
         i += 2;
-        continue;
-      }
-      if (i + tgt_len <= n && std::memcmp(p + i, tgt_p, tgt_len) == 0) {
+      } else if (nt == i) {
         out.push_back(0x0f);
         i += tgt_len;
-        continue;
-      }
-      if (bare_len && i + bare_len <= n &&
-          std::memcmp(p + i, bare_p, bare_len) == 0) {
+      } else {
         out.push_back(0x0e);
         i += bare_len;
-        continue;
       }
-      out.push_back(b);
-      ++i;
     }
   } else {
+    size_t nz = n, nf = n, ne = n;
+    auto refresh = [&](size_t pos, int which) {
+      if (which == 0) {
+        const uint8_t* q = pos < n ? static_cast<const uint8_t*>(std::memchr(p + pos, 0, n - pos)) : nullptr;
+        nz = q ? (size_t)(q - p) : n;
+      } else if (which == 1) {
+        const uint8_t* q = pos < n ? static_cast<const uint8_t*>(std::memchr(p + pos, 0x0f, n - pos)) : nullptr;
+        nf = q ? (size_t)(q - p) : n;
+      } else {
+        const uint8_t* q = (pos < n && bare_len) ? static_cast<const uint8_t*>(std::memchr(p + pos, 0x0e, n - pos)) : nullptr;
+        ne = q ? (size_t)(q - p) : n;
+      }
+    };
+    refresh(i, 0); refresh(i, 1); refresh(i, 2);
     while (i < n) {
-      const uint8_t b = p[i];
-      if (b == 0) {
+      if (nz < i) refresh(i, 0);
+      if (nf < i) refresh(i, 1);
+      if (ne < i) refresh(i, 2);
+      size_t next = nz;
+      if (nf < next) next = nf;
+      if (ne < next) next = ne;
+      if (next > i) out.insert(out.end(), p + i, p + next);
+      if (next >= n) break;
+      i = next;
+      if (nz == i) {
         out.push_back(0);
         out.push_back(i + 1 < n ? p[i + 1] : 0);
         i += 2;
-        continue;
-      }
-      if (b == 0x0f) {
+      } else if (nf == i) {
         out.insert(out.end(), tgt_p, tgt_p + tgt_len);
         ++i;
-        continue;
-      }
-      if (b == 0x0e && bare_len) {
+      } else {
         out.insert(out.end(), bare_p, bare_p + bare_len);
         ++i;
-        continue;
       }
-      out.push_back(b);
-      ++i;
     }
   }
   return true;
@@ -705,12 +809,12 @@ static inline bool w2_redir_segment(const uint8_t* p, size_t n, bool decode,
 static inline bool w2_redir_transform(const std::vector<uint8_t>& in,
                                       std::vector<uint8_t>& out, bool decode) {
   out.clear();
-  out.reserve(in.size());
+  out.reserve(in.size() + (decode ? (in.size() >> 4) + 4096 : 0));
   const size_t n = in.size();
   const uint8_t* base = in.data();
   size_t pos = 0;
   while (pos <= n) {
-    const uint8_t* hit = w2_find_bytes(base + pos, n - pos, kPageEnd, kPageEndLen);
+    const uint8_t* hit = w2_find_page_end(base, pos, n);
     if (!hit) {
       if (!w2_redir_segment(base + pos, n - pos, decode, out)) return false;
       break;
@@ -976,21 +1080,39 @@ static inline bool side_coltrans_decode(const std::vector<uint8_t>& in,
 // ---------- composed wave2 codecs ----------
 static inline bool wave2_ready_encode(const std::vector<uint8_t>& ready,
                                       std::vector<uint8_t>& out) {
-  std::vector<uint8_t> r1, r2, r3;
-  titledup_encode(ready, r1);
-  if (!header_id_delta_encode(r1, r2)) return false;
-  if (!redirdup_encode(r2, r3)) return false;
-  out.swap(r3);
+  std::vector<uint8_t> a, b;
+  const size_t cap = ready.size() + 1024;
+  a.reserve(cap);
+  b.reserve(cap);
+  titledup_encode(ready, a);
+  if (!header_id_delta_encode(a, b)) return false;
+  if (!redirdup_encode(b, a)) return false;
+  out.swap(a);
   return true;
 }
 
 static inline bool wave2_ready_decode(const std::vector<uint8_t>& in,
                                       std::vector<uint8_t>& out) {
-  std::vector<uint8_t> r1, r2, r3;
-  if (!redirdup_decode(in, r1)) return false;
-  if (!header_id_delta_decode(r1, r2)) return false;
-  titledup_decode(r2, r3);
-  out.swap(r3);
+  std::vector<uint8_t> a, b;
+  const size_t cap = in.size() + (in.size() >> 4) + 4096;
+  a.reserve(cap);
+  b.reserve(cap);
+  if (!redirdup_decode(in, a)) return false;
+  if (!header_id_delta_decode(a, b)) return false;
+  titledup_decode(b, a);
+  out.swap(a);
+  return true;
+}
+
+static inline bool wave2_ready_decode_reuse(std::vector<uint8_t>& inout,
+                                            std::vector<uint8_t>& out) {
+  const size_t cap = inout.size() + (inout.size() >> 4) + 4096;
+  out.clear();
+  out.reserve(cap);
+  if (!redirdup_decode(inout, out)) return false;
+  inout.clear();
+  if (!header_id_delta_decode(out, inout)) return false;
+  titledup_decode(inout, out);
   return true;
 }
 
@@ -1045,8 +1167,25 @@ static inline bool w3_pipe_marker(uint8_t b) {
 }
 
 static inline bool w3_pipe_marker_check(const uint8_t* p, size_t n) {
-  for (size_t i = 0; i < n; ++i) {
-    if (w3_pipe_marker(p[i])) return false;
+  size_t i = 0;
+#if defined(__AVX2__)
+  const __m256i bias = _mm256_set1_epi8((char)0x80);
+  const __m256i lo = _mm256_set1_epi8((char)(0x0f ^ 0x80));
+  const __m256i hi = _mm256_set1_epi8((char)(0x1a ^ 0x80));
+  const __m256i m1d = _mm256_set1_epi8((char)0x1d);
+  const __m256i m1e = _mm256_set1_epi8((char)0x1e);
+  for (; i + 32 <= n; i += 32) {
+    const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+    const __m256i x = _mm256_xor_si256(v, bias);
+    __m256i m = _mm256_and_si256(_mm256_cmpgt_epi8(x, lo), _mm256_cmpgt_epi8(hi, x));
+    m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, m1d));
+    m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, m1e));
+    if (!_mm256_testz_si256(m, m)) return false;
+  }
+#endif
+  for (; i < n; ++i) {
+    const uint8_t b = p[i];
+    if ((uint8_t)(b - 0x10) <= 9 || b == 0x1d || b == 0x1e) return false;
   }
   return true;
 }
@@ -1094,13 +1233,13 @@ static inline const W3SafeLen& w3_safe_len() {
   return t;
 }
 
-static inline void w3_enc_len(size_t L, std::vector<uint8_t>& o) {
+static inline size_t w3_enc_len_buf(size_t L, uint8_t* dst) {
   const W3SafeLen& t = w3_safe_len();
   if (L >= 1 && L <= 90) {
-    o.push_back(t.map[L - 1]);
-    return;
+    dst[0] = t.map[L - 1];
+    return 1;
   }
-  o.push_back(t.esc);
+  dst[0] = t.esc;
   char buf[32];
   int n = 0;
   size_t v = L;
@@ -1108,7 +1247,14 @@ static inline void w3_enc_len(size_t L, std::vector<uint8_t>& o) {
     buf[n++] = (char)('0' + (int)(v % 10));
     v /= 10;
   } while (v);
-  for (int i = n - 1; i >= 0; --i) o.push_back((uint8_t)buf[i]);
+  for (int i = n - 1; i >= 0; --i) dst[1 + (n - 1 - i)] = (uint8_t)buf[i];
+  return 1 + (size_t)n;
+}
+
+static inline void w3_enc_len(size_t L, std::vector<uint8_t>& o) {
+  uint8_t buf[32];
+  const size_t n = w3_enc_len_buf(L, buf);
+  o.insert(o.end(), buf, buf + n);
 }
 
 static inline bool w3_dec_len(const uint8_t* rest, size_t rlen,
@@ -1139,92 +1285,105 @@ static inline bool w3_enc_label3(const uint8_t* tgt, size_t tlen,
                                  const uint8_t* lab, size_t llen,
                                  std::vector<uint8_t>& best) {
   best.clear();
-  bool have = false;
-  auto add = [&](const uint8_t* p, size_t n) {
-    if (n < llen && (!have || n < best.size())) {
-      best.assign(p, p + n);
-      have = true;
-    }
-  };
-  auto add_one = [&](uint8_t m) {
-    uint8_t tmp[1] = {m};
-    add(tmp, 1);
-  };
-  auto add_marker = [&](uint8_t m, const uint8_t* p, size_t n) {
-    if (1 + n < llen && (!have || 1 + n < best.size())) {
-      best.clear();
-      best.push_back(m);
-      best.insert(best.end(), p, p + n);
-      have = true;
-    }
-  };
   if (llen == tlen && (llen == 0 || std::memcmp(tgt, lab, llen) == 0)) {
     if (llen > 1) {
-      best.clear();
       best.push_back(kW3MarkExact);
       return true;
     }
     return false;
   }
-  if (llen > 1) {
+  const bool pref_eq = llen <= tlen && (llen == 0 || std::memcmp(tgt, lab, llen) == 0);
+  if (llen > 1 && pref_eq) {
     size_t idx = w3_find_seq(tgt, tlen, reinterpret_cast<const uint8_t*>(" ("), 2);
-    if (idx == llen && idx > 0 && std::memcmp(tgt, lab, llen) == 0)
-      add_one(kW3MarkPrefParen);
+    if (idx == llen && idx > 0) { best.push_back(kW3MarkPrefParen); return true; }
     idx = w3_find_seq(tgt, tlen, reinterpret_cast<const uint8_t*>(", "), 2);
-    if (idx == llen && idx > 0 && std::memcmp(tgt, lab, llen) == 0)
-      add_one(kW3MarkPrefComma);
+    if (idx == llen && idx > 0) { best.push_back(kW3MarkPrefComma); return true; }
     idx = w3_find_byte(tgt, tlen, ' ');
-    if (idx == llen && idx > 0 && std::memcmp(tgt, lab, llen) == 0)
-      add_one(kW3MarkPrefSp1);
+    if (idx == llen && idx > 0) { best.push_back(kW3MarkPrefSp1); return true; }
     idx = w3_rfind_byte(tgt, tlen, ' ');
-    if (idx == llen && idx > 0 && std::memcmp(tgt, lab, llen) == 0)
-      add_one(kW3MarkPrefSpL);
-  }
-  if (llen <= tlen && (llen == 0 || std::memcmp(tgt, lab, llen) == 0)) {
-    std::vector<uint8_t> tmp;
-    tmp.push_back(kW3MarkPref);
-    w3_enc_len(llen, tmp);
-    add(tmp.data(), tmp.size());
+    if (idx == llen && idx > 0) { best.push_back(kW3MarkPrefSpL); return true; }
   }
   if (llen > 1) {
-    size_t pos = w3_rfind_byte(tgt, tlen, ':');
-    if (pos != (size_t)-1 && tlen - (pos + 1) == llen &&
-        std::memcmp(tgt + pos + 1, lab, llen) == 0)
-      add_one(kW3MarkSuffColon);
-    pos = w3_rfind_byte(tgt, tlen, '/');
-    if (pos != (size_t)-1 && tlen - (pos + 1) == llen &&
-        std::memcmp(tgt + pos + 1, lab, llen) == 0)
-      add_one(kW3MarkSuffSlash);
-    pos = w3_rfind_byte(tgt, tlen, ' ');
-    if (pos != (size_t)-1 && tlen - (pos + 1) == llen &&
-        std::memcmp(tgt + pos + 1, lab, llen) == 0)
-      add_one(kW3MarkSuffSpace);
-  }
-  if (llen <= tlen && (llen == 0 || std::memcmp(tgt + tlen - llen, lab, llen) == 0)) {
-    std::vector<uint8_t> tmp;
-    tmp.push_back(kW3MarkSuff);
-    w3_enc_len(llen, tmp);
-    add(tmp.data(), tmp.size());
-  }
-  if (llen >= tlen && (tlen == 0 || std::memcmp(lab, tgt, tlen) == 0)) {
-    size_t slen = llen - tlen;
-    bool ok = true;
-    for (size_t i = 0; i < slen; ++i) {
-      const uint8_t b = lab[tlen + i];
-      if (b >= 0x10 && b <= 0x19) { ok = false; break; }
+    const bool suf_ok_tlen = tlen > llen;
+    if (suf_ok_tlen) {
+      size_t pos = w3_rfind_byte(tgt, tlen, ':');
+      if (pos != (size_t)-1 && tlen - (pos + 1) == llen &&
+          std::memcmp(tgt + pos + 1, lab, llen) == 0) {
+        best.push_back(kW3MarkSuffColon);
+        return true;
+      }
+      pos = w3_rfind_byte(tgt, tlen, '/');
+      if (pos != (size_t)-1 && tlen - (pos + 1) == llen &&
+          std::memcmp(tgt + pos + 1, lab, llen) == 0) {
+        best.push_back(kW3MarkSuffSlash);
+        return true;
+      }
+      pos = w3_rfind_byte(tgt, tlen, ' ');
+      if (pos != (size_t)-1 && tlen - (pos + 1) == llen &&
+          std::memcmp(tgt + pos + 1, lab, llen) == 0) {
+        best.push_back(kW3MarkSuffSpace);
+        return true;
+      }
     }
-    if (ok) add_marker(kW3MarkLPre, lab + tlen, slen);
   }
-  if (llen >= tlen && (tlen == 0 || std::memcmp(lab + llen - tlen, tgt, tlen) == 0)) {
-    size_t plen = llen - tlen;
-    bool ok = true;
-    for (size_t i = 0; i < plen; ++i) {
-      const uint8_t b = lab[i];
-      if (b >= 0x10 && b <= 0x19) { ok = false; break; }
+  size_t best_n = (size_t)-1;
+  int kind = 0;  // 1=Pref, 2=Suff, 3=LPre, 4=LSuf
+  uint8_t lenbuf[32];
+  size_t lenbuf_n = 0;
+  if (llen >= 3 && pref_eq) {
+    lenbuf_n = w3_enc_len_buf(llen, lenbuf);
+    const size_t n = 1 + lenbuf_n;
+    if (n < llen) { best_n = n; kind = 1; }
+  }
+  if (llen >= 3 && llen <= tlen &&
+      (llen == 0 || std::memcmp(tgt + tlen - llen, lab, llen) == 0)) {
+    uint8_t sbuf[32];
+    const size_t sn = w3_enc_len_buf(llen, sbuf);
+    const size_t n = 1 + sn;
+    if (n < llen && n < best_n) {
+      best_n = n;
+      kind = 2;
+      lenbuf_n = sn;
+      std::memcpy(lenbuf, sbuf, sn);
     }
-    if (ok) add_marker(kW3MarkLSuf, lab, plen);
   }
-  return have;
+  if (tlen >= 2 && llen >= tlen) {
+    const size_t slen = llen - tlen;
+    if (1 + slen < llen && 1 + slen < best_n &&
+        std::memcmp(lab, tgt, tlen) == 0) {
+      bool ok = true;
+      for (size_t i = 0; i < slen; ++i) {
+        const uint8_t b = lab[tlen + i];
+        if (b >= 0x10 && b <= 0x19) { ok = false; break; }
+      }
+      if (ok) { best_n = 1 + slen; kind = 3; }
+    }
+    const size_t plen = llen - tlen;
+    if (1 + plen < llen && 1 + plen < best_n &&
+        std::memcmp(lab + llen - tlen, tgt, tlen) == 0) {
+      bool ok = true;
+      for (size_t i = 0; i < plen; ++i) {
+        const uint8_t b = lab[i];
+        if (b >= 0x10 && b <= 0x19) { ok = false; break; }
+      }
+      if (ok) { best_n = 1 + plen; kind = 4; }
+    }
+  }
+  if (kind == 0) return false;
+  if (kind == 1) {
+    best.push_back(kW3MarkPref);
+    best.insert(best.end(), lenbuf, lenbuf + lenbuf_n);
+  } else if (kind == 2) {
+    best.push_back(kW3MarkSuff);
+    best.insert(best.end(), lenbuf, lenbuf + lenbuf_n);
+  } else if (kind == 3) {
+    best.push_back(kW3MarkLPre);
+    best.insert(best.end(), lab + tlen, lab + llen);
+  } else {
+    best.push_back(kW3MarkLSuf);
+    best.insert(best.end(), lab, lab + llen - tlen);
+  }
+  return true;
 }
 
 static inline bool w3_dec_label3(const uint8_t* tgt, size_t tlen,
@@ -1307,18 +1466,25 @@ static inline bool w3_dec_label3(const uint8_t* tgt, size_t tlen,
   }
 }
 
-static inline bool w3_pipe_encode_ptr(const uint8_t* base, size_t n,
-                                      std::vector<uint8_t>& out) {
+static inline bool w3_pipe_encode_core(const uint8_t* base, size_t n,
+                                       std::vector<uint8_t>& out, bool append) {
   if (!w3_pipe_marker_check(base, n)) return false;
-  out.clear();
-  out.reserve(n);
+  if (!append) {
+    out.clear();
+    out.reserve(n);
+  }
   std::vector<uint8_t> enc;
   size_t i = 0;
   while (i < n) {
-    if (base[i] != '[') {
-      out.push_back(base[i++]);
-      continue;
+    const uint8_t* q = static_cast<const uint8_t*>(
+        std::memchr(base + i, '[', n - i));
+    if (!q) {
+      out.insert(out.end(), base + i, base + n);
+      break;
     }
+    const size_t br = (size_t)(q - base);
+    if (br > i) out.insert(out.end(), base + i, base + br);
+    i = br;
     const uint8_t* nl = (i + 1 < n)
         ? static_cast<const uint8_t*>(std::memchr(base + i + 1, '\n', n - (i + 1)))
         : nullptr;
@@ -1356,17 +1522,27 @@ static inline bool w3_pipe_encode_ptr(const uint8_t* base, size_t n,
   return true;
 }
 
+static inline bool w3_pipe_encode_ptr(const uint8_t* base, size_t n,
+                                      std::vector<uint8_t>& out) {
+  return w3_pipe_encode_core(base, n, out, false);
+}
+
 static inline bool w3_pipe_decode_ptr(const uint8_t* base, size_t n,
                                       std::vector<uint8_t>& out) {
   out.clear();
-  out.reserve(n);
+  out.reserve(n + (n >> 4) + 4096);
   std::vector<uint8_t> lab;
   size_t i = 0;
   while (i < n) {
-    if (base[i] != '[') {
-      out.push_back(base[i++]);
-      continue;
+    const uint8_t* q = static_cast<const uint8_t*>(
+        std::memchr(base + i, '[', n - i));
+    if (!q) {
+      out.insert(out.end(), base + i, base + n);
+      break;
     }
+    const size_t br = (size_t)(q - base);
+    if (br > i) out.insert(out.end(), base + i, base + br);
+    i = br;
     const uint8_t* nl = (i + 1 < n)
         ? static_cast<const uint8_t*>(std::memchr(base + i + 1, '\n', n - (i + 1)))
         : nullptr;
@@ -1656,27 +1832,43 @@ static inline bool w3_page_redir_enc(const uint8_t* p, size_t n, size_t page_idx
     out.insert(out.end(), p, p + head_end);
   }
   size_t i = head_end;
-  while (i < n) {
-    const uint8_t b = p[i];
-    if (b == 0) {
-      out.push_back(0);
-      out.push_back(i + 1 < n ? p[i + 1] : 0);
-      i += 2;
-      continue;
+  {
+    size_t nz = n, nt = n, nb = n;
+    auto refresh_one = [&](size_t pos, int which) {
+      if (which == 0) {
+        const uint8_t* q = pos < n ? static_cast<const uint8_t*>(std::memchr(p + pos, 0, n - pos)) : nullptr;
+        nz = q ? (size_t)(q - p) : n;
+      } else if (which == 1) {
+        const uint8_t* q = pos < n ? w2_find_bytes(p + pos, n - pos, tgt, t.tgt_len) : nullptr;
+        nt = q ? (size_t)(q - p) : n;
+      } else {
+        const uint8_t* q = (pos < n && t.use_bare) ? w2_find_bytes(p + pos, n - pos, bare, t.bare_len) : nullptr;
+        nb = q ? (size_t)(q - p) : n;
+      }
+    };
+    refresh_one(i, 0); refresh_one(i, 1); refresh_one(i, 2);
+    while (i < n) {
+      if (nz < i) refresh_one(i, 0);
+      if (nt < i) refresh_one(i, 1);
+      if (nb < i) refresh_one(i, 2);
+      size_t next = nz;
+      if (nt < next) next = nt;
+      if (nb < next) next = nb;
+      if (next > i) out.insert(out.end(), p + i, p + next);
+      if (next >= n) break;
+      i = next;
+      if (nz == i) {
+        out.push_back(0);
+        out.push_back(i + 1 < n ? p[i + 1] : 0);
+        i += 2;
+      } else if (nt == i) {
+        out.push_back(kW3MarkBr);
+        i += t.tgt_len;
+      } else {
+        out.push_back(kW3MarkBare);
+        i += t.bare_len;
+      }
     }
-    if (i + t.tgt_len <= n && std::memcmp(p + i, tgt, t.tgt_len) == 0) {
-      out.push_back(kW3MarkBr);
-      i += t.tgt_len;
-      continue;
-    }
-    if (t.use_bare && i + t.bare_len <= n &&
-        std::memcmp(p + i, bare, t.bare_len) == 0) {
-      out.push_back(kW3MarkBare);
-      i += t.bare_len;
-      continue;
-    }
-    out.push_back(b);
-    ++i;
   }
   prev.assign(tgt, tgt + t.tgt_len);
   have_prev = true;
@@ -1742,43 +1934,63 @@ static inline bool w3_page_redir_dec(const uint8_t* p, size_t n, size_t page_idx
   const size_t head_end = nl2 ? (nl_off + 1 + line2_len + 1) : curn;
   out.insert(out.end(), curp, curp + head_end);
   size_t i = head_end;
-  while (i < curn) {
-    const uint8_t b = curp[i];
-    if (b == 0) {
-      out.push_back(0);
-      out.push_back(i + 1 < curn ? curp[i + 1] : 0);
-      i += 2;
-      continue;
+  {
+    size_t nz = curn, nb = curn, nba = curn;
+    auto refresh_one = [&](size_t pos, int which) {
+      if (which == 0) {
+        const uint8_t* q = pos < curn ? static_cast<const uint8_t*>(std::memchr(curp + pos, 0, curn - pos)) : nullptr;
+        nz = q ? (size_t)(q - curp) : curn;
+      } else if (which == 1) {
+        const uint8_t* q = pos < curn ? static_cast<const uint8_t*>(std::memchr(curp + pos, kW3MarkBr, curn - pos)) : nullptr;
+        nb = q ? (size_t)(q - curp) : curn;
+      } else {
+        const uint8_t* q = (pos < curn && t.use_bare) ? static_cast<const uint8_t*>(std::memchr(curp + pos, kW3MarkBare, curn - pos)) : nullptr;
+        nba = q ? (size_t)(q - curp) : curn;
+      }
+    };
+    refresh_one(i, 0); refresh_one(i, 1); refresh_one(i, 2);
+    while (i < curn) {
+      if (nz < i) refresh_one(i, 0);
+      if (nb < i) refresh_one(i, 1);
+      if (nba < i) refresh_one(i, 2);
+      size_t next = nz;
+      if (nb < next) next = nb;
+      if (nba < next) next = nba;
+      if (next > i) out.insert(out.end(), curp + i, curp + next);
+      if (next >= curn) break;
+      i = next;
+      if (nz == i) {
+        out.push_back(0);
+        out.push_back(i + 1 < curn ? curp[i + 1] : 0);
+        i += 2;
+      } else if (nb == i) {
+        out.insert(out.end(), tgt, tgt + t.tgt_len);
+        ++i;
+      } else {
+        out.insert(out.end(), bare, bare + t.bare_len);
+        ++i;
+      }
     }
-    if (b == kW3MarkBr) {
-      out.insert(out.end(), tgt, tgt + t.tgt_len);
-      ++i;
-      continue;
-    }
-    if (b == kW3MarkBare && t.use_bare) {
-      out.insert(out.end(), bare, bare + t.bare_len);
-      ++i;
-      continue;
-    }
-    out.push_back(b);
-    ++i;
   }
   prev.assign(tgt, tgt + t.tgt_len);
   have_prev = true;
   return true;
 }
 
-static inline bool w3_redir_body_transform(const uint8_t* base, size_t n,
-                                           std::vector<uint8_t>& out, bool decode) {
-  out.clear();
-  out.reserve(n);
+static inline bool w3_redir_body_transform_core(const uint8_t* base, size_t n,
+                                                std::vector<uint8_t>& out,
+                                                bool decode, bool append) {
+  if (!append) {
+    out.clear();
+    out.reserve(n + (decode ? (n >> 4) + 4096 : 0));
+  }
   size_t pos = 0;
   size_t page_idx = 0;
   bool have_prev = false;
   std::vector<uint8_t> prev;
   while (true) {
     const uint8_t* hit = (pos < n)
-        ? w2_find_bytes(base + pos, n - pos, kPageEnd, kPageEndLen) : nullptr;
+        ? w2_find_page_end(base, pos, n) : nullptr;
     const size_t seg_len = hit
         ? (size_t)((hit - base) - pos) : (n - pos);
     if (decode) {
@@ -1796,6 +2008,11 @@ static inline bool w3_redir_body_transform(const uint8_t* base, size_t n,
   return true;
 }
 
+static inline bool w3_redir_body_transform(const uint8_t* base, size_t n,
+                                           std::vector<uint8_t>& out, bool decode) {
+  return w3_redir_body_transform_core(base, n, out, decode, false);
+}
+
 static inline bool wave3_ready_post_encode(const std::vector<uint8_t>& w2,
                                            std::vector<uint8_t>& out) {
   if (w2.size() < 16 || std::memcmp(w2.data(), "W2HS", 4) != 0) return false;
@@ -1809,16 +2026,41 @@ static inline bool wave3_ready_post_encode(const std::vector<uint8_t>& w2,
   if (!w3_header_encode(e, e3)) return false;
   const uint8_t* restp = w2.data() + 16 + elen;
   const size_t restn = w2.size() - 16 - elen;
-  std::vector<uint8_t> body1, body2;
+  std::vector<uint8_t> body1;
   if (!w3_redir_body_transform(restp, restn, body1, false)) return false;
-  if (!w3_pipe_encode_ptr(body1.data(), body1.size(), body2)) return false;
   out.clear();
-  out.reserve(16 + e3.size() + body2.size());
+  out.reserve(16 + e3.size() + body1.size());
   out.insert(out.end(), {'W', '3', 'H', 'S'});
   w2_put_le64(out, hlen);
   w2_put_le32(out, (uint32_t)e3.size());
   out.insert(out.end(), e3.begin(), e3.end());
-  out.insert(out.end(), body2.begin(), body2.end());
+  if (!w3_pipe_encode_core(body1.data(), body1.size(), out, true)) return false;
+  return true;
+}
+
+static inline bool wave3_ready_post_encode_reuse(std::vector<uint8_t>& w2,
+                                                 std::vector<uint8_t>& out) {
+  if (w2.size() < 16 || std::memcmp(w2.data(), "W2HS", 4) != 0) return false;
+  size_t p = 4;
+  uint64_t hlen = 0;
+  uint32_t elen = 0;
+  if (!w2_get_le64(w2, p, hlen) || !w2_get_le32(w2, p, elen)) return false;
+  if (p != 16 || (size_t)elen > w2.size() - 16) return false;
+  std::vector<uint8_t> e(w2.begin() + 16, w2.begin() + 16 + elen);
+  std::vector<uint8_t> e3;
+  if (!w3_header_encode(e, e3)) return false;
+  const uint8_t* restp = w2.data() + 16 + elen;
+  const size_t restn = w2.size() - 16 - elen;
+  std::vector<uint8_t> body1;
+  if (!w3_redir_body_transform(restp, restn, body1, false)) return false;
+  w2.clear();
+  w2.reserve(16 + e3.size() + body1.size());
+  w2.insert(w2.end(), {'W', '3', 'H', 'S'});
+  w2_put_le64(w2, hlen);
+  w2_put_le32(w2, (uint32_t)e3.size());
+  w2.insert(w2.end(), e3.begin(), e3.end());
+  if (!w3_pipe_encode_core(body1.data(), body1.size(), w2, true)) return false;
+  out.swap(w2);
   return true;
 }
 
@@ -1833,17 +2075,16 @@ static inline bool wave3_ready_post_decode(const std::vector<uint8_t>& in,
   std::vector<uint8_t> e3(in.begin() + 16, in.begin() + 16 + elen);
   const uint8_t* body = in.data() + 16 + elen;
   const size_t bodyn = in.size() - 16 - elen;
-  std::vector<uint8_t> body1, body2, e2;
+  std::vector<uint8_t> body1, e2;
   if (!w3_pipe_decode_ptr(body, bodyn, body1)) return false;
-  if (!w3_redir_body_transform(body1.data(), body1.size(), body2, true)) return false;
   if (!w3_header_decode(e3, e2)) return false;
   out.clear();
-  out.reserve(16 + e2.size() + body2.size());
+  out.reserve(16 + e2.size() + body1.size() + (body1.size() >> 6) + 4096);
   out.insert(out.end(), {'W', '2', 'H', 'S'});
   w2_put_le64(out, hlen);
   w2_put_le32(out, (uint32_t)e2.size());
   out.insert(out.end(), e2.begin(), e2.end());
-  out.insert(out.end(), body2.begin(), body2.end());
+  if (!w3_redir_body_transform_core(body1.data(), body1.size(), out, true, true)) return false;
   return true;
 }
 
@@ -1851,7 +2092,7 @@ static inline bool wave3_ready_encode(const std::vector<uint8_t>& ready,
                                       std::vector<uint8_t>& out) {
   std::vector<uint8_t> w2, w3;
   if (!wave2_ready_encode(ready, w2)) return false;
-  if (!wave3_ready_post_encode(w2, w3)) return false;
+  if (!wave3_ready_post_encode_reuse(w2, w3)) return false;
   out.swap(w3);
   return true;
 }
@@ -1860,7 +2101,243 @@ static inline bool wave3_ready_decode(const std::vector<uint8_t>& in,
                                       std::vector<uint8_t>& out) {
   std::vector<uint8_t> w2, raw;
   if (!wave3_ready_post_decode(in, w2)) return false;
-  if (!wave2_ready_decode(w2, raw)) return false;
+  if (!wave2_ready_decode_reuse(w2, raw)) return false;
+  out.swap(raw);
+  return true;
+}
+
+// ===================== wave4 transforms (NEI5) =====================
+// W3H3 -> W4H1 revision-ID interpolation residual on header part-A revids.
+// Mirrors preproc4/src/w4_hdr_revid_codec.py exactly.
+
+static inline int64_t w4_floor_div(int64_t num, int64_t den) {
+  // den > 0
+  if (num >= 0) return num / den;
+  return -(((-num) + den - 1) / den);
+}
+
+struct W4RevidForecast {
+  std::map<int64_t, int64_t> rv;
+  bool get(int64_t p, int64_t& out) const {
+    std::map<int64_t, int64_t>::const_iterator it2 = rv.lower_bound(p);
+    const bool h2 = it2 != rv.end();
+    int64_t q2 = 0, r2 = 0;
+    if (h2) { q2 = it2->first; r2 = it2->second; }
+    const bool h1 = it2 != rv.begin();
+    int64_t q1 = 0, r1 = 0;
+    if (h1) {
+      std::map<int64_t, int64_t>::const_iterator it1 = it2;
+      --it1;
+      q1 = it1->first; r1 = it1->second;
+    }
+    if (h1 && h2) {
+      const int64_t den = q2 - q1;
+      if (den <= 0) return false;
+      const int64_t num = (p - q1) * (r2 - r1);
+      out = r1 + w4_floor_div(num, den);
+    } else if (h1) {
+      out = r1 + (p - q1);
+    } else if (h2) {
+      out = r2 - (q2 - p);
+    } else {
+      out = 15898943LL;
+    }
+    return true;
+  }
+  void put(int64_t p, int64_t r) { rv[p] = r; }
+};
+
+static inline bool w4_header_encode(const std::vector<uint8_t>& in,
+                                    std::vector<uint8_t>& out) {
+  if (in.size() < 13 || std::memcmp(in.data(), "W3H3", 4) != 0) return false;
+  std::vector<W3Line> lines;
+  bool trail = false;
+  if (!w3_split_lines(in, 13, lines, trail)) return false;
+  if (lines.size() < 4) return false;
+  size_t split_idx = lines.size();
+  for (size_t i = 3; i < lines.size(); ++i) {
+    const uint8_t* lp = in.data() + lines[i].off;
+    const size_t ll = lines[i].len;
+    const uint8_t* tab = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+    const size_t f0 = tab ? (size_t)(tab - lp) : ll;
+    if (std::memchr(lp, ':', f0) != nullptr) { split_idx = i; break; }
+  }
+  if (split_idx == lines.size()) return false;
+  out.clear();
+  out.reserve(in.size() + 16);
+  out.insert(out.end(), {'W', '4', 'H', '1'});
+  out.insert(out.end(), in.begin() + 4, in.begin() + 13);
+  W4RevidForecast fc;
+  int64_t pid = 0;
+  for (size_t idx = 0; idx < lines.size(); ++idx) {
+    const uint8_t* lp = in.data() + lines[idx].off;
+    const size_t ll = lines[idx].len;
+    if (idx >= 3 && idx < split_idx) {
+      const uint8_t* tab1 = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+      if (!tab1) return false;
+      const size_t f0_len = (size_t)(tab1 - lp);
+      int64_t dp = 0;
+      if (!w2_parse_int64(lp, f0_len, dp)) return false;
+      pid += dp;
+      const uint8_t* f1 = tab1 + 1;
+      const uint8_t* tab2 = static_cast<const uint8_t*>(
+          std::memchr(f1, '\t', (size_t)((lp + ll) - f1)));
+      const size_t f1_len = tab2 ? (size_t)(tab2 - f1) : (size_t)((lp + ll) - f1);
+      int64_t rv = 0;
+      if (!w2_parse_int64(f1, f1_len, rv)) return false;
+      out.insert(out.end(), lp, tab1 + 1);
+      if (rv > 0 && rv < 17000000LL) {
+        int64_t f = 0;
+        if (!fc.get(pid, f)) return false;
+        const int64_t res = rv - f;
+        if (res == 0) {
+          out.push_back('+');
+        } else if (res > 0) {
+          out.push_back('+');
+          w2_append_decimal(out, res);
+        } else {
+          out.push_back('-');
+          w2_append_decimal(out, -res);
+        }
+        fc.put(pid, rv);
+      } else {
+        out.insert(out.end(), f1, f1 + f1_len);
+      }
+      if (tab2) out.insert(out.end(), tab2, lp + ll);
+    } else {
+      out.insert(out.end(), lp, lp + ll);
+    }
+    if (idx + 1 < lines.size() || trail) out.push_back('\n');
+  }
+  return true;
+}
+
+static inline bool w4_header_decode(const std::vector<uint8_t>& in,
+                                    std::vector<uint8_t>& out) {
+  if (in.size() < 13 || std::memcmp(in.data(), "W4H1", 4) != 0) return false;
+  std::vector<W3Line> lines;
+  bool trail = false;
+  if (!w3_split_lines(in, 13, lines, trail)) return false;
+  if (lines.size() < 4) return false;
+  size_t split_idx = lines.size();
+  for (size_t i = 3; i < lines.size(); ++i) {
+    const uint8_t* lp = in.data() + lines[i].off;
+    const size_t ll = lines[i].len;
+    const uint8_t* tab = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+    const size_t f0 = tab ? (size_t)(tab - lp) : ll;
+    if (std::memchr(lp, ':', f0) != nullptr) { split_idx = i; break; }
+  }
+  if (split_idx == lines.size()) return false;
+  out.clear();
+  out.reserve(in.size() + 16);
+  out.insert(out.end(), {'W', '3', 'H', '3'});
+  out.insert(out.end(), in.begin() + 4, in.begin() + 13);
+  W4RevidForecast fc;
+  int64_t pid = 0;
+  for (size_t idx = 0; idx < lines.size(); ++idx) {
+    const uint8_t* lp = in.data() + lines[idx].off;
+    const size_t ll = lines[idx].len;
+    if (idx >= 3 && idx < split_idx) {
+      const uint8_t* tab1 = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+      if (!tab1) return false;
+      const size_t f0_len = (size_t)(tab1 - lp);
+      int64_t dp = 0;
+      if (!w2_parse_int64(lp, f0_len, dp)) return false;
+      pid += dp;
+      const uint8_t* f1 = tab1 + 1;
+      const uint8_t* tab2 = static_cast<const uint8_t*>(
+          std::memchr(f1, '\t', (size_t)((lp + ll) - f1)));
+      const size_t f1_len = tab2 ? (size_t)(tab2 - f1) : (size_t)((lp + ll) - f1);
+      if (f1_len == 0) return false;
+      out.insert(out.end(), lp, tab1 + 1);
+      if (f1[0] == '+' || f1[0] == '-') {
+        int64_t res = 0;
+        if (f1_len == 1 && f1[0] == '+') {
+          res = 0;
+        } else if (!w2_parse_int64(f1, f1_len, res)) {
+          return false;
+        }
+        int64_t f = 0;
+        if (!fc.get(pid, f)) return false;
+        const int64_t rv = f + res;
+        fc.put(pid, rv);
+        w2_append_decimal(out, rv);
+      } else {
+        out.insert(out.end(), f1, f1 + f1_len);
+      }
+      if (tab2) out.insert(out.end(), tab2, lp + ll);
+    } else {
+      out.insert(out.end(), lp, lp + ll);
+    }
+    if (idx + 1 < lines.size() || trail) out.push_back('\n');
+  }
+  return true;
+}
+
+static inline bool wave4_ready_post_encode(const std::vector<uint8_t>& in,
+                                           std::vector<uint8_t>& out) {
+  if (in.size() < 16 || std::memcmp(in.data(), "W3HS", 4) != 0) return false;
+  size_t p = 4;
+  uint64_t hlen = 0;
+  uint32_t elen = 0;
+  if (!w2_get_le64(in, p, hlen) || !w2_get_le32(in, p, elen)) return false;
+  if (p != 16 || (size_t)elen > in.size() - 16) return false;
+  std::vector<uint8_t> hdr(in.begin() + 16, in.begin() + 16 + (size_t)elen);
+  std::vector<uint8_t> hdr2;
+  if (hdr.size() >= 4 && std::memcmp(hdr.data(), "W3H3", 4) == 0) {
+    if (!w4_header_encode(hdr, hdr2)) return false;
+  } else {
+    hdr2 = hdr;
+  }
+  out.clear();
+  out.reserve(16 + hdr2.size() + (in.size() - 16 - (size_t)elen));
+  out.insert(out.end(), {'W', '4', 'H', 'S'});
+  w2_put_le64(out, hlen);
+  w2_put_le32(out, (uint32_t)hdr2.size());
+  out.insert(out.end(), hdr2.begin(), hdr2.end());
+  out.insert(out.end(), in.begin() + 16 + (size_t)elen, in.end());
+  return true;
+}
+
+static inline bool wave4_ready_post_decode(const std::vector<uint8_t>& in,
+                                           std::vector<uint8_t>& out) {
+  if (in.size() < 16 || std::memcmp(in.data(), "W4HS", 4) != 0) return false;
+  size_t p = 4;
+  uint64_t hlen = 0;
+  uint32_t elen = 0;
+  if (!w2_get_le64(in, p, hlen) || !w2_get_le32(in, p, elen)) return false;
+  if (p != 16 || (size_t)elen > in.size() - 16) return false;
+  std::vector<uint8_t> hdr(in.begin() + 16, in.begin() + 16 + (size_t)elen);
+  std::vector<uint8_t> hdr2;
+  if (hdr.size() >= 4 && std::memcmp(hdr.data(), "W4H1", 4) == 0) {
+    if (!w4_header_decode(hdr, hdr2)) return false;
+  } else {
+    hdr2 = hdr;
+  }
+  out.clear();
+  out.reserve(16 + hdr2.size() + (in.size() - 16 - (size_t)elen));
+  out.insert(out.end(), {'W', '3', 'H', 'S'});
+  w2_put_le64(out, hlen);
+  w2_put_le32(out, (uint32_t)hdr2.size());
+  out.insert(out.end(), hdr2.begin(), hdr2.end());
+  out.insert(out.end(), in.begin() + 16 + (size_t)elen, in.end());
+  return true;
+}
+
+static inline bool wave4_ready_encode(const std::vector<uint8_t>& ready,
+                                      std::vector<uint8_t>& out) {
+  std::vector<uint8_t> w3, w4;
+  if (!wave3_ready_encode(ready, w3)) return false;
+  if (!wave4_ready_post_encode(w3, w4)) return false;
+  out.swap(w4);
+  return true;
+}
+
+static inline bool wave4_ready_decode(const std::vector<uint8_t>& in,
+                                      std::vector<uint8_t>& out) {
+  std::vector<uint8_t> w3, raw;
+  if (!wave4_ready_post_decode(in, w3)) return false;
+  if (!wave3_ready_decode(w3, raw)) return false;
   out.swap(raw);
   return true;
 }
