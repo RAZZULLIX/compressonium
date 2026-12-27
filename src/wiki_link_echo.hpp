@@ -20,6 +20,28 @@ static const uint8_t ESC = 0x01;
 static const __m256i LINK_SCAN_V_OPEN = _mm256_set1_epi8('[');
 static const __m256i LINK_SCAN_V_ESC = _mm256_set1_epi8((char)ESC);
 #endif
+static inline size_t scan_link_start(const uint8_t* p, size_t n) {
+    size_t i = 0;
+#if defined(__AVX2__)
+    const __m256i vopen = _mm256_set1_epi8('[');
+    const __m256i vesc = _mm256_set1_epi8((char)ESC);
+    for (; i + 33 <= n; i += 32) {
+        const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i));
+        const __m256i vn = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i + 1));
+        __m256i m = _mm256_and_si256(_mm256_cmpeq_epi8(v, vopen), _mm256_cmpeq_epi8(vn, vopen));
+        m = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, vesc));
+        const unsigned mask = (unsigned)_mm256_movemask_epi8(m);
+        if (mask) return i + (size_t)__builtin_ctz(mask);
+    }
+#endif
+    for (; i + 1 < n; ++i) {
+        uint8_t c = p[i];
+        if (c == ESC || (c == '[' && p[i + 1] == '[')) return i;
+    }
+    if (i < n && p[i] == ESC) return i;
+    return n;
+}
+
 static inline size_t scan2(const uint8_t* p, size_t n) {
     size_t i = 0;
 #if defined(__AVX2__)
@@ -121,10 +143,17 @@ static inline size_t esc_len(const uint8_t *p, size_t len) {
 
 static bool find_sub(const uint8_t *hay, size_t hlen, const uint8_t *needle, size_t nlen, size_t &pos) {
     if (nlen == 0 || nlen > hlen) return false;
-    const uint8_t* q = (const uint8_t*)memmem(hay, hlen, needle, nlen);
-    if (!q) return false;
-    pos = (size_t)(q - hay);
-    return true;
+    const uint8_t first = needle[0];
+    const size_t last = hlen - nlen;
+    size_t i = 0;
+    while (i <= last) {
+        const uint8_t* q = (const uint8_t*)memchr(hay + i, first, last - i + 1);
+        if (!q) return false;
+        size_t j = (size_t)(q - hay);
+        if (memcmp(q, needle, nlen) == 0) { pos = j; return true; }
+        i = j + 1;
+    }
+    return false;
 }
 
 static size_t longest_common_prefix(const uint8_t *L, size_t Llen, const uint8_t *T, size_t Tlen) {
@@ -533,7 +562,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
 }
 
 static inline void norm_fill(const uint8_t* src, size_t len, int k, vector<uint8_t>& dst) {
-    dst.resize(len);
+    dst.resize(len + 35);
     for (size_t x = 0; x < len; x++) {
         uint8_t c = src[x];
         if (k & 1) { if (c == '_') c = ' '; }
@@ -548,9 +577,19 @@ static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
     out.reserve(in.size());
     const uint8_t* data = in.data();
     size_t n = in.size();
-    size_t i = 0;
+    size_t i = 0, lit = 0;
     vector<uint8_t> B;
     while (i < n) {
+        i += scan_link_start(data + i, n - i);
+        if (i >= n) break;
+        if (data[i] == ESC) {
+            if (i > lit) out.insert(out.end(), data + lit, data + i);
+            out.push_back(ESC); out.push_back(0x00);
+            ++i;
+            lit = i;
+            continue;
+        }
+        if (!(i + 1 < n && data[i + 1] == '[')) { ++i; continue; }
         if (data[i] == '[' && i + 1 < n && data[i+1] == '[') {
             size_t j = i + 2;
             size_t tstart = j;
@@ -567,7 +606,11 @@ static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
                     const uint8_t* L = data + lstart;
                     size_t Llen = lend - lstart;
 
-                    size_t bestCost = esc_len(L, Llen);
+                    const bool LhasEsc = esc_len(L, Llen) != Llen;
+                    auto escL = [&](const uint8_t* p, size_t len) -> size_t {
+                        return LhasEsc ? esc_len(p, len) : len;
+                    };
+                    size_t bestCost = escL(L, Llen);
                     int bestMode = 0, bestK = 0;
                     size_t bPre = 0, bSuf = 0, bPart = 0, bPos = 0;
 
@@ -583,19 +626,19 @@ static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
                         }
                         if (Llen > Tlen && memcmp(L, Bp, Tlen) == 0) {
                             size_t s = Llen - Tlen;
-                            size_t c = 2 + esc_len(L + Tlen, s);
+                            size_t c = 2 + escL(L + Tlen, s);
                             if (c < bestCost) upd(c, 2, 0, s, 0, 0);
                         }
                         if (Llen > Tlen && memcmp(L + (Llen - Tlen), Bp, Tlen) == 0) {
                             size_t p = Llen - Tlen;
-                            size_t c = esc_len(L, p) + 2;
+                            size_t c = escL(L, p) + 2;
                             if (c < bestCost) upd(c, 3, p, 0, 0, 0);
                         }
                         if (Llen > Tlen) {
                             size_t pos;
                             if (find_sub(L, Llen, Bp, Tlen, pos)) {
                                 size_t p = pos, s = Llen - pos - Tlen;
-                                size_t c = esc_len(L, p) + 2 + esc_len(L + pos + Tlen, s);
+                                size_t c = escL(L, p) + 2 + escL(L + pos + Tlen, s);
                                 if (c < bestCost) upd(c, 4, p, s, 0, 0);
                             }
                         }
@@ -603,7 +646,7 @@ static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
                             size_t p = longest_common_prefix(L, Llen, Bp, Tlen);
                             if (p > 0 && p < Tlen && p <= Llen) {
                                 size_t rest = Llen - p;
-                                size_t c = 1 + varint_len(p) + esc_len(L + p, rest);
+                                size_t c = 1 + varint_len(p) + escL(L + p, rest);
                                 if (c < bestCost) upd(c, 5, 0, rest, p, 0);
                             }
                         }
@@ -611,40 +654,74 @@ static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
                             size_t s = longest_common_suffix(L, Llen, Bp, Tlen);
                             if (s > 0 && s < Tlen && s <= Llen) {
                                 size_t rest = Llen - s;
-                                size_t c = esc_len(L, rest) + 1 + varint_len(s);
+                                size_t c = escL(L, rest) + 1 + varint_len(s);
                                 if (c < bestCost) upd(c, 6, rest, 0, s, 0);
                             }
                         }
-                        if (Llen > 1 && Tlen > 1) {
+                        if (Llen >= 4 && Tlen >= 4 && bestCost > 3) {
                             size_t bestK2 = 0, bestPos = 0, bestTStart = 0;
                             size_t bestCost7 = bestCost;
                             size_t maxK = min(Tlen, Llen);
-                            size_t limitL = min(Llen, (size_t)256);
-                            size_t limitT = min(Tlen, (size_t)256);
-                            const uint8_t* tbegin = Bp;
-                            const uint8_t* tendp = Bp + limitT;
-                            for (size_t iL = 0; iL < limitL; iL++) {
-                                if (iL + 3 >= bestCost7) break;
-                                size_t preEsc = esc_len(L, iL);
-                                const uint8_t* p = tbegin;
-                                while (p < tendp) {
-                                    const uint8_t* found = (const uint8_t*)memchr(p, L[iL], (size_t)(tendp - p));
-                                    if (!found) break;
-                                    size_t iT = (size_t)(found - tbegin);
-                                    size_t kk2 = 0;
-                                    while (kk2 < maxK && iL + kk2 < Llen && iT + kk2 < Tlen &&
-                                           L[iL + kk2] == Bp[iT + kk2]) kk2++;
-                                    if (kk2 >= 4) {
-                                        size_t pre = iL;
-                                        size_t suf = Llen - iL - kk2;
-                                        size_t c = preEsc + 1 + varint_len(iT) + varint_len(kk2)
-                                                   + esc_len(L + iL + kk2, suf);
-                                        if (c < bestCost7) {
-                                            bestCost7 = c; bestK2 = kk2;
-                                            bestPos = iL; bestTStart = iT;
-                                        }
+                            size_t limitL = min(Llen - 3, (size_t)256);
+                            size_t limitT = min(Tlen - 3, (size_t)256);
+                            auto eval_match = [&](size_t iL, size_t iT, size_t preEsc) {
+                                size_t kk2 = 4;
+                                while (kk2 < maxK && iL + kk2 < Llen && iT + kk2 < Tlen &&
+                                       L[iL + kk2] == Bp[iT + kk2]) kk2++;
+                                size_t suf = Llen - iL - kk2;
+                                size_t c = preEsc + 1 + varint_len(iT) + varint_len(kk2)
+                                           + escL(L + iL + kk2, suf);
+                                if (c < bestCost7) {
+                                    bestCost7 = c; bestK2 = kk2;
+                                    bestPos = iL; bestTStart = iT;
+                                }
+                            };
+#if defined(__AVX2__)
+                            if (limitT <= 32) {
+                                alignas(32) uint8_t tpad[64];
+                                const uint8_t* src = Bp;
+                                if (Bp == T && (size_t)(T - data) + 35 > n) {
+                                    const size_t need = limitT + 3;
+                                    memcpy(tpad, Bp, need);
+                                    memset(tpad + need, 0, 40 - need);
+                                    src = tpad;
+                                }
+                                const __m256i b0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src));
+                                const __m256i b1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + 1));
+                                const __m256i b2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + 2));
+                                const __m256i b3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + 3));
+                                const uint32_t valid = limitT == 32 ? 0xFFFFFFFFu : ((1u << limitT) - 1u);
+                                for (size_t iL = 0; iL < limitL; iL++) {
+                                    if (iL + 3 >= bestCost7) break;
+                                    const __m256i v0 = _mm256_set1_epi8((char)L[iL]);
+                                    const __m256i v1 = _mm256_set1_epi8((char)L[iL + 1]);
+                                    const __m256i v2 = _mm256_set1_epi8((char)L[iL + 2]);
+                                    const __m256i v3 = _mm256_set1_epi8((char)L[iL + 3]);
+                                    __m256i m = _mm256_and_si256(_mm256_cmpeq_epi8(b0, v0), _mm256_cmpeq_epi8(b1, v1));
+                                    m = _mm256_and_si256(m, _mm256_and_si256(_mm256_cmpeq_epi8(b2, v2), _mm256_cmpeq_epi8(b3, v3)));
+                                    uint32_t msk = (uint32_t)_mm256_movemask_epi8(m) & valid;
+                                    if (!msk) continue;
+                                    const size_t preEsc = escL(L, iL);
+                                    while (msk) {
+                                        unsigned bit = (unsigned)__builtin_ctz(msk);
+                                        msk &= msk - 1;
+                                        eval_match(iL, bit, preEsc);
                                     }
-                                    p = found + 1;
+                                }
+                            } else
+#endif
+                            {
+                                for (size_t iL = 0; iL < limitL; iL++) {
+                                    if (iL + 3 >= bestCost7) break;
+                                    const size_t preEsc = escL(L, iL);
+                                    uint32_t keyL;
+                                    memcpy(&keyL, L + iL, 4);
+                                    for (size_t iT = 0; iT < limitT; ++iT) {
+                                        uint32_t keyT;
+                                        memcpy(&keyT, Bp + iT, 4);
+                                        if (keyT != keyL) continue;
+                                        eval_match(iL, iT, preEsc);
+                                    }
                                 }
                             }
                             if (bestK2 >= 4 && bestCost7 < bestCost) {
@@ -654,14 +731,31 @@ static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
                     };
 
                     consider(T, 0);
-                    for (int kk = 1; kk <= 5 && bestCost > 2; kk++) {
-                        norm_fill(T, Tlen, kk, B);
-                        bool changed = false;
-                        for (size_t x = 0; x < Tlen; x++) if (B[x] != T[x]) { changed = true; break; }
-                        if (changed) consider(B.data(), kk);
+                    {
+                        bool has_under = false, has_upper = false, has_upper_after0 = false;
+                        for (size_t x = 0; x < Tlen; x++) {
+                            uint8_t c = T[x];
+                            if (c == '_') has_under = true;
+                            else if (c >= 'A' && c <= 'Z') {
+                                has_upper = true;
+                                if (x > 0) has_upper_after0 = true;
+                            }
+                        }
+                        const bool first_lower = Tlen > 0 && T[0] >= 'a' && T[0] <= 'z';
+                        for (int kk = 1; kk <= 5 && bestCost > 2; kk++) {
+                            bool changed;
+                            if (kk == 1) changed = has_under;
+                            else if (kk == 2) changed = has_upper;
+                            else if (kk == 3) changed = has_under || has_upper;
+                            else if (kk == 4) changed = has_upper_after0 || first_lower;
+                            else changed = has_under || has_upper_after0 || first_lower;
+                            if (!changed) continue;
+                            norm_fill(T, Tlen, kk, B);
+                            consider(B.data(), kk);
+                        }
                     }
-
                     if (bestMode != 0) {
+                        if (i > lit) out.insert(out.end(), data + lit, data + i);
                         int code = bestMode;
                         if (bestK > 0) code = 8 + (bestK - 1) * 7 + (bestMode - 1);
                         out.push_back('['); out.push_back('[');
@@ -696,22 +790,15 @@ static void encode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
                         }
                         out.push_back(']'); out.push_back(']');
                         i = lend + 2;
+                        lit = i;
                         continue;
                     }
                 }
             }
         }
-        if (data[i] == '[' || data[i] == ESC) {
-            uint8_t c = data[i];
-            if (c == ESC) { out.push_back(ESC); out.push_back(0x00); }
-            else out.push_back(c);
-            i++;
-            continue;
-        }
-        size_t start = i;
-        i += scan2(data + i, n - i);
-        out.insert(out.end(), data + start, data + i);
+        ++i;
     }
+    if (n > lit) out.insert(out.end(), data + lit, data + n);
 }
 
 static void decode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {

@@ -162,14 +162,26 @@ struct TitleScan {
             const __m256i a1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i + 1));
             const __m256i a2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i + 2));
             const __m256i a3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i + 3));
-            unsigned m = (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(a0, vesc));
+            __m256i acc0 = _mm256_setzero_si256();
+            __m256i acc1 = _mm256_setzero_si256();
+            __m256i acc2 = _mm256_setzero_si256();
+            __m256i acc3 = _mm256_setzero_si256();
             for (int k = 0; k < np4; ++k) {
                 const __m256i vp = vp4[k];
-                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a0, vp)) & 0x11111111u);
-                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a1, vp)) & 0x11111111u) << 1;
-                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a2, vp)) & 0x11111111u) << 2;
-                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a3, vp)) & 0x11111111u) << 3;
+                acc0 = _mm256_or_si256(acc0, _mm256_cmpeq_epi32(a0, vp));
+                acc1 = _mm256_or_si256(acc1, _mm256_cmpeq_epi32(a1, vp));
+                acc2 = _mm256_or_si256(acc2, _mm256_cmpeq_epi32(a2, vp));
+                acc3 = _mm256_or_si256(acc3, _mm256_cmpeq_epi32(a3, vp));
             }
+            const __m256i escm = _mm256_cmpeq_epi8(a0, vesc);
+            __m256i any = _mm256_or_si256(_mm256_or_si256(acc0, acc1), _mm256_or_si256(acc2, acc3));
+            any = _mm256_or_si256(any, escm);
+            if (_mm256_testz_si256(any, any)) continue;
+            unsigned m = (unsigned)_mm256_movemask_epi8(escm);
+            m |= ((unsigned)_mm256_movemask_epi8(acc0) & 0x11111111u);
+            m |= ((unsigned)_mm256_movemask_epi8(acc1) & 0x11111111u) << 1;
+            m |= ((unsigned)_mm256_movemask_epi8(acc2) & 0x11111111u) << 2;
+            m |= ((unsigned)_mm256_movemask_epi8(acc3) & 0x11111111u) << 3;
             if (m) return i + (size_t)__builtin_ctz(m);
         }
 #endif
@@ -198,7 +210,7 @@ static inline size_t title_base_cut(const vector<uint8_t>& t) {
 template <bool EXT>
 static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
     out.clear();
-    out.reserve(in.size() + in.size() / 8 + 16);
+    if (out.capacity() < in.size()) out.reserve(in.size() + in.size() / 8 + 16);
 
     const uint8_t* data = in.data();
     size_t n = in.size();
@@ -224,20 +236,18 @@ static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
         ts.add4(tagp);
     }
     ts.finalize();
-    size_t i = 0;
+    size_t i = 0, lit = 0;
     while (i < n) {
         if (in_title) {
             size_t start = i;
             i += scan2(data + i, n - i);
             if (i > start) {
                 title.insert(title.end(), data + start, data + i);
-                out.insert(out.end(), data + start, data + i);
             }
             if (i >= n) break;
             if (data[i] == '<') {
                 if (i + TAG_CLOSE_LEN <= n &&
                     memcmp(data + i, TAG_CLOSE, TAG_CLOSE_LEN) == 0) {
-                    out.insert(out.end(), data + i, data + i + TAG_CLOSE_LEN);
                     i += TAG_CLOSE_LEN;
                     in_title = false;
                     lower_t = title;
@@ -296,20 +306,20 @@ static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
                     ts.finalize();
                 } else {
                     title.push_back('<');
-                    out.push_back('<');
                     ++i;
                 }
             } else {
                 title.push_back(ESC);
+                if (i > lit) out.insert(out.end(), data + lit, data + i);
                 out.push_back(ESC);
                 out.push_back(M_ESC);
                 ++i;
+                lit = i;
             }
             continue;
         }
 
-        // Outside title: copy ordinary bytes in bulk until a possible event.
-        size_t start = i;
+        // Outside title: scan ordinary bytes in bulk until a possible event.
         if (ts.use_p4) {
             i += ts.scan(data + i, n - i);
         } else if (have_title) {
@@ -317,13 +327,11 @@ static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
         } else {
             i += scan2(data + i, n - i);
         }
-        if (i > start) out.insert(out.end(), data + start, data + i);
         if (i >= n) break;
 
         // Check for title open tag when not in title.
         if (data[i] == '<' && i + TAG_OPEN_LEN <= n &&
             memcmp(data + i, TAG_OPEN, TAG_OPEN_LEN) == 0) {
-            out.insert(out.end(), data + i, data + i + TAG_OPEN_LEN);
             i += TAG_OPEN_LEN;
             in_title = true;
             title.clear();
@@ -334,43 +342,55 @@ static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
             size_t tl = title.size();
             if (i + tl <= n) {
                 if (data[i] == title[0] && match_at(data + i, title.data(), tl)) {
+                    if (i > lit) out.insert(out.end(), data + lit, data + i);
                     out.push_back(ESC);
                     out.push_back(M_T);
                     i += tl;
+                    lit = i;
                     continue;
                 }
                 if (!same_case && data[i] == lower_t[0] && match_at(data + i, lower_t.data(), tl)) {
+                    if (i > lit) out.insert(out.end(), data + lit, data + i);
                     out.push_back(ESC);
                     out.push_back(M_L);
                     i += tl;
+                    lit = i;
                     continue;
                 }
                 if constexpr (EXT) {
                     if (have_under && data[i] == under_t[0] && match_at(data + i, under_t.data(), tl)) {
+                        if (i > lit) out.insert(out.end(), data + lit, data + i);
                         out.push_back(ESC);
                         out.push_back(M_U);
                         i += tl;
+                        lit = i;
                         continue;
                     }
                     if (have_under_lower && data[i] == under_lower[0] && match_at(data + i, under_lower.data(), tl)) {
+                        if (i > lit) out.insert(out.end(), data + lit, data + i);
                         out.push_back(ESC);
                         out.push_back(M_UL);
                         i += tl;
+                        lit = i;
                         continue;
                     }
                     if (have_base) {
                         size_t bl = base_t.size();
                         if (data[i] == base_t[0] && match_at(data + i, base_t.data(), bl)) {
-                            out.push_back(ESC); out.push_back(M_BASE); i += bl; continue;
+                            if (i > lit) out.insert(out.end(), data + lit, data + i);
+                            out.push_back(ESC); out.push_back(M_BASE); i += bl; lit = i; continue;
                         }
                         if (have_base_lower && data[i] == base_lower[0] && match_at(data + i, base_lower.data(), bl)) {
-                            out.push_back(ESC); out.push_back(M_BASE_L); i += bl; continue;
+                            if (i > lit) out.insert(out.end(), data + lit, data + i);
+                            out.push_back(ESC); out.push_back(M_BASE_L); i += bl; lit = i; continue;
                         }
                         if (have_base_under && data[i] == base_under[0] && match_at(data + i, base_under.data(), bl)) {
-                            out.push_back(ESC); out.push_back(M_BASE_U); i += bl; continue;
+                            if (i > lit) out.insert(out.end(), data + lit, data + i);
+                            out.push_back(ESC); out.push_back(M_BASE_U); i += bl; lit = i; continue;
                         }
                         if (have_base_under_lower && data[i] == base_under_lower[0] && match_at(data + i, base_under_lower.data(), bl)) {
-                            out.push_back(ESC); out.push_back(M_BASE_UL); i += bl; continue;
+                            if (i > lit) out.insert(out.end(), data + lit, data + i);
+                            out.push_back(ESC); out.push_back(M_BASE_UL); i += bl; lit = i; continue;
                         }
                     }
                 }
@@ -378,10 +398,16 @@ static void encode_impl(const vector<uint8_t> &in, vector<uint8_t> &out) {
         }
 
         uint8_t c = data[i];
-        if (c == ESC) { out.push_back(ESC); out.push_back(M_ESC); }
-        else out.push_back(c);
-        ++i;
+        if (c == ESC) {
+            if (i > lit) out.insert(out.end(), data + lit, data + i);
+            out.push_back(ESC); out.push_back(M_ESC);
+            ++i;
+            lit = i;
+        } else {
+            ++i;
+        }
     }
+    if (n > lit) out.insert(out.end(), data + lit, data + n);
 }
 
 static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {

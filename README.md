@@ -23,8 +23,8 @@ It turns the 1,000,000,000-byte `enwik9` benchmark into a
 per byte**. On the local reference machine the complete pipeline encodes in
 **444.67 s** and decodes in **365.79 s**, restoring enwik9 byte-exact.
 
-The fast path spans **157,526,722 bytes** (21.51 s encode / 5.86 s decode, one
-chunk) down to **172,915,388 bytes** (13.71 s / 4.20 s, eight parallel chunks)
+The fast path spans **157,523,626 bytes** (19.98 s encode / 5.57 s decode, one
+chunk) down to **172,911,522 bytes** (13.25 s / 4.12 s, eight parallel chunks)
 on the full 1,000,000,000-byte input.
 
 > This repository is a working research codebase, not a product fork. The
@@ -55,14 +55,14 @@ byte-exact: SHA-256
 | Max — `N=4` (`--splits 4`) | 127,494,187 B | 321.33 s | 235.96 s | 47.74 / 36.50 GB |
 | Max — `N=8` (`--splits 8`) | 128,000,477 B | 353.57 s | 280.97 s | 62.89 / 58.25 GB |
 | Max — `N=2` (`--splits 2`) | 128,019,064 B | 285.21 s | 212.92 s | 16.79 / 14.76 GB |
-| Fast — `N=1` | 157,526,722 B | 21.51 s | 5.86 s | 5.25 / 4.49 GB |
-| Fast — `N=2` | 162,432,468 B | 18.61 s | 4.99 s | 5.27 / 4.50 GB |
-| Fast — `N=4` | 167,567,388 B | 14.34 s | 4.30 s | 5.28 / 4.51 GB |
-| Fast — `N=8` | 172,915,388 B | 13.71 s | 4.20 s | 5.31 / 3.74 GB |
+| Fast — `N=1` | 157,523,626 B | 19.98 s | 5.57 s | 5.18 / 4.39 GB |
+| Fast — `N=2` | 162,428,708 B | 17.22 s | 4.66 s | 5.33 / 4.54 GB |
+| Fast — `N=4` | 167,563,396 B | 13.85 s | 4.27 s | 5.49 / 4.70 GB |
+| Fast — `N=8` | 172,911,522 B | 13.25 s | 4.12 s | 5.53 / 4.79 GB |
 
 Compressed size excludes decompressor program files. For anyone adding them
 separately: the Max path uses the NEI9 wrapper (**283,540 B**) plus the MCM
-0.84 helper (**878,640 B**); the Fast path binary is **1,856,072 B**.
+0.84 helper (**878,640 B**); the Fast path binary is **1,860,072 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run. Fast-path rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers,
@@ -177,11 +177,13 @@ explicit primer; `--primer-mb 0` restores classic independent chunks.
 input it selects mode 40: reversible page-ID delta coding, extended title echo
 with disambiguation-base markers, normalized link-relation coding, title-word
 echo (all alphabetic title words length ≥4 with exact/lower/Title/UPPER case
-variants), the numeric/URL tokenizer, and reversible XML header tokenization
-feed the libbsc/BWT/QLFC backend. Large
-allocations use 2 MiB-aligned `MADV_HUGEPAGE` memory; marker/title/link scanners
-are AVX2/memchr accelerated, decode uses direct destination spans, BWT uses
-the tuned 16-thread cap, and QLFC block count is capped at `2 × threads` for
+variants), the numeric tokenizer (URL tokens are disabled after full-enwik9
+ablation: deleting them improved both archive and speed), and reversible XML
+header tokenization feed the libbsc/BWT/QLFC backend. Large allocations use
+2 MiB-aligned `MADV_HUGEPAGE` memory; marker/title/link scanners are
+AVX2/memchr accelerated, transform buffers are reused to avoid repeated 1 GB
+allocations/page faults, decode uses direct destination spans, BWT uses the
+tuned 16-thread cap, and QLFC block count is capped at `2 × threads` for
 better block/ratio balance. Page-ID decode reserves the exact output size
 before expansion. Legacy modes 13–15 and 36–39 remain decodable. It is
 intentionally separate from the max path; do not compare its ratio to the
@@ -326,11 +328,12 @@ here.
 ## Status
 
 Current version: **NEI9** — max archive **126,244,565 B**, full encode
-**444.67 s**, full decode **365.79 s**; fast mode 40 archive **157,526,722 B**,
-encode **21.51 s**, decode **5.86 s**; exact enwik9 SHA-256. The open research
-target is **≤110 MB compressed enwik9 with ≤600 s decompression**; closing the
-remaining gap requires a materially stronger model or backend. See `research/`
-for the complete experiment trail.
+**444.67 s**, full decode **365.79 s**; fast mode 40 archive **157,523,626 B**,
+encode **19.98 s**, decode **5.57 s**; exact enwik9 SHA-256. The open research
+target is
+**≤110 MB compressed enwik9 with ≤600 s decompression**; closing the remaining
+gap requires a materially stronger model or backend. See `research/` for the
+complete experiment trail.
 
 ---
 

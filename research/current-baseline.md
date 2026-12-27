@@ -20,10 +20,10 @@ enwik9 byte-exact (SHA-256
 | Max — `N=4` (`--splits 4`) | 127,494,187 B | 321.33 s | 235.96 s | 47.74 / 36.50 GB |
 | Max — `N=8` (`--splits 8`) | 128,000,477 B | 353.57 s | 280.97 s | 62.89 / 58.25 GB |
 | Max — `N=2` (`--splits 2`) | 128,019,064 B | 285.21 s | 212.92 s | 16.79 / 14.76 GB |
-| **Fast — `N=1` default (mode 40)** | **157,526,722 B** | **21.51 s** | **5.86 s** | **5.25 / 4.49 GB** |
-| Fast — `N=2` | 162,432,468 B | 18.61 s | 4.99 s | 5.27 / 4.50 GB |
-| Fast — `N=4` | 167,567,388 B | 14.34 s | 4.30 s | 5.28 / 4.51 GB |
-| Fast — `N=8` | 172,915,388 B | 13.71 s | 4.20 s | 5.31 / 3.74 GB |
+| **Fast — `N=1` default (mode 40)** | **157,523,626 B** | **19.98 s** | **5.57 s** | **5.18 / 4.39 GB** |
+| Fast — `N=2` | 162,428,708 B | 17.22 s | 4.66 s | 5.33 / 4.54 GB |
+| Fast — `N=4` | 167,563,396 B | 13.85 s | 4.27 s | 5.49 / 4.70 GB |
+| Fast — `N=8` | 172,911,522 B | 13.25 s | 4.12 s | 5.53 / 4.79 GB |
 
 ## Included components
 
@@ -45,15 +45,16 @@ enwik9 byte-exact (SHA-256
    helper built with `-march=native -fno-stack-protector`.
 4. **Fast mode 40:** page-ID delta, extended title echo with disambiguation
    base markers, normalized link-relation coding, title-word echo (CAP/UPPER
-   variants), numeric/URL tokenizer, reversible XML header tokenizer, libbsc
-   BWT/QLFC backend, AVX2 scanners, QLFC block cap equal to thread count, and
-   exact-output page-ID decode reservation.
+   variants), numeric tokenizer (URL tokens disabled after full-enwik9
+   ablation), reversible XML header tokenizer, libbsc BWT/QLFC backend, AVX2
+   scanners, buffer reuse and deferred-copy transform optimization, QLFC block
+   cap equal to thread count, and exact-output page-ID decode reservation.
 
 ## Program sizes (decompressor-side assets)
 
 - Max wrapper: `build/compressonium.neif` — **283,540 B**
 - MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **878,640 B**
-- Fast binary: `build/compressonium` — **1,856,072 B**
+- Fast binary: `build/compressonium` — **1,860,072 B**
 
 ## Guardrails
 

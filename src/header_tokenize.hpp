@@ -126,10 +126,12 @@ static inline int match_at(const uint8_t* p, size_t n, const size_t* lens) {
     }
     if (c0 == '\n') {
         if (n < 4 || p[1] != ' ' || p[2] != ' ') return -1;
-        {
-            static const int ids[] = {26};
-            int id = match_ids(p, n, ids, 1, lens);
-            if (id >= 0) return id;
+        if (p[3] == '<') {
+            if (n >= 6 && p[4] == 'p' && p[5] == 'a') {
+                static const int ids[] = {26};
+                int id = match_ids(p, n, ids, 1, lens);
+                if (id >= 0) return id;
+            }
         }
         // "\n      <" (6 spaces then '<')
         if (n < 9 || p[3] != ' ' || p[4] != ' ' || p[5] != ' ' ||
@@ -223,44 +225,92 @@ static bool encode_inplace(vector<uint8_t> &v) {
     if (n == 0) return true;
     uint8_t* data = v.data();
     const size_t* lens = pat_lens();
-    size_t r = 0, w = 0;
-    while (r < n) {
-        size_t start = r;
-        r += find_trigger(data + r, n - r);
-        if (r > start) {
-            size_t len = r - start;
-            if (w != start) memmove(data + w, data + start, len);
-            w += len;
+    size_t r = 0, w = 0, src_lit = 0;
+    auto flush_lit = [&](size_t p) {
+        if (p > src_lit) {
+            size_t flen = p - src_lit;
+            if (w != src_lit) memmove(data + w, data + src_lit, flen);
+            w += flen;
+            src_lit = p;
         }
-        if (r >= n) break;
-        uint8_t c = data[r];
-        if (c == HT_ESC) {
-            if (w >= r) {
-                vector<uint8_t> out;
-                out.reserve(w + (n - r) + ((n - r) >> 4) + 64);
-                out.insert(out.end(), data, data + w);
-                encode_append(data + r, n - r, out);
-                v.swap(out);
-                return true;
-            }
-            data[w] = HT_ESC;
-            data[w + 1] = 0;
-            w += 2;
-            ++r;
-            continue;
-        }
-        int id = match_at(data + r, n - r, lens);
+    };
+    auto fallback_esc = [&](size_t p) -> bool {
+        vector<uint8_t> out;
+        out.reserve(w + (n - p) + ((n - p) >> 4) + 64);
+        out.insert(out.end(), data, data + w);
+        encode_append(data + p, n - p, out);
+        v.swap(out);
+        return true;
+    };
+    auto handle_esc = [&](size_t p) -> int {
+        flush_lit(p);
+        if (w >= p) return 1;
+        data[w] = HT_ESC;
+        data[w + 1] = 0;
+        w += 2;
+        r = p + 1;
+        src_lit = r;
+        return 0;
+    };
+    auto handle_pat = [&](size_t p) {
+        int id = match_at(data + p, n - p, lens);
         if (id >= 0) {
+            flush_lit(p);
             data[w] = HT_ESC;
             data[w + 1] = (uint8_t)(id + 1);
             w += 2;
-            r += lens[id];
+            r = p + lens[id];
+            src_lit = r;
         } else {
-            data[w] = c;
-            ++w;
-            ++r;
+            r = p + 1;
+        }
+    };
+#if defined(__AVX2__)
+    {
+        const __m256i vlt = _mm256_set1_epi8('<');
+        const __m256i vnl = _mm256_set1_epi8('\n');
+        const __m256i vesc = _mm256_set1_epi8((char)HT_ESC);
+        size_t base = 0;
+        for (; base + 64 <= n; base += 64) {
+            const __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + base));
+            const __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + base + 32));
+            __m256i ma = _mm256_or_si256(_mm256_cmpeq_epi8(a, vlt), _mm256_cmpeq_epi8(a, vnl));
+            ma = _mm256_or_si256(ma, _mm256_cmpeq_epi8(a, vesc));
+            __m256i mb = _mm256_or_si256(_mm256_cmpeq_epi8(b, vlt), _mm256_cmpeq_epi8(b, vnl));
+            mb = _mm256_or_si256(mb, _mm256_cmpeq_epi8(b, vesc));
+            uint64_t mask = (uint64_t)(uint32_t)_mm256_movemask_epi8(ma) |
+                            ((uint64_t)(uint32_t)_mm256_movemask_epi8(mb) << 32);
+            while (mask) {
+                unsigned bit = (unsigned)__builtin_ctzll(mask);
+                mask &= mask - 1;
+                size_t p = base + bit;
+                if (p < r) continue;
+                r = p;
+                if (data[p] == HT_ESC) {
+                    if (handle_esc(p)) return fallback_esc(p);
+                } else {
+                    handle_pat(p);
+                }
+            }
         }
     }
+#endif
+    while (r < n) {
+        size_t p = r;
+        while (p < n) {
+            uint8_t c = data[p];
+            if (c == '<' || c == '\n' || c == HT_ESC) break;
+            ++p;
+        }
+        if (p >= n) break;
+        r = p;
+        if (data[p] == HT_ESC) {
+            if (handle_esc(p)) return fallback_esc(p);
+        } else {
+            handle_pat(p);
+        }
+    }
+    if (n > src_lit) flush_lit(n);
     v.resize(w);
     return true;
 }

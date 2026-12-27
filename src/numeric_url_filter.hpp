@@ -114,26 +114,20 @@ static inline bool valid_url_at(const uint8_t* d, size_t n, size_t pos) {
 static inline size_t find_next_url_fast(const uint8_t* d, size_t n, size_t from) {
     size_t i = from;
 #if defined(__AVX2__)
-    const __m256i vp1 = _mm256_set1_epi32(0x70747468); // "http"
-    const __m256i vp2 = _mm256_set1_epi32(0x2e777777); // "www."
-    for (; i + 35 <= n; i += 32) {
-        const __m256i a0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i));
-        const __m256i a1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i + 1));
-        const __m256i a2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i + 2));
-        const __m256i a3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i + 3));
-        unsigned m = ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a0, vp1)) & 0x11111111u);
-        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a1, vp1)) & 0x11111111u) << 1;
-        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a2, vp1)) & 0x11111111u) << 2;
-        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a3, vp1)) & 0x11111111u) << 3;
-        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a0, vp2)) & 0x11111111u);
-        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a1, vp2)) & 0x11111111u) << 1;
-        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a2, vp2)) & 0x11111111u) << 2;
-        m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a3, vp2)) & 0x11111111u) << 3;
-        while (m) {
-            int off = __builtin_ctz(m);
+    const __m256i vh = _mm256_set1_epi8('h');
+    const __m256i vt = _mm256_set1_epi8('t');
+    const __m256i vw = _mm256_set1_epi8('w');
+    for (; i + 33 <= n; i += 32) {
+        const __m256i v0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i));
+        const __m256i v1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(d + i + 1));
+        __m256i m = _mm256_and_si256(_mm256_cmpeq_epi8(v0, vh), _mm256_cmpeq_epi8(v1, vt));
+        m = _mm256_or_si256(m, _mm256_and_si256(_mm256_cmpeq_epi8(v0, vw), _mm256_cmpeq_epi8(v1, vw)));
+        unsigned msk = (unsigned)_mm256_movemask_epi8(m);
+        while (msk) {
+            int off = __builtin_ctz(msk);
             size_t pos = i + (size_t)off;
             if (valid_url_at(d, n, pos)) return pos;
-            m &= m - 1;
+            msk &= msk - 1;
         }
     }
 #endif
@@ -174,7 +168,7 @@ static bool numeric_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         if (recent_n < RD) recent_n++;
     };
 
-    size_t pos_url = find_next_url_fast(in.data(), n, 0);
+    size_t pos_url = n;
     while (i < n) {
         if (pos_url < i) pos_url = find_next_url_fast(in.data(), n, i);
         size_t next_url = pos_url;

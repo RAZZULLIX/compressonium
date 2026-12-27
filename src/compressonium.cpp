@@ -188,7 +188,17 @@ static void wiki_echo_decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
 
 namespace pageid_delta {
 static const uint8_t* find_bytes(const uint8_t* p, size_t n, const char* s, size_t slen) {
-    return (const uint8_t*)memmem(p, n, s, slen);
+    if (slen == 0 || n < slen) return nullptr;
+    const size_t last = n - slen;
+    size_t i = 0;
+    const uint8_t first = (uint8_t)s[0];
+    while (i <= last) {
+        const uint8_t* q = (const uint8_t*)memchr(p + i, first, last - i + 1);
+        if (!q) return nullptr;
+        if (memcmp(q, s, slen) == 0) return q;
+        i = (size_t)(q - p) + 1;
+    }
+    return nullptr;
 }
 static bool parse_u64_canon(const uint8_t* p, size_t maxn, uint64_t& v, size_t& len) {
     if (maxn == 0 || p[0] < '0' || p[0] > '9') return false;
@@ -300,7 +310,6 @@ static void encode(vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, 
         else if (wiki_like(in)) mode = 40;
         else mode = 2;
     }
-
     vector<uint8_t> work, payload;
     if (mode == 0 || mode == 1) {
         if (mode == 1) record_filter_encode(in, work); else work = in;
@@ -364,22 +373,16 @@ static void encode(vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, 
             wiki_echo_encode(in, work);
             vector<uint8_t>().swap(in);
         } else {
+            in.clear();
+            wiki_title_echo::encode_extended(idt, in);
+            wiki_link_echo::encode_norm(in, idt);
+            wiki_word_echo::encode(idt, in);
+            if (!numeric_encode(in, idt)) { cerr << "numeric encode failed\n"; exit(1); }
             vector<uint8_t>().swap(in);
-            wiki_title_echo::encode_extended(idt, work);
-            vector<uint8_t>().swap(idt);
-            vector<uint8_t> linkw;
-            wiki_link_echo::encode_norm(work, linkw);
-            vector<uint8_t>().swap(work);
-            vector<uint8_t> wordw;
-            wiki_word_echo::encode(linkw, wordw);
-            vector<uint8_t>().swap(linkw);
-            vector<uint8_t> numw;
-            if (!numeric_encode(wordw, numw)) { cerr << "numeric encode failed\n"; exit(1); }
-            vector<uint8_t>().swap(wordw);
-            work.swap(numw);
             if (mode == 40) {
-                if (!header_tokenize::encode_inplace(work)) { cerr << "header tokenize failed\n"; exit(1); }
+                if (!header_tokenize::encode_inplace(idt)) { cerr << "header tokenize failed\n"; exit(1); }
             }
+            work.swap(idt);
         }
         bool all_stored = bsc_encode(work, payload);
         vector<uint8_t>().swap(work);

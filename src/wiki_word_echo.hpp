@@ -97,14 +97,24 @@ struct WordScan {
             const __m256i a1 = _mm256_or_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i + 1)), vlow);
             const __m256i a2 = _mm256_or_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i + 2)), vlow);
             const __m256i a3 = _mm256_or_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i + 3)), vlow);
-            unsigned m = 0;
+            __m256i acc0 = _mm256_setzero_si256();
+            __m256i acc1 = _mm256_setzero_si256();
+            __m256i acc2 = _mm256_setzero_si256();
+            __m256i acc3 = _mm256_setzero_si256();
             for (int k = 0; k < np4; ++k) {
                 const __m256i vp = vp4[k];
-                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a0, vp)) & 0x11111111u);
-                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a1, vp)) & 0x11111111u) << 1;
-                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a2, vp)) & 0x11111111u) << 2;
-                m |= ((unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi32(a3, vp)) & 0x11111111u) << 3;
+                acc0 = _mm256_or_si256(acc0, _mm256_cmpeq_epi32(a0, vp));
+                acc1 = _mm256_or_si256(acc1, _mm256_cmpeq_epi32(a1, vp));
+                acc2 = _mm256_or_si256(acc2, _mm256_cmpeq_epi32(a2, vp));
+                acc3 = _mm256_or_si256(acc3, _mm256_cmpeq_epi32(a3, vp));
             }
+            __m256i any = _mm256_or_si256(_mm256_or_si256(acc0, acc1), _mm256_or_si256(acc2, acc3));
+            if (_mm256_testz_si256(any, any)) continue;
+            unsigned m = 0;
+            m |= ((unsigned)_mm256_movemask_epi8(acc0) & 0x11111111u);
+            m |= ((unsigned)_mm256_movemask_epi8(acc1) & 0x11111111u) << 1;
+            m |= ((unsigned)_mm256_movemask_epi8(acc2) & 0x11111111u) << 2;
+            m |= ((unsigned)_mm256_movemask_epi8(acc3) & 0x11111111u) << 3;
             if (m) return i + (size_t)__builtin_ctz(m);
         }
 #endif
@@ -199,19 +209,17 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     memset(pmask, 0, sizeof(pmask));
     ws.reset();
     ws.finalize();
-    size_t i = 0;
+    size_t i = 0, lit = 0;
     while (i < n) {
         if (in_title) {
             size_t start = i;
             i += wiki_title_echo::scan2(data + i, n - i);
             if (i > start) {
                 title.insert(title.end(), data + start, data + i);
-                out.insert(out.end(), data + start, data + i);
             }
             if (i >= n) break;
             if (data[i] == '<') {
                 if (i + TAG_CLOSE_LEN <= n && memcmp(data + i, TAG_CLOSE, TAG_CLOSE_LEN) == 0) {
-                    out.insert(out.end(), data + i, data + i + TAG_CLOSE_LEN);
                     i += TAG_CLOSE_LEN;
                     in_title = false;
                     compute_words_v2(title, pat);
@@ -223,31 +231,28 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                     }
                     ws.finalize();
                 } else {
-                    title.push_back('<'); out.push_back('<'); ++i;
+                    title.push_back('<'); ++i;
                 }
             } else {
-                out.push_back(ESC); title.push_back(ESC); ++i;
-                if (i < n) { out.push_back(data[i]); title.push_back(data[i]); ++i; }
+                title.push_back(ESC); ++i;
+                if (i < n) { title.push_back(data[i]); ++i; }
             }
             continue;
         }
-        size_t start = i;
         i += ws.scan(data + i, n - i);
-        if (i > start) out.insert(out.end(), data + start, data + i);
         if (i >= n) break;
         if (data[i] == '<') {
             if (i + TAG_OPEN_LEN <= n && memcmp(data + i, TAG_OPEN, TAG_OPEN_LEN) == 0) {
-                out.insert(out.end(), data + i, data + i + TAG_OPEN_LEN);
                 i += TAG_OPEN_LEN;
                 in_title = true;
                 title.clear();
                 continue;
             }
-            out.push_back('<'); ++i; continue;
+            ++i; continue;
         }
         if (data[i] == ESC) {
-            out.push_back(ESC); ++i;
-            if (i < n) { out.push_back(data[i]); ++i; }
+            ++i;
+            if (i < n) ++i;
             continue;
         }
         bool matched = false;
@@ -258,15 +263,18 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
             size_t plen = pat.len(pi);
             const uint8_t* pp = pat.ptr(pi);
             if (i + plen <= n && memcmp(data + i, pp, plen) == 0) {
+                if (i > lit) out.insert(out.end(), data + lit, data + i);
                 out.push_back(ESC);
                 out.push_back((uint8_t)(WM_BASE + pi));
                 i += plen;
+                lit = i;
                 matched = true;
                 break;
             }
         }
-        if (!matched) { out.push_back(data[i]); ++i; }
+        if (!matched) { ++i; }
     }
+    if (n > lit) out.insert(out.end(), data + lit, data + n);
 }
 
 struct WordDecodeScan {
