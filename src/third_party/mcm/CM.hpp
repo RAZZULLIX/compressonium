@@ -798,9 +798,7 @@ namespace cm {
 				if (sse3) {
 					sse3_.update(bit);
 				}
-				if (kBitType == kBitTypeLZP) {
-					match_model_.UpdateLZP(bit, 7);
-				} else {
+				if (kBitType != kBitTypeLZP) {
 					match_model_.UpdateBit(bit, true, 7);
 				}
 				if (kStatistics) ++mixer_skip_[ret];
@@ -1145,11 +1143,7 @@ namespace cm {
         prob_ctx_add_ = 0;
       }
       GetHashes(h, cur, ctx_ptr, nullptr);
-      {
-        uint32_t mh = HashFunc((last_bytes_ & 0xFFFF) * 3, 0x4ec457c1 * 19);
-        for (size_t order = 3; order <= 8; ++order) mh = HashFunc(buffer_[bpos - order], mh);
-        match_model_.setHash(static_cast<uint32_t>(mh));
-      }
+      match_model_.setHash(h);
       dcheck(ctx_ptr - base_contexts <= kInputs + 1);
       sse_ctx_ = 0;
 
