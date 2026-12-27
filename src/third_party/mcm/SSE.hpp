@@ -69,7 +69,9 @@ public:
     const size_t s1 = ctx * kStems + idx;
     const size_t mask = p & kProbMask;
     pw = s1 + (mask >> (kProbBits - kStemBits - 1));
-    return (models[s1].getP() * (1 + kProbMask - mask) + models[s1 + 1].getP() * mask) >> (kProbBits - kStemBits);
+    const int a = static_cast<int>(models[s1].getP());
+    const int b = static_cast<int>(models[s1 + 1].getP());
+    return a + (((b - a) * static_cast<int>(mask)) >> (kProbBits - kStemBits));
   }
 
   ALWAYS_INLINE void prefetchContext(size_t ctx) const {

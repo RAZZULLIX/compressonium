@@ -103,11 +103,11 @@ public:
   }
 
   ALWAYS_INLINE void update(uint32_t bit) {
-    const size_t count = p & kCountMask;
+    const uint32_t count = p & kCountMask;
     // 255 / 32 = 9
     const size_t learn_rate = 2 + (count >> 5);
-    const int m[2] = { kCountMask, (1u << 31) - 1 };
-    p = p + (((m[bit] - static_cast<int>(p)) >> learn_rate) & ~kCountMask);
+    const int target = bit ? ((1u << 31) - 1) : static_cast<int>(kCountMask);
+    p = p + (((target - static_cast<int>(p)) >> learn_rate) & ~kCountMask);
     p += count < kCountMask;
   }
 

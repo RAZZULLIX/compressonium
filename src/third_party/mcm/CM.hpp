@@ -590,8 +590,15 @@ namespace cm {
       const size_t ctx_off = (kBits == kBitsPerByte) ? 0 : ctx_add;
       CMMixer* const mixer_base = mixers_[0].GetMixer();
       Prefetch(mixer_base);
+      const size_t sse3_base = (last_bytes_ & 0xFF) << 11;
+      const size_t sse3_word_flag = (word_model_.getLength() > 1) ? 4 : 0;
+      constexpr uint32_t kSse3Div = 32;
+      const uint32_t sse3_blend = sse3_blend_;
+      const uint32_t sse3_unblend = kSse3Div - sse3_blend;
       if (kUseSSE && kBitType == kBitTypeNormal) {
-        sse3_.prefetchContext(Sse3Context(0, match_model_.getLength()));
+        const size_t cur_len = match_model_.getLength();
+        const size_t flags = (cur_len > 0 ? 1 : 0) | (cur_len >= 8 ? 2 : 0) | sse3_word_flag;
+        sse3_.prefetchContext(sse3_base + (flags << 8));
       }
       uint32_t (* const prob_maps)[256] = &prob_p_[prob_ctx_add_];
       int16_t (* const stp_maps)[256] = &stp_p_[prob_ctx_add_];
@@ -607,7 +614,10 @@ namespace cm {
           if (kBits == kBitsPerByte && bits > 1) {
             next_ctx = ctx_state_.Next(cur_ctx, bit);
             if (kUseSSE && kBitType == kBitTypeNormal) {
-              sse3_.prefetchContext(Sse3NextContext(next_ctx, static_cast<uint32_t>(bit)));
+              const size_t cur_len = match_model_.getLength();
+              const size_t next_len = (cur_len > 0 && bit == match_model_.GetExpectedBit()) ? cur_len : 0;
+              const size_t flags = (next_len > 0 ? 1 : 0) | (next_len >= 8 ? 2 : 0) | sse3_word_flag;
+              sse3_.prefetchContext(sse3_base + (flags << 8) + next_ctx);
             }
             Prefetch(mixer_base + next_ctx);
             if (bits == kBitsPerByte) {
@@ -624,6 +634,30 @@ namespace cm {
               }
             }
           }
+				}
+				if (kDecode && kBits == kBitsPerByte && bits > 1) {
+					const size_t c0 = ctx_state_.Next(cur_ctx, 0) + ctx_off;
+					const size_t c1 = ctx_state_.Next(cur_ctx, 1) + ctx_off;
+					Prefetch(mixer_base + c0);
+					Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + c0) + sizeof(CMMixer) - 1);
+					Prefetch(mixer_base + c1);
+					Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + c1) + sizeof(CMMixer) - 1);
+					if (kUseSSE && kBitType == kBitTypeNormal) {
+						const size_t cur_mm = match_model_.getLength();
+						size_t len0 = 0, len1 = 0;
+						if (cur_mm > 0) {
+							if (match_model_.GetExpectedBit() == 0) len0 = cur_mm;
+							else len1 = cur_mm;
+						}
+						const size_t flags0 = (len0 > 0 ? 1 : 0) | (len0 >= 8 ? 2 : 0) | sse3_word_flag;
+						const size_t flags1 = (len1 > 0 ? 1 : 0) | (len1 >= 8 ? 2 : 0) | sse3_word_flag;
+						sse3_.prefetchContext(sse3_base + (flags0 << 8) + c0);
+						sse3_.prefetchContext(sse3_base + (flags1 << 8) + c1);
+					}
+					for (size_t i = 0; i < kInputs; ++i) {
+						Prefetch(hash_table_ + (base_contexts[i] ^ c0));
+						Prefetch(hash_table_ + (base_contexts[i] ^ c1));
+					}
 				}
 				const auto mm_l = match_model_.getLength();
 				uint8_t
@@ -713,10 +747,9 @@ namespace cm {
               p += p == 0;
             } else if (kUseSSE) {
               stp = Clamp(stp, kMinST, kMaxST - 1);
-              constexpr uint32_t kDiv = 32;
-              const uint32_t blend = sse3_blend_;
               int input_p = stp + kMaxValue / 2;
-							p = (p * blend + sse3_.p(input_p, ((((last_bytes_ & 0xFF) << 3) | ((mm_l > 0 ? 1 : 0) | (mm_l >= 8 ? 2 : 0) | (word_model_.getLength() > 1 ? 4 : 0))) * 256 + mixer_ctx)) * (kDiv - blend)) / kDiv;
+							const size_t flags = (mm_l > 0 ? 1 : 0) | (mm_l >= 8 ? 2 : 0) | sse3_word_flag;
+							p = (p * sse3_blend + sse3_.p(input_p, sse3_base + (flags << 8) + mixer_ctx) * sse3_unblend) / kSse3Div;
 							// p = (p * opt_var_ + sse3_.p(stp + kMaxValue / 2, (interval_model_ & 0xFF) * 256 + mixer_ctx) * (kDiv - opt_var_)) / kDiv;
 							// p = sse3_.p(stp + kMaxValue / 2, (interval_model_ & 0xFF) * 256 + mixer_ctx);
 							// p = sse3_.p(stp + kMaxValue / 2, mixer_ctx);
@@ -738,16 +771,6 @@ namespace cm {
 					bit = ent.getDecodedBit(p, kShift);
 					if (kBits == kBitsPerByte) {
 						next_ctx = ctx_state_.Next(cur_ctx, bit);
-						if (bits > 1) {
-							if (kUseSSE && kBitType == kBitTypeNormal) {
-								sse3_.prefetchContext(Sse3NextContext(next_ctx, static_cast<uint32_t>(bit)));
-							}
-							Prefetch(mixer_base + next_ctx);
-							const size_t next_ctx_off = next_ctx + ctx_off;
-							for (size_t i = 0; i < kInputs; ++i) {
-								Prefetch(hash_table_ + (base_contexts[i] ^ next_ctx_off));
-							}
-						}
 					}
 				}
 				dcheck(bit < 2);

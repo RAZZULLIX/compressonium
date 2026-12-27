@@ -8,10 +8,12 @@ Local reference machine: AMD Ryzen 9 5950X, 32 logical CPUs, 125 GB RAM.
 | v5b (best_lite, wave1) | 127,069,782 B | 448.00 s | 386.79 s | 7.86 GB | yes |
 | v5c (+mixer-only, wave2) | 127,014,035 B | 455.03 s | 394.54 s | 7.86 GB | yes |
 | v5d (+wave3 transforms) | 126,783,002 B | 453.01 s | 396.73 s | 7.86 GB | yes |
-| **v5e (current: +wave4 & speed-opt transforms, bulk IO)** | **126,738,329 B** | **444.59 s** | **379.20 s** | **7.86 GB** | yes |
+| v5e (+wave4, fast transforms, bulk IO) | 126,738,329 B | 444.59 s | 379.20 s | 7.86 GB | yes |
+| **v5f (current: +2-bit prefetch/native helper)** | **126,738,329 B** | **440.60 s** | **358.41 s** | **7.85 GB** | yes |
 
-vs v4: **−983,238 B (−0.770%)**, encode **−43.00 s**, decode **−30.76 s**.
-vs v5b: **−331,453 B**, encode **−3.41 s**, decode **−7.59 s** — faster and smaller.
+vs v4: **−983,238 B (−0.770%)**, encode **−46.99 s**, decode **−51.55 s**.
+vs v5e: archive byte-identical; encode **−3.99 s**, decode **−20.79 s**.
+vs v5b: **−331,453 B**, encode **−7.40 s**, decode **−28.38 s** — faster and smaller.
 
 Verified on the full 1,000,000,000-byte enwik9 input through the complete
 `compressonium.neif` wrapper. Restored SHA-256:
@@ -37,5 +39,9 @@ Components included:
 4. **Transform speed:** AVX2 marker scans, memchr bulk copies, fast page-end
    scanning, allocation-free label encoder, reserved/reused vectors; bulk
    archive/helper I/O reads (ready transform 5.06s→1.88s, inverse 5.64s→1.59s).
+5. **Helper speed (v5f):** two-bit-ahead decoder prefetch over both next-bit
+   branches, 60-byte mixer second-cache-line prefetch, cached per-byte SSE3
+   context/blend constants, simplified SSE interpolation, branchless
+   bitLearnModel update; helper built `-march=native -fno-stack-protector`.
 
 Private commit: see `research/current`; roll back to `1490275` for v4.

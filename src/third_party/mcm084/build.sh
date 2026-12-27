@@ -19,7 +19,7 @@ trap 'rm -rf "$work"' EXIT
 cp "$src"/*.cpp "$src"/*.hpp "$src"/COPYING "$work"/
 cd "$work"
 CXX="${CXX:-g++}"
-flags=(-w -O3 -std=gnu++11 -msse2 -DNDEBUG -D_FILE_OFFSET_BITS=64 -fpermissive
+flags=(-w -O3 -std=gnu++11 -march=native -msse2 -fno-stack-protector -DNDEBUG -D_FILE_OFFSET_BITS=64 -fpermissive
        -ffunction-sections -fdata-sections)
 for u in Archive Huffman MCM Memory Util Compressor File LZ Tests; do
   "$CXX" "${flags[@]}" -c "$u.cpp" -o "$u.o"
