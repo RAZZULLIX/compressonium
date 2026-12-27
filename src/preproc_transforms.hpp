@@ -7,9 +7,9 @@
 // or (at your option) any later version. Distributed WITHOUT ANY WARRANTY;
 // see LICENSE for the full terms.
 //
-// Reversible preprocessing transforms for NEIF v5.
-//  - wave1: titledup_len6 ready + rle_so_ascii side
-//  - wave2: header contributor-ID delta, redirect target backrefs, side columnar transpose
+// Reversible preprocessing prototype for NEIF v4 (isolated copy).
+//  - titledup_encode/decode: page-title backreference transform (min title len 6)
+//  - rle_side_encode/decode: side-block run-length transform for tab/0x80/0x81
 // Byte-exact match with the Python reference functions in make_transforms.py.
 #pragma once
 #include <cstdint>
@@ -1009,6 +1009,859 @@ static inline bool wave2_side_decode(const std::vector<uint8_t>& in,
   rle_side_decode(in, s1);
   if (!side_coltrans_decode(s1, s2)) return false;
   out.swap(s2);
+  return true;
+}
+
+// ===================== wave3 transforms (NEI4) =====================
+//  - w3_header_encode/decode: W2H2 -> W3H3 consecutive timestamp-day-part and
+//    author markers (0x02 / 0x01).
+//  - w3_redir_body_transform: block-restricted redirect target extension on the
+//    first 71148 pages (markers 0x1a bracketed, 0x1b bare, 0x1c previous target).
+//  - w3_pipe_encode/decode: piped-link label relation coding (markers 0x10..0x1e).
+// Combined ready stream is wrapped in W3HS instead of W2HS; side unchanged.
+
+static constexpr uint8_t kW3MarkAPrev = 0x01;
+static constexpr uint8_t kW3MarkPPrev = 0x02;
+static constexpr size_t kW3BlockPages = 71148;
+
+static constexpr uint8_t kW3MarkExact = 0x10;
+static constexpr uint8_t kW3MarkPref = 0x11;
+static constexpr uint8_t kW3MarkSuff = 0x12;
+static constexpr uint8_t kW3MarkLPre = 0x13;
+static constexpr uint8_t kW3MarkLSuf = 0x14;
+static constexpr uint8_t kW3MarkPrefParen = 0x15;
+static constexpr uint8_t kW3MarkPrefComma = 0x16;
+static constexpr uint8_t kW3MarkSuffColon = 0x17;
+static constexpr uint8_t kW3MarkSuffSlash = 0x18;
+static constexpr uint8_t kW3MarkSuffSpace = 0x19;
+static constexpr uint8_t kW3MarkPrefSp1 = 0x1d;
+static constexpr uint8_t kW3MarkPrefSpL = 0x1e;
+static constexpr uint8_t kW3MarkBr = 0x1a;
+static constexpr uint8_t kW3MarkBare = 0x1b;
+static constexpr uint8_t kW3MarkTPrev = 0x1c;
+
+static inline bool w3_pipe_marker(uint8_t b) {
+  return (b >= 0x10 && b <= 0x19) || b == 0x1d || b == 0x1e;
+}
+
+static inline bool w3_pipe_marker_check(const uint8_t* p, size_t n) {
+  for (size_t i = 0; i < n; ++i) {
+    if (w3_pipe_marker(p[i])) return false;
+  }
+  return true;
+}
+
+static inline size_t w3_find_byte(const uint8_t* p, size_t n, uint8_t c) {
+  const uint8_t* q = static_cast<const uint8_t*>(std::memchr(p, c, n));
+  return q ? (size_t)(q - p) : (size_t)-1;
+}
+
+static inline size_t w3_rfind_byte(const uint8_t* p, size_t n, uint8_t c) {
+  for (size_t i = n; i > 0; --i) {
+    if (p[i - 1] == c) return i - 1;
+  }
+  return (size_t)-1;
+}
+
+static inline size_t w3_find_seq(const uint8_t* p, size_t n,
+                                 const uint8_t* q, size_t m) {
+  const uint8_t* hit = w2_find_bytes(p, n, q, m);
+  return hit ? (size_t)(hit - p) : (size_t)-1;
+}
+
+struct W3SafeLen {
+  uint8_t safe[91];
+  uint8_t map[91];
+  int rev[256];
+  uint8_t esc;
+  W3SafeLen() {
+    int k = 0;
+    for (int c = 0x21; c < 0x7f; ++c) {
+      if (c == 0x5b || c == 0x5d || c == 0x7c) continue;
+      safe[k++] = (uint8_t)c;
+    }
+    for (int i = 0; i < 256; ++i) rev[i] = 0;
+    for (int L = 1; L <= 90; ++L) {
+      map[L - 1] = safe[L - 1];
+      rev[safe[L - 1]] = L;
+    }
+    esc = safe[90];
+  }
+};
+
+static inline const W3SafeLen& w3_safe_len() {
+  static const W3SafeLen t;
+  return t;
+}
+
+static inline void w3_enc_len(size_t L, std::vector<uint8_t>& o) {
+  const W3SafeLen& t = w3_safe_len();
+  if (L >= 1 && L <= 90) {
+    o.push_back(t.map[L - 1]);
+    return;
+  }
+  o.push_back(t.esc);
+  char buf[32];
+  int n = 0;
+  size_t v = L;
+  do {
+    buf[n++] = (char)('0' + (int)(v % 10));
+    v /= 10;
+  } while (v);
+  for (int i = n - 1; i >= 0; --i) o.push_back((uint8_t)buf[i]);
+}
+
+static inline bool w3_dec_len(const uint8_t* rest, size_t rlen,
+                              size_t& L, size_t& consumed) {
+  const W3SafeLen& t = w3_safe_len();
+  if (rlen == 0) return false;
+  const uint8_t b = rest[0];
+  if (b == t.esc) {
+    if (rlen < 2) return false;
+    size_t v = 0;
+    for (size_t i = 1; i < rlen; ++i) {
+      if (rest[i] < '0' || rest[i] > '9') return false;
+      if (v > (size_t)1000000000ULL) return false;
+      v = v * 10 + (size_t)(rest[i] - '0');
+    }
+    L = v;
+    consumed = rlen;
+    return true;
+  }
+  const int v = t.rev[b];
+  if (v <= 0) return false;
+  L = (size_t)v;
+  consumed = 1;
+  return true;
+}
+
+static inline bool w3_enc_label3(const uint8_t* tgt, size_t tlen,
+                                 const uint8_t* lab, size_t llen,
+                                 std::vector<uint8_t>& best) {
+  best.clear();
+  bool have = false;
+  auto add = [&](const uint8_t* p, size_t n) {
+    if (n < llen && (!have || n < best.size())) {
+      best.assign(p, p + n);
+      have = true;
+    }
+  };
+  auto add_one = [&](uint8_t m) {
+    uint8_t tmp[1] = {m};
+    add(tmp, 1);
+  };
+  auto add_marker = [&](uint8_t m, const uint8_t* p, size_t n) {
+    if (1 + n < llen && (!have || 1 + n < best.size())) {
+      best.clear();
+      best.push_back(m);
+      best.insert(best.end(), p, p + n);
+      have = true;
+    }
+  };
+  if (llen == tlen && (llen == 0 || std::memcmp(tgt, lab, llen) == 0)) {
+    if (llen > 1) {
+      best.clear();
+      best.push_back(kW3MarkExact);
+      return true;
+    }
+    return false;
+  }
+  if (llen > 1) {
+    size_t idx = w3_find_seq(tgt, tlen, reinterpret_cast<const uint8_t*>(" ("), 2);
+    if (idx == llen && idx > 0 && std::memcmp(tgt, lab, llen) == 0)
+      add_one(kW3MarkPrefParen);
+    idx = w3_find_seq(tgt, tlen, reinterpret_cast<const uint8_t*>(", "), 2);
+    if (idx == llen && idx > 0 && std::memcmp(tgt, lab, llen) == 0)
+      add_one(kW3MarkPrefComma);
+    idx = w3_find_byte(tgt, tlen, ' ');
+    if (idx == llen && idx > 0 && std::memcmp(tgt, lab, llen) == 0)
+      add_one(kW3MarkPrefSp1);
+    idx = w3_rfind_byte(tgt, tlen, ' ');
+    if (idx == llen && idx > 0 && std::memcmp(tgt, lab, llen) == 0)
+      add_one(kW3MarkPrefSpL);
+  }
+  if (llen <= tlen && (llen == 0 || std::memcmp(tgt, lab, llen) == 0)) {
+    std::vector<uint8_t> tmp;
+    tmp.push_back(kW3MarkPref);
+    w3_enc_len(llen, tmp);
+    add(tmp.data(), tmp.size());
+  }
+  if (llen > 1) {
+    size_t pos = w3_rfind_byte(tgt, tlen, ':');
+    if (pos != (size_t)-1 && tlen - (pos + 1) == llen &&
+        std::memcmp(tgt + pos + 1, lab, llen) == 0)
+      add_one(kW3MarkSuffColon);
+    pos = w3_rfind_byte(tgt, tlen, '/');
+    if (pos != (size_t)-1 && tlen - (pos + 1) == llen &&
+        std::memcmp(tgt + pos + 1, lab, llen) == 0)
+      add_one(kW3MarkSuffSlash);
+    pos = w3_rfind_byte(tgt, tlen, ' ');
+    if (pos != (size_t)-1 && tlen - (pos + 1) == llen &&
+        std::memcmp(tgt + pos + 1, lab, llen) == 0)
+      add_one(kW3MarkSuffSpace);
+  }
+  if (llen <= tlen && (llen == 0 || std::memcmp(tgt + tlen - llen, lab, llen) == 0)) {
+    std::vector<uint8_t> tmp;
+    tmp.push_back(kW3MarkSuff);
+    w3_enc_len(llen, tmp);
+    add(tmp.data(), tmp.size());
+  }
+  if (llen >= tlen && (tlen == 0 || std::memcmp(lab, tgt, tlen) == 0)) {
+    size_t slen = llen - tlen;
+    bool ok = true;
+    for (size_t i = 0; i < slen; ++i) {
+      const uint8_t b = lab[tlen + i];
+      if (b >= 0x10 && b <= 0x19) { ok = false; break; }
+    }
+    if (ok) add_marker(kW3MarkLPre, lab + tlen, slen);
+  }
+  if (llen >= tlen && (tlen == 0 || std::memcmp(lab + llen - tlen, tgt, tlen) == 0)) {
+    size_t plen = llen - tlen;
+    bool ok = true;
+    for (size_t i = 0; i < plen; ++i) {
+      const uint8_t b = lab[i];
+      if (b >= 0x10 && b <= 0x19) { ok = false; break; }
+    }
+    if (ok) add_marker(kW3MarkLSuf, lab, plen);
+  }
+  return have;
+}
+
+static inline bool w3_dec_label3(const uint8_t* tgt, size_t tlen,
+                                 const uint8_t* rest, size_t rlen,
+                                 std::vector<uint8_t>& out) {
+  out.clear();
+  if (rlen == 0) return false;
+  const uint8_t m = rest[0];
+  switch (m) {
+    case kW3MarkExact:
+      out.assign(tgt, tgt + tlen);
+      return true;
+    case kW3MarkPref: {
+      size_t L = 0, cons = 0;
+      if (!w3_dec_len(rest + 1, rlen - 1, L, cons)) return false;
+      if (L > tlen) L = tlen;
+      out.assign(tgt, tgt + L);
+      return true;
+    }
+    case kW3MarkSuff: {
+      size_t L = 0, cons = 0;
+      if (!w3_dec_len(rest + 1, rlen - 1, L, cons)) return false;
+      if (L == 0) return true;
+      if (L > tlen) L = tlen;
+      out.assign(tgt + tlen - L, tgt + tlen);
+      return true;
+    }
+    case kW3MarkLPre:
+      out.assign(tgt, tgt + tlen);
+      out.insert(out.end(), rest + 1, rest + rlen);
+      return true;
+    case kW3MarkLSuf:
+      out.insert(out.end(), rest + 1, rest + rlen);
+      out.insert(out.end(), tgt, tgt + tlen);
+      return true;
+    case kW3MarkPrefParen: {
+      size_t idx = w3_find_seq(tgt, tlen, reinterpret_cast<const uint8_t*>(" ("), 2);
+      if (idx == (size_t)-1 || idx == 0) return false;
+      out.assign(tgt, tgt + idx);
+      return true;
+    }
+    case kW3MarkPrefComma: {
+      size_t idx = w3_find_seq(tgt, tlen, reinterpret_cast<const uint8_t*>(", "), 2);
+      if (idx == (size_t)-1 || idx == 0) return false;
+      out.assign(tgt, tgt + idx);
+      return true;
+    }
+    case kW3MarkSuffColon: {
+      size_t pos = w3_rfind_byte(tgt, tlen, ':');
+      if (pos == (size_t)-1) return false;
+      out.assign(tgt + pos + 1, tgt + tlen);
+      return true;
+    }
+    case kW3MarkSuffSlash: {
+      size_t pos = w3_rfind_byte(tgt, tlen, '/');
+      if (pos == (size_t)-1) return false;
+      out.assign(tgt + pos + 1, tgt + tlen);
+      return true;
+    }
+    case kW3MarkSuffSpace: {
+      size_t pos = w3_rfind_byte(tgt, tlen, ' ');
+      if (pos == (size_t)-1) return false;
+      out.assign(tgt + pos + 1, tgt + tlen);
+      return true;
+    }
+    case kW3MarkPrefSp1: {
+      size_t idx = w3_find_byte(tgt, tlen, ' ');
+      if (idx == (size_t)-1 || idx == 0) return false;
+      out.assign(tgt, tgt + idx);
+      return true;
+    }
+    case kW3MarkPrefSpL: {
+      size_t idx = w3_rfind_byte(tgt, tlen, ' ');
+      if (idx == (size_t)-1 || idx == 0) return false;
+      out.assign(tgt, tgt + idx);
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+static inline bool w3_pipe_encode_ptr(const uint8_t* base, size_t n,
+                                      std::vector<uint8_t>& out) {
+  if (!w3_pipe_marker_check(base, n)) return false;
+  out.clear();
+  out.reserve(n);
+  std::vector<uint8_t> enc;
+  size_t i = 0;
+  while (i < n) {
+    if (base[i] != '[') {
+      out.push_back(base[i++]);
+      continue;
+    }
+    const uint8_t* nl = (i + 1 < n)
+        ? static_cast<const uint8_t*>(std::memchr(base + i + 1, '\n', n - (i + 1)))
+        : nullptr;
+    const uint8_t* j = (i + 1 < n)
+        ? static_cast<const uint8_t*>(std::memchr(base + i + 1, ']', n - (i + 1)))
+        : nullptr;
+    if (j && (!nl || j < nl)) {
+      const size_t cstart = i + 1;
+      const size_t clen = (size_t)(j - base) - cstart;
+      if (std::memchr(base + cstart, '[', clen) == nullptr) {
+        const uint8_t* pipe = static_cast<const uint8_t*>(
+            std::memchr(base + cstart, '|', clen));
+        if (pipe) {
+          const size_t pidx = (size_t)(pipe - base) - cstart;
+          if (pidx > 0 && pidx + 1 < clen) {
+            const uint8_t* tgt = base + cstart;
+            const size_t tlen = pidx;
+            const uint8_t* lab = pipe + 1;
+            const size_t llen = clen - pidx - 1;
+            if (w3_enc_label3(tgt, tlen, lab, llen, enc)) {
+              out.push_back('[');
+              out.insert(out.end(), tgt, tgt + tlen);
+              out.push_back('|');
+              out.insert(out.end(), enc.begin(), enc.end());
+              out.push_back(']');
+              i = (size_t)(j - base) + 1;
+              continue;
+            }
+          }
+        }
+      }
+    }
+    out.push_back(base[i++]);
+  }
+  return true;
+}
+
+static inline bool w3_pipe_decode_ptr(const uint8_t* base, size_t n,
+                                      std::vector<uint8_t>& out) {
+  out.clear();
+  out.reserve(n);
+  std::vector<uint8_t> lab;
+  size_t i = 0;
+  while (i < n) {
+    if (base[i] != '[') {
+      out.push_back(base[i++]);
+      continue;
+    }
+    const uint8_t* nl = (i + 1 < n)
+        ? static_cast<const uint8_t*>(std::memchr(base + i + 1, '\n', n - (i + 1)))
+        : nullptr;
+    const uint8_t* j = (i + 1 < n)
+        ? static_cast<const uint8_t*>(std::memchr(base + i + 1, ']', n - (i + 1)))
+        : nullptr;
+    if (j && (!nl || j < nl)) {
+      const size_t cstart = i + 1;
+      const size_t clen = (size_t)(j - base) - cstart;
+      if (std::memchr(base + cstart, '[', clen) == nullptr) {
+        const uint8_t* pipe = static_cast<const uint8_t*>(
+            std::memchr(base + cstart, '|', clen));
+        if (pipe) {
+          const size_t pidx = (size_t)(pipe - base) - cstart;
+          if (pidx > 0 && pidx + 1 < clen && w3_pipe_marker(pipe[1])) {
+            const uint8_t* tgt = base + cstart;
+            const size_t tlen = pidx;
+            const uint8_t* rest = pipe + 1;
+            const size_t rlen = clen - pidx - 1;
+            if (w3_dec_label3(tgt, tlen, rest, rlen, lab)) {
+              out.push_back('[');
+              out.insert(out.end(), tgt, tgt + tlen);
+              out.push_back('|');
+              out.insert(out.end(), lab.begin(), lab.end());
+              out.push_back(']');
+              i = (size_t)(j - base) + 1;
+              continue;
+            }
+          }
+        }
+      }
+    }
+    out.push_back(base[i++]);
+  }
+  return true;
+}
+
+struct W3Line {
+  size_t off;
+  size_t len;
+};
+
+static inline bool w3_split_lines(const std::vector<uint8_t>& d, size_t start,
+                                  std::vector<W3Line>& lines, bool& trail) {
+  lines.clear();
+  const size_t n = d.size();
+  if (start > n) return false;
+  trail = (n > start && d[n - 1] == '\n');
+  const size_t content_end = trail ? n - 1 : n;
+  size_t pos = start;
+  while (true) {
+    const uint8_t* base = d.data();
+    const uint8_t* nl = (pos < content_end)
+        ? static_cast<const uint8_t*>(std::memchr(base + pos, '\n', content_end - pos))
+        : nullptr;
+    if (nl) {
+      const size_t end = (size_t)(nl - base);
+      lines.push_back(W3Line{pos, end - pos});
+      pos = end + 1;
+    } else {
+      lines.push_back(W3Line{pos, content_end - pos});
+      break;
+    }
+  }
+  return true;
+}
+
+static inline bool w3_header_encode(const std::vector<uint8_t>& in,
+                                    std::vector<uint8_t>& out) {
+  if (in.size() < 13 || std::memcmp(in.data(), "W2H2", 4) != 0) return false;
+  const uint8_t flags = in[4];
+  size_t p = 5;
+  uint64_t orig_len = 0;
+  if (!w2_get_le64(in, p, orig_len)) return false;
+  if (std::memchr(in.data() + 13, kW3MarkAPrev, in.size() - 13) != nullptr) return false;
+  if (std::memchr(in.data() + 13, kW3MarkPPrev, in.size() - 13) != nullptr) return false;
+  std::vector<W3Line> lines;
+  bool trail = false;
+  if (!w3_split_lines(in, 13, lines, trail)) return false;
+  size_t split_idx = lines.size();
+  for (size_t i = 3; i < lines.size(); ++i) {
+    const uint8_t* lp = in.data() + lines[i].off;
+    const size_t ll = lines[i].len;
+    const uint8_t* tab = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+    const size_t f0 = tab ? (size_t)(tab - lp) : ll;
+    if (std::memchr(lp, ':', f0) != nullptr) { split_idx = i; break; }
+  }
+  if (split_idx == lines.size()) return false;
+  out.clear();
+  out.reserve(in.size() + 16);
+  out.insert(out.end(), {'W', '3', 'H', '3'});
+  out.push_back(flags);
+  w2_put_le64(out, orig_len);
+  bool prev_name_set = false, prev_p_set = false;
+  std::vector<uint8_t> prev_name, prev_p;
+  for (size_t idx = 0; idx < lines.size(); ++idx) {
+    const uint8_t* lp = in.data() + lines[idx].off;
+    const size_t ll = lines[idx].len;
+    if (idx < split_idx) {
+      out.insert(out.end(), lp, lp + ll);
+    } else {
+      const uint8_t* tab1 = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+      if (!tab1) return false;
+      const size_t f0_end = (size_t)(tab1 - lp);
+      const uint8_t* colon = static_cast<const uint8_t*>(std::memchr(lp, ':', f0_end));
+      if (!colon) return false;
+      const size_t colon_off = (size_t)(colon - lp);
+      if (prev_p_set && colon_off == prev_p.size() &&
+          (colon_off == 0 || std::memcmp(lp, prev_p.data(), colon_off) == 0)) {
+        out.push_back(kW3MarkPPrev);
+      } else {
+        out.insert(out.end(), lp, lp + colon_off);
+        prev_p.assign(lp, lp + colon_off);
+        prev_p_set = true;
+      }
+      out.insert(out.end(), lp + colon_off, lp + f0_end);
+      out.push_back('\t');
+      const uint8_t* f1_start = tab1 + 1;
+      const uint8_t* tab2 = static_cast<const uint8_t*>(
+          std::memchr(f1_start, '\t', (size_t)((lp + ll) - f1_start)));
+      const size_t f1_end = tab2 ? (size_t)(tab2 - lp) : ll;
+      const size_t f1_len = f1_end - f0_end - 1;
+      if (prev_name_set && f1_len == prev_name.size() &&
+          (f1_len == 0 || std::memcmp(f1_start, prev_name.data(), f1_len) == 0)) {
+        out.push_back(kW3MarkAPrev);
+      } else {
+        out.insert(out.end(), f1_start, f1_start + f1_len);
+        prev_name.assign(f1_start, f1_start + f1_len);
+        prev_name_set = true;
+      }
+      if (tab2) out.insert(out.end(), lp + f1_end, lp + ll);
+    }
+    if (idx + 1 < lines.size() || trail) out.push_back('\n');
+  }
+  return true;
+}
+
+static inline bool w3_header_decode(const std::vector<uint8_t>& in,
+                                    std::vector<uint8_t>& out) {
+  if (in.size() < 13 || std::memcmp(in.data(), "W3H3", 4) != 0) return false;
+  const uint8_t flags = in[4];
+  size_t p = 5;
+  uint64_t orig_len = 0;
+  if (!w2_get_le64(in, p, orig_len)) return false;
+  std::vector<W3Line> lines;
+  bool trail = false;
+  if (!w3_split_lines(in, 13, lines, trail)) return false;
+  size_t split_idx = lines.size();
+  for (size_t i = 3; i < lines.size(); ++i) {
+    const uint8_t* lp = in.data() + lines[i].off;
+    const size_t ll = lines[i].len;
+    const uint8_t* tab = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+    const size_t f0 = tab ? (size_t)(tab - lp) : ll;
+    if (std::memchr(lp, ':', f0) != nullptr) { split_idx = i; break; }
+  }
+  if (split_idx == lines.size()) return false;
+  out.clear();
+  out.reserve(in.size() + 16);
+  out.insert(out.end(), {'W', '2', 'H', '2'});
+  out.push_back(flags);
+  w2_put_le64(out, orig_len);
+  bool prev_name_set = false, prev_p_set = false;
+  std::vector<uint8_t> prev_name, prev_p;
+  for (size_t idx = 0; idx < lines.size(); ++idx) {
+    const uint8_t* lp = in.data() + lines[idx].off;
+    const size_t ll = lines[idx].len;
+    if (idx < split_idx) {
+      out.insert(out.end(), lp, lp + ll);
+    } else {
+      const uint8_t* tab1 = static_cast<const uint8_t*>(std::memchr(lp, '\t', ll));
+      if (!tab1) return false;
+      const size_t f0_end = (size_t)(tab1 - lp);
+      const uint8_t* colon = static_cast<const uint8_t*>(std::memchr(lp, ':', f0_end));
+      if (!colon) return false;
+      const size_t colon_off = (size_t)(colon - lp);
+      if (colon_off == 1 && lp[0] == kW3MarkPPrev) {
+        if (!prev_p_set) return false;
+        out.insert(out.end(), prev_p.begin(), prev_p.end());
+      } else {
+        out.insert(out.end(), lp, lp + colon_off);
+        prev_p.assign(lp, lp + colon_off);
+        prev_p_set = true;
+      }
+      out.insert(out.end(), lp + colon_off, lp + f0_end);
+      out.push_back('\t');
+      const uint8_t* f1_start = tab1 + 1;
+      const uint8_t* tab2 = static_cast<const uint8_t*>(
+          std::memchr(f1_start, '\t', (size_t)((lp + ll) - f1_start)));
+      const size_t f1_end = tab2 ? (size_t)(tab2 - lp) : ll;
+      const size_t f1_len = f1_end - f0_end - 1;
+      if (f1_len == 1 && f1_start[0] == kW3MarkAPrev) {
+        if (!prev_name_set) return false;
+        out.insert(out.end(), prev_name.begin(), prev_name.end());
+      } else {
+        out.insert(out.end(), f1_start, f1_start + f1_len);
+        prev_name.assign(f1_start, f1_start + f1_len);
+        prev_name_set = true;
+      }
+      if (tab2) out.insert(out.end(), lp + f1_end, lp + ll);
+    }
+    if (idx + 1 < lines.size() || trail) out.push_back('\n');
+  }
+  return true;
+}
+
+struct W3Target {
+  size_t lb_off;
+  size_t tgt_len;
+  size_t bare_len;
+  bool use_bare;
+};
+
+static inline bool w3_find_target(const uint8_t* l2, size_t n, W3Target& t) {
+  const uint8_t* lb = static_cast<const uint8_t*>(std::memchr(l2, '[', n));
+  if (!lb) return false;
+  const size_t lb_off = (size_t)(lb - l2);
+  if (lb_off > 2) return false;
+  for (size_t i = 0; i < lb_off; ++i) {
+    const uint8_t c = l2[i];
+    if (c != ' ' && c != 'r' && c != 'R') return false;
+  }
+  const uint8_t* rb = (lb_off + 1 < n)
+      ? static_cast<const uint8_t*>(std::memchr(lb + 1, ']', n - (lb_off + 1)))
+      : nullptr;
+  if (!rb) return false;
+  const size_t rb_off = (size_t)(rb - l2);
+  if (rb_off < lb_off + 3) return false;
+  for (size_t q = lb_off; q <= rb_off; ++q) {
+    const uint8_t c = l2[q];
+    if (c == 0 || c == 0x0f || c == 0x0e || c == 0x1a || c == 0x1b || c == 0x1c)
+      return false;
+  }
+  t.lb_off = lb_off;
+  t.tgt_len = rb_off - lb_off + 1;
+  t.bare_len = t.tgt_len - 2;
+  t.use_bare = t.bare_len >= 4;
+  if (t.use_bare) {
+    for (size_t q = lb_off + 1; q < rb_off; ++q) {
+      const uint8_t c = l2[q];
+      if (c < 32 || c >= 127) { t.use_bare = false; break; }
+    }
+  }
+  return true;
+}
+
+static inline bool w3_page_redir_enc(const uint8_t* p, size_t n, size_t page_idx,
+                                     bool& have_prev, std::vector<uint8_t>& prev,
+                                     std::vector<uint8_t>& out) {
+  if (page_idx >= kW3BlockPages) {
+    out.insert(out.end(), p, p + n);
+    have_prev = false;
+    prev.clear();
+    return true;
+  }
+  const uint8_t* nl = n ? static_cast<const uint8_t*>(std::memchr(p, '\n', n)) : nullptr;
+  if (!nl) {
+    out.insert(out.end(), p, p + n);
+    have_prev = false;
+    prev.clear();
+    return true;
+  }
+  const size_t nl_off = (size_t)(nl - p);
+  const uint8_t* p2 = p + nl_off + 1;
+  const size_t rem = n - (nl_off + 1);
+  const uint8_t* nl2 = rem
+      ? static_cast<const uint8_t*>(std::memchr(p2, '\n', rem)) : nullptr;
+  const size_t line2_len = nl2 ? (size_t)(nl2 - p2) : rem;
+  W3Target t;
+  if (!w3_find_target(p2, line2_len, t)) {
+    out.insert(out.end(), p, p + n);
+    have_prev = false;
+    prev.clear();
+    return true;
+  }
+  const uint8_t* tgt = p2 + t.lb_off;
+  const uint8_t* bare = tgt + 1;
+  const size_t head_end = nl2 ? (nl_off + 1 + line2_len + 1) : n;
+  const bool same = have_prev && prev.size() == t.tgt_len &&
+      (t.tgt_len == 0 || std::memcmp(prev.data(), tgt, t.tgt_len) == 0);
+  if (same) {
+    out.insert(out.end(), p, p + nl_off + 1);
+    out.insert(out.end(), p2, p2 + t.lb_off);
+    out.push_back(kW3MarkTPrev);
+    out.insert(out.end(), p2 + t.lb_off + t.tgt_len, p2 + line2_len);
+    if (nl2) out.push_back('\n');
+  } else {
+    out.insert(out.end(), p, p + head_end);
+  }
+  size_t i = head_end;
+  while (i < n) {
+    const uint8_t b = p[i];
+    if (b == 0) {
+      out.push_back(0);
+      out.push_back(i + 1 < n ? p[i + 1] : 0);
+      i += 2;
+      continue;
+    }
+    if (i + t.tgt_len <= n && std::memcmp(p + i, tgt, t.tgt_len) == 0) {
+      out.push_back(kW3MarkBr);
+      i += t.tgt_len;
+      continue;
+    }
+    if (t.use_bare && i + t.bare_len <= n &&
+        std::memcmp(p + i, bare, t.bare_len) == 0) {
+      out.push_back(kW3MarkBare);
+      i += t.bare_len;
+      continue;
+    }
+    out.push_back(b);
+    ++i;
+  }
+  prev.assign(tgt, tgt + t.tgt_len);
+  have_prev = true;
+  return true;
+}
+
+static inline bool w3_page_redir_dec(const uint8_t* p, size_t n, size_t page_idx,
+                                     bool& have_prev, std::vector<uint8_t>& prev,
+                                     std::vector<uint8_t>& out) {
+  if (page_idx >= kW3BlockPages) {
+    out.insert(out.end(), p, p + n);
+    have_prev = false;
+    prev.clear();
+    return true;
+  }
+  const uint8_t* nl = n ? static_cast<const uint8_t*>(std::memchr(p, '\n', n)) : nullptr;
+  if (!nl) {
+    out.insert(out.end(), p, p + n);
+    have_prev = false;
+    prev.clear();
+    return true;
+  }
+  size_t nl_off = (size_t)(nl - p);
+  const uint8_t* p2 = p + nl_off + 1;
+  size_t rem = n - (nl_off + 1);
+  const uint8_t* nl2 = rem
+      ? static_cast<const uint8_t*>(std::memchr(p2, '\n', rem)) : nullptr;
+  size_t line2_len = nl2 ? (size_t)(nl2 - p2) : rem;
+  const uint8_t* curp = p;
+  size_t curn = n;
+  std::vector<uint8_t> pmod;
+  const uint8_t* mk = line2_len
+      ? static_cast<const uint8_t*>(std::memchr(p2, kW3MarkTPrev, line2_len))
+      : nullptr;
+  if (mk) {
+    if (!have_prev) return false;
+    const size_t pos = (size_t)(mk - p2);
+    const size_t old_head_end = nl2 ? (nl_off + 1 + line2_len + 1) : n;
+    pmod.clear();
+    pmod.reserve(n + prev.size());
+    pmod.insert(pmod.end(), p, p + nl_off + 1);
+    pmod.insert(pmod.end(), p2, p2 + pos);
+    pmod.insert(pmod.end(), prev.begin(), prev.end());
+    pmod.insert(pmod.end(), p2 + pos + 1, p2 + line2_len);
+    if (nl2) pmod.push_back('\n');
+    pmod.insert(pmod.end(), p + old_head_end, p + n);
+    curp = pmod.data();
+    curn = pmod.size();
+    p2 = curp + nl_off + 1;
+    rem = curn - (nl_off + 1);
+    nl2 = rem ? static_cast<const uint8_t*>(std::memchr(p2, '\n', rem)) : nullptr;
+    line2_len = nl2 ? (size_t)(nl2 - p2) : rem;
+  }
+  W3Target t;
+  if (!w3_find_target(p2, line2_len, t)) {
+    out.insert(out.end(), curp, curp + curn);
+    have_prev = false;
+    prev.clear();
+    return true;
+  }
+  const uint8_t* tgt = p2 + t.lb_off;
+  const uint8_t* bare = tgt + 1;
+  const size_t head_end = nl2 ? (nl_off + 1 + line2_len + 1) : curn;
+  out.insert(out.end(), curp, curp + head_end);
+  size_t i = head_end;
+  while (i < curn) {
+    const uint8_t b = curp[i];
+    if (b == 0) {
+      out.push_back(0);
+      out.push_back(i + 1 < curn ? curp[i + 1] : 0);
+      i += 2;
+      continue;
+    }
+    if (b == kW3MarkBr) {
+      out.insert(out.end(), tgt, tgt + t.tgt_len);
+      ++i;
+      continue;
+    }
+    if (b == kW3MarkBare && t.use_bare) {
+      out.insert(out.end(), bare, bare + t.bare_len);
+      ++i;
+      continue;
+    }
+    out.push_back(b);
+    ++i;
+  }
+  prev.assign(tgt, tgt + t.tgt_len);
+  have_prev = true;
+  return true;
+}
+
+static inline bool w3_redir_body_transform(const uint8_t* base, size_t n,
+                                           std::vector<uint8_t>& out, bool decode) {
+  out.clear();
+  out.reserve(n);
+  size_t pos = 0;
+  size_t page_idx = 0;
+  bool have_prev = false;
+  std::vector<uint8_t> prev;
+  while (true) {
+    const uint8_t* hit = (pos < n)
+        ? w2_find_bytes(base + pos, n - pos, kPageEnd, kPageEndLen) : nullptr;
+    const size_t seg_len = hit
+        ? (size_t)((hit - base) - pos) : (n - pos);
+    if (decode) {
+      if (!w3_page_redir_dec(base + pos, seg_len, page_idx,
+                             have_prev, prev, out)) return false;
+    } else {
+      if (!w3_page_redir_enc(base + pos, seg_len, page_idx,
+                             have_prev, prev, out)) return false;
+    }
+    if (!hit) break;
+    out.insert(out.end(), kPageEnd, kPageEnd + kPageEndLen);
+    pos += seg_len + kPageEndLen;
+    ++page_idx;
+  }
+  return true;
+}
+
+static inline bool wave3_ready_post_encode(const std::vector<uint8_t>& w2,
+                                           std::vector<uint8_t>& out) {
+  if (w2.size() < 16 || std::memcmp(w2.data(), "W2HS", 4) != 0) return false;
+  size_t p = 4;
+  uint64_t hlen = 0;
+  uint32_t elen = 0;
+  if (!w2_get_le64(w2, p, hlen) || !w2_get_le32(w2, p, elen)) return false;
+  if (p != 16 || (size_t)elen > w2.size() - 16) return false;
+  std::vector<uint8_t> e(w2.begin() + 16, w2.begin() + 16 + elen);
+  std::vector<uint8_t> e3;
+  if (!w3_header_encode(e, e3)) return false;
+  const uint8_t* restp = w2.data() + 16 + elen;
+  const size_t restn = w2.size() - 16 - elen;
+  std::vector<uint8_t> body1, body2;
+  if (!w3_redir_body_transform(restp, restn, body1, false)) return false;
+  if (!w3_pipe_encode_ptr(body1.data(), body1.size(), body2)) return false;
+  out.clear();
+  out.reserve(16 + e3.size() + body2.size());
+  out.insert(out.end(), {'W', '3', 'H', 'S'});
+  w2_put_le64(out, hlen);
+  w2_put_le32(out, (uint32_t)e3.size());
+  out.insert(out.end(), e3.begin(), e3.end());
+  out.insert(out.end(), body2.begin(), body2.end());
+  return true;
+}
+
+static inline bool wave3_ready_post_decode(const std::vector<uint8_t>& in,
+                                           std::vector<uint8_t>& out) {
+  if (in.size() < 16 || std::memcmp(in.data(), "W3HS", 4) != 0) return false;
+  size_t p = 4;
+  uint64_t hlen = 0;
+  uint32_t elen = 0;
+  if (!w2_get_le64(in, p, hlen) || !w2_get_le32(in, p, elen)) return false;
+  if (p != 16 || (size_t)elen > in.size() - 16) return false;
+  std::vector<uint8_t> e3(in.begin() + 16, in.begin() + 16 + elen);
+  const uint8_t* body = in.data() + 16 + elen;
+  const size_t bodyn = in.size() - 16 - elen;
+  std::vector<uint8_t> body1, body2, e2;
+  if (!w3_pipe_decode_ptr(body, bodyn, body1)) return false;
+  if (!w3_redir_body_transform(body1.data(), body1.size(), body2, true)) return false;
+  if (!w3_header_decode(e3, e2)) return false;
+  out.clear();
+  out.reserve(16 + e2.size() + body2.size());
+  out.insert(out.end(), {'W', '2', 'H', 'S'});
+  w2_put_le64(out, hlen);
+  w2_put_le32(out, (uint32_t)e2.size());
+  out.insert(out.end(), e2.begin(), e2.end());
+  out.insert(out.end(), body2.begin(), body2.end());
+  return true;
+}
+
+static inline bool wave3_ready_encode(const std::vector<uint8_t>& ready,
+                                      std::vector<uint8_t>& out) {
+  std::vector<uint8_t> w2, w3;
+  if (!wave2_ready_encode(ready, w2)) return false;
+  if (!wave3_ready_post_encode(w2, w3)) return false;
+  out.swap(w3);
+  return true;
+}
+
+static inline bool wave3_ready_decode(const std::vector<uint8_t>& in,
+                                      std::vector<uint8_t>& out) {
+  std::vector<uint8_t> w2, raw;
+  if (!wave3_ready_post_decode(in, w2)) return false;
+  if (!wave2_ready_decode(w2, raw)) return false;
+  out.swap(raw);
   return true;
 }
 
