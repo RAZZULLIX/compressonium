@@ -1081,40 +1081,64 @@ static inline bool side_coltrans_decode(const std::vector<uint8_t>& in,
 
 // ---------- composed wave2 codecs ----------
 static inline bool wave2_ready_encode(const std::vector<uint8_t>& ready,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> a, b;
   const size_t cap = ready.size() + 1024;
   a.reserve(cap);
   b.reserve(cap);
-  titledup_encode(ready, a);
+  if (use_titledup) titledup_encode(ready, a);
+  else a = ready;
   if (!header_id_delta_encode(a, b)) return false;
-  if (!redirdup_encode(b, a)) return false;
+  if (use_redirdup) {
+    if (!redirdup_encode(b, a)) return false;
+  } else {
+    a.swap(b);
+  }
   out.swap(a);
   return true;
 }
 
 static inline bool wave2_ready_decode(const std::vector<uint8_t>& in,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> a, b;
   const size_t cap = in.size() + (in.size() >> 4) + 4096;
   a.reserve(cap);
   b.reserve(cap);
-  if (!redirdup_decode(in, a)) return false;
+  if (use_redirdup) {
+    if (!redirdup_decode(in, a)) return false;
+  } else {
+    a = in;
+  }
   if (!header_id_delta_decode(a, b)) return false;
-  titledup_decode(b, a);
-  out.swap(a);
+  if (use_titledup) {
+    titledup_decode(b, a);
+    out.swap(a);
+  } else {
+    out.swap(b);
+  }
   return true;
 }
 
 static inline bool wave2_ready_decode_reuse(std::vector<uint8_t>& inout,
-                                            std::vector<uint8_t>& out) {
+                                            std::vector<uint8_t>& out,
+                                            bool use_titledup = true,
+                                            bool use_redirdup = true) {
   const size_t cap = inout.size() + (inout.size() >> 4) + 4096;
   out.clear();
   out.reserve(cap);
-  if (!redirdup_decode(inout, out)) return false;
+  if (use_redirdup) {
+    if (!redirdup_decode(inout, out)) return false;
+  } else {
+    out = inout;
+  }
   inout.clear();
   if (!header_id_delta_decode(out, inout)) return false;
-  titledup_decode(inout, out);
+  if (use_titledup) titledup_decode(inout, out);
+  else out.swap(inout);
   return true;
 }
 
@@ -2091,19 +2115,23 @@ static inline bool wave3_ready_post_decode(const std::vector<uint8_t>& in,
 }
 
 static inline bool wave3_ready_encode(const std::vector<uint8_t>& ready,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> w2, w3;
-  if (!wave2_ready_encode(ready, w2)) return false;
+  if (!wave2_ready_encode(ready, w2, use_titledup, use_redirdup)) return false;
   if (!wave3_ready_post_encode_reuse(w2, w3)) return false;
   out.swap(w3);
   return true;
 }
 
 static inline bool wave3_ready_decode(const std::vector<uint8_t>& in,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> w2, raw;
   if (!wave3_ready_post_decode(in, w2)) return false;
-  if (!wave2_ready_decode_reuse(w2, raw)) return false;
+  if (!wave2_ready_decode_reuse(w2, raw, use_titledup, use_redirdup)) return false;
   out.swap(raw);
   return true;
 }
@@ -2327,19 +2355,23 @@ static inline bool wave4_ready_post_decode(const std::vector<uint8_t>& in,
 }
 
 static inline bool wave4_ready_encode(const std::vector<uint8_t>& ready,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> w3, w4;
-  if (!wave3_ready_encode(ready, w3)) return false;
+  if (!wave3_ready_encode(ready, w3, use_titledup, use_redirdup)) return false;
   if (!wave4_ready_post_encode(w3, w4)) return false;
   out.swap(w4);
   return true;
 }
 
 static inline bool wave4_ready_decode(const std::vector<uint8_t>& in,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> w3, raw;
   if (!wave4_ready_post_decode(in, w3)) return false;
-  if (!wave3_ready_decode(w3, raw)) return false;
+  if (!wave3_ready_decode(w3, raw, use_titledup, use_redirdup)) return false;
   out.swap(raw);
   return true;
 }
@@ -2682,18 +2714,22 @@ static inline void ext_title_echo_decode(const std::vector<uint8_t>& in,
 }
 
 static inline bool wave5_ready_encode(const std::vector<uint8_t>& ready,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> w4;
-  if (!wave4_ready_encode(ready, w4)) return false;
+  if (!wave4_ready_encode(ready, w4, use_titledup, use_redirdup)) return false;
   ext_title_echo_encode(w4, out);
   return true;
 }
 
 static inline bool wave5_ready_decode(const std::vector<uint8_t>& in,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> w4, raw;
   ext_title_echo_decode(in, w4);
-  if (!wave4_ready_decode(w4, raw)) return false;
+  if (!wave4_ready_decode(w4, raw, use_titledup, use_redirdup)) return false;
   out.swap(raw);
   return true;
 }
@@ -3063,17 +3099,21 @@ static inline bool w6_ready_post_decode(const std::vector<uint8_t>& in,
 }
 
 static inline bool wave6_ready_encode(const std::vector<uint8_t>& ready,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> w5;
-  if (!wave5_ready_encode(ready, w5)) return false;
+  if (!wave5_ready_encode(ready, w5, use_titledup, use_redirdup)) return false;
   return w6_ready_post_encode(w5, out);
 }
 
 static inline bool wave6_ready_decode(const std::vector<uint8_t>& in,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> w5, raw;
   if (!w6_ready_post_decode(in, w5)) return false;
-  if (!wave5_ready_decode(w5, raw)) return false;
+  if (!wave5_ready_decode(w5, raw, use_titledup, use_redirdup)) return false;
   out.swap(raw);
   return true;
 }
@@ -3655,17 +3695,21 @@ static inline bool sk_ready_decode(const std::vector<uint8_t>& in, std::vector<u
 }
 
 static inline bool wave7_ready_encode(const std::vector<uint8_t>& ready,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> w6;
-  if (!wave6_ready_encode(ready, w6)) return false;
+  if (!wave6_ready_encode(ready, w6, use_titledup, use_redirdup)) return false;
   return sk_ready_encode(w6, out);
 }
 
 static inline bool wave7_ready_decode(const std::vector<uint8_t>& in,
-                                      std::vector<uint8_t>& out) {
+                                      std::vector<uint8_t>& out,
+                                      bool use_titledup = true,
+                                      bool use_redirdup = true) {
   std::vector<uint8_t> w6, raw;
   if (!sk_ready_decode(in, w6)) return false;
-  if (!wave6_ready_decode(w6, raw)) return false;
+  if (!wave6_ready_decode(w6, raw, use_titledup, use_redirdup)) return false;
   out.swap(raw);
   return true;
 }
