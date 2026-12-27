@@ -94,8 +94,16 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
     side.insert(side.end(), side1.begin(), side1.end());
     side.insert(side.end(), side2.begin(), side2.end());
     vector<uint8_t> ready_t, side_t;
-    preproc_tf::titledup_encode(ready, ready_t);
-    preproc_tf::rle_side_encode(side, side_t);
+    if (!preproc_tf::wave2_ready_encode(ready, ready_t)) {
+        cerr << "wave2 ready transform failed\n";
+        system(("rm -rf \"" + dir + "\"").c_str());
+        return false;
+    }
+    if (!preproc_tf::wave2_side_encode(side, side_t)) {
+        cerr << "wave2 side transform failed\n";
+        system(("rm -rf \"" + dir + "\"").c_str());
+        return false;
+    }
     vector<uint8_t> comb;
     comb.reserve(ready_t.size() + side_t.size());
     comb.insert(comb.end(), ready_t.begin(), ready_t.end());
@@ -140,7 +148,7 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
     }
     vector<uint8_t> arc;
     arc.reserve(12 + payload.size());
-    arc.insert(arc.end(), {'N','E','I','2'});
+    arc.insert(arc.end(), {'N','E','I','3'});
     put_u64(arc, side_len);
     arc.insert(arc.end(), payload.begin(), payload.end());
     bool ok = write_file(output.c_str(), arc);
@@ -152,7 +160,8 @@ static bool decode_neif(const string& input, const string& output) {
     if (!read_file(input.c_str(), arc)) return false;
     if (arc.size() < 12) { cerr << "bad NEIF archive\n"; return false; }
     string magic((char*)arc.data(), 4);
-    bool transformed = magic == "NEI2";
+    bool wave2 = magic == "NEI3";
+    bool transformed = wave2 || magic == "NEI2";
     if (!transformed && magic != "NEIF") { cerr << "bad NEIF archive\n"; return false; }
     size_t p = 4; uint64_t side_len = 0;
     if (!get_u64(arc, p, side_len)) return false;
@@ -178,8 +187,15 @@ static bool decode_neif(const string& input, const string& output) {
     if (transformed) {
         vector<uint8_t> ready_t(comb.begin(), comb.begin() + ready_len);
         vector<uint8_t> side_t(comb.begin() + ready_len, comb.end());
-        preproc_tf::titledup_decode(ready_t, ready);
-        preproc_tf::rle_side_decode(side_t, side);
+        bool ok_inv = true;
+        if (wave2) {
+            ok_inv = preproc_tf::wave2_ready_decode(ready_t, ready) &&
+                     preproc_tf::wave2_side_decode(side_t, side);
+        } else {
+            preproc_tf::titledup_decode(ready_t, ready);
+            preproc_tf::rle_side_decode(side_t, side);
+        }
+        if (!ok_inv) { cerr << "preprocessing inverse failed\n"; return false; }
     } else {
         ready.assign(comb.begin(), comb.begin() + ready_len);
         side.assign(comb.begin() + ready_len, comb.end());
@@ -207,8 +223,8 @@ static bool encode_comb_proto(const string& input, const string& output, uint64_
     vector<uint8_t> ready(comb.begin(), comb.begin() + ready_len);
     vector<uint8_t> side(comb.begin() + ready_len, comb.end());
     vector<uint8_t> ready_t, side_t;
-    preproc_tf::titledup_encode(ready, ready_t);
-    preproc_tf::rle_side_encode(side, side_t);
+    if (!preproc_tf::wave2_ready_encode(ready, ready_t)) return false;
+    if (!preproc_tf::wave2_side_encode(side, side_t)) return false;
     vector<uint8_t> tcomb;
     tcomb.reserve(ready_t.size() + side_t.size());
     tcomb.insert(tcomb.end(), ready_t.begin(), ready_t.end());
@@ -217,7 +233,7 @@ static bool encode_comb_proto(const string& input, const string& output, uint64_
     if (!mcm084p::encode_parallel(tcomb, payload, splits)) return false;
     vector<uint8_t> arc;
     arc.reserve(12 + payload.size());
-    arc.insert(arc.end(), {'N','E','I','2'});
+    arc.insert(arc.end(), {'N','E','I','3'});
     put_u64(arc, (uint64_t)side_t.size());
     arc.insert(arc.end(), payload.begin(), payload.end());
     return write_file(output.c_str(), arc);
@@ -227,7 +243,8 @@ static bool decode_comb_proto(const string& input, const string& output) {
     if (!read_file(input.c_str(), arc)) return false;
     if (arc.size() < 12) return false;
     string magic((char*)arc.data(), 4);
-    bool transformed = magic == "NEI2";
+    bool wave2 = magic == "NEI3";
+    bool transformed = wave2 || magic == "NEI2";
     if (!transformed && magic != "NEIF") return false;
     size_t p = 4; uint64_t side_len = 0;
     if (!get_u64(arc, p, side_len)) return false;
@@ -240,8 +257,15 @@ static bool decode_comb_proto(const string& input, const string& output) {
     vector<uint8_t> ready_t(comb.begin(), comb.begin() + ready_len);
     vector<uint8_t> side_t(comb.begin() + ready_len, comb.end());
     vector<uint8_t> ready, side;
-    preproc_tf::titledup_decode(ready_t, ready);
-    preproc_tf::rle_side_decode(side_t, side);
+    bool ok_inv = true;
+    if (wave2) {
+        ok_inv = preproc_tf::wave2_ready_decode(ready_t, ready) &&
+                 preproc_tf::wave2_side_decode(side_t, side);
+    } else {
+        preproc_tf::titledup_decode(ready_t, ready);
+        preproc_tf::rle_side_decode(side_t, side);
+    }
+    if (!ok_inv) return false;
     vector<uint8_t> out;
     out.reserve(ready.size() + side.size());
     out.insert(out.end(), ready.begin(), ready.end());

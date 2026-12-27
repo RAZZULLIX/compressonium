@@ -1247,7 +1247,7 @@ namespace cm {
         current_interval_map2_ = text_interval_map2_;
         current_small_interval_map_ = text_small_interval_map_;
         interval_mask_ = (static_cast<uint64_t>(1) << static_cast<uint64_t>(49)) - 1;
-        SetMixerUpdateRates(25 * 100, 31);
+        SetMixerUpdateRates(1800, 34);
         break;
       default:  // Binary.
         cur_profile_ = binary_profile_;
