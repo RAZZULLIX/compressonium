@@ -5,7 +5,6 @@
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/enwik9-126%2C393%2C016%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/ratio-12.639%25-0b7285?style=flat-square" alt="Archive ratio">
   <img src="https://img.shields.io/badge/max%20path-440.36%20s%20encode%20%2F%20364.74%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
 </p>
 
