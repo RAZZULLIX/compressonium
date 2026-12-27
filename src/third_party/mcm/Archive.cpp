@@ -74,7 +74,7 @@ Archive::Algorithm::Algorithm(const CompressionOptions& options, Detector::Profi
     case kCompLevelHigh: algorithm_ = Compressor::kTypeCMHigh; break;
     case kCompLevelMax: algorithm_ = Compressor::kTypeCMMax; break;
     case kCompLevelSimple: algorithm_ = Compressor::kTypeCMSimple; break;
-    case kCompLevelQz: algorithm_ = Compressor::kTypeCMQzS; break;
+    case kCompLevelQz: algorithm_ = Compressor::kTypeCMQzS2; break;
     }
   }
   switch (profile) {
@@ -132,6 +132,13 @@ Compressor* Archive::Algorithm::CreateCompressor(const FrequencyCounter<256>& fr
   case Compressor::kTypeCMQzS: {
     auto* c = new cm::CM<13, /*sse*/true>(freq, mem_usage_, lzp_enabled_, profile_);
     c->qz_text_ext_ = true;
+    c->sse3_blend_ = 8;
+    return c;
+  }
+  case Compressor::kTypeCMQzS2: {
+    auto* c = new cm::CM<13, /*sse*/true>(freq, mem_usage_, lzp_enabled_, profile_);
+    c->qz_text_ext_ = true;
+    c->qz_v2_ = true;
     c->sse3_blend_ = 8;
     return c;
   }
@@ -229,7 +236,11 @@ Filter* Archive::Algorithm::createFilter(Stream* stream, Analyzer* analyzer, Arc
       size_t num_code_bytes = 128 + 0;
       // size_t num_code_bytes = 128;
       if (code_words.GetCodeWords()->empty()) {
-        generator.Generate(builder, &code_words, 5, 40, 32, dict_codes.Count());
+        int dmin = 5, dn1 = 64, dn2 = 32;
+        if (const char* e = getenv("MCM_DICT_MIN")) { int v = atoi(e); if (v >= 2 && v <= 20) dmin = v; }
+        if (const char* e = getenv("MCM_DICT_N1")) { int v = atoi(e); if (v >= 8 && v <= 80) dn1 = v; }
+        if (const char* e = getenv("MCM_DICT_N2")) { int v = atoi(e); if (v >= 8 && v <= 80) dn2 = v; }
+        generator.Generate(builder, &code_words, dmin, dn1, dn2, dict_codes.Count());
       }
       const auto& out_dict_file = archive.Options().out_dict_file_;
       if (!out_dict_file.empty()) {

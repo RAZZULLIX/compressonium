@@ -1478,21 +1478,31 @@ int main(int argc, char** argv) {
   if (argv[1][1] == 'e') {
 #define ENC_FAIL return Help()
 
-    if (selfextract_comp() != 0) {
-      ENC_FAIL;
+    bool external_assets = getenv("NEIF_EXTERNAL_ASSETS") != nullptr;
+    if (!external_assets) {
+      FILE* df = fopen(".dict", "rb");
+      FILE* of = fopen(".new_article_order", "rb");
+      external_assets = (df != nullptr && of != nullptr);
+      if (df) fclose(df);
+      if (of) fclose(of);
     }
-
-    {
-      console_progress::Phase("dictionary");
-      const bool derived = dict_derive::BuildDictFromInput(
-          input_path.c_str(), ".hints", ".dict");
-      console_progress::PhaseEnd();
-      if (!derived) {
-        msg_note(178);
+    if (!external_assets) {
+      if (selfextract_comp() != 0) {
         ENC_FAIL;
       }
-      remove(".hints");
-      remove(".hints.comp");
+
+      {
+        console_progress::Phase("dictionary");
+        const bool derived = dict_derive::BuildDictFromInput(
+            input_path.c_str(), ".hints", ".dict");
+        console_progress::PhaseEnd();
+        if (!derived) {
+          msg_note(178);
+          ENC_FAIL;
+        }
+        remove(".hints");
+        remove(".hints.comp");
+      }
     }
 
     console_progress::Phase("preprocessing");
@@ -1516,21 +1526,31 @@ int main(int argc, char** argv) {
   if (argv[1][1] == 'e') {
 #define ENC_FAIL return Help()
 
-    if (selfextract_comp() != 0) {
-      ENC_FAIL;
+    bool external_assets = getenv("NEIF_EXTERNAL_ASSETS") != nullptr;
+    if (!external_assets) {
+      FILE* df = fopen(".dict", "rb");
+      FILE* of = fopen(".new_article_order", "rb");
+      external_assets = (df != nullptr && of != nullptr);
+      if (df) fclose(df);
+      if (of) fclose(of);
     }
-
-    {
-      console_progress::Phase("dictionary");
-      const bool derived = dict_derive::BuildDictFromInput(
-          input_path.c_str(), ".hints", ".dict");
-      console_progress::PhaseEnd();
-      if (!derived) {
-        msg_note(178);
+    if (!external_assets) {
+      if (selfextract_comp() != 0) {
         ENC_FAIL;
       }
-      remove(".hints");
-      remove(".hints.comp");
+
+      {
+        console_progress::Phase("dictionary");
+        const bool derived = dict_derive::BuildDictFromInput(
+            input_path.c_str(), ".hints", ".dict");
+        console_progress::PhaseEnd();
+        if (!derived) {
+          msg_note(178);
+          ENC_FAIL;
+        }
+        remove(".hints");
+        remove(".hints.comp");
+      }
     }
 
     console_progress::Phase("preprocessing");

@@ -103,6 +103,7 @@ public:
     kTypeDMC,
     kTypeCMQz,
     kTypeCMQzS,
+    kTypeCMQzS2,
   };
 
   class Factory {

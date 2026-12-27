@@ -356,6 +356,7 @@ namespace cm {
     bool force_profile_;
     bool body_tuned_ = false;
     bool qz_text_ext_ = false;
+    bool qz_v2_ = false;
     uint32_t markup_depth_ = 0;
 
     // CM profiles.

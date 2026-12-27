@@ -14,6 +14,7 @@ Encode/Decode numbers are full-pipeline times. Every version round-trips exact.
 | v1 | `f08a9db` | Qz profile, `-q11` (mem 11), SSE blend 14 | 128,299,803 | — | 420.36 s (7:00.36) | 413.83 s (6:53.83) | 6.28 / 6.27 GB |
 | v2 (default baseline) | `9efab04` | Qz profile, `-q12` (mem 12), SSE blend 8, encode-side bit prefetch | **128,011,121** | **-288,682 B (-0.225%)** | **415.52 s (6:55.52)** | **408.85 s (6:48.85)** | 7.82 / 7.81 GB |
 | v3 (`--wrt` opt-in) | this commit | WRT transform + Qz `bodyenc_qz`/`bodydec_qz` (mem 12, SSE blend 8, encode prefetch), `WRS2` | **127,401,463** | **-898,340 B (-0.700%) vs v1; -609,658 B (-0.476%) vs v2** | **412.93 s (6:52.93)** (WRT 21.53 s + bodyenc 391.40 s) | **426.44 s (7:06.44)** (bodydec 410.32 s + WRT inverse 16.12 s) | 7.80 / 7.81 GB (+1.29 GB WRT pass) |
+| v4 (current default) | this commit | Qz v2: QzW1O2→Order7, LZP min 28, dictionary min word length 2, num1=64, O3 cmix_stream | **127,721,567** | **-578,236 B (-0.450%) vs v1; -229,887 B (-0.180%) vs v2** | **487.59 s (8:07.59)** full pipeline | **409.96 s (6:49.96)** full pipeline | 7.81 / 7.80 GB helper process peak |
 
 Notes:
 - v2 is faster on both encode and decode and 288,682 B smaller; it is the new baseline.
@@ -30,13 +31,21 @@ archive back to the exact 1,000,000,000-byte output.
 | Version | Commit | Compressed size | Encode | Decode | Max RAM |
 |---|---|---:|---:|---:|---:|
 | v2 default | `9efab04` | **127,951,454 B** | **531.90 s (8:51.90)** | **421.69 s (7:01.69)** | **9.64 GB** |
+| v4 current default | this commit | **127,721,567 B** | **487.59 s** | **409.96 s** | **9.63 GB** |
 
 - Decompressor programs (excluded from compressed size): NEIF wrapper
-  221,520 B + MCM helper 859,352 B = **1,080,872 B** (optional WRT dictionary
+  221,844 B + MCM helper 859,896 B = **1,081,740 B** (optional WRT dictionary
   229,709 B when `--wrt` is used).
-- Ratio vs 1,000,000,000 B input: **12.795%**.
+- Ratio vs 1,000,000,000 B input: **12.772%** (v4); v2 was 12.795%.
 - Max RAM is the measured peak total process-tree RSS across the run:
   encode 9,418,016 KB (9.64 GB), decode 8,192,684 KB (8.39 GB).
+- v4 local full-pipeline timings: encode 487.59 s (user 473.87 s), decode
+  409.96 s (user 411.95 s), restores enwik9 byte-exact; helper process peak
+  RSS 7,806,928 KB encode / 7,798,332 KB decode.
+- v4 core slice (canonical 64 MiB canonical s1): 12,061,589 B vs 12,093,112 B
+  baseline (-31,523 B, -0.261%); encode 34.93 s vs 35.72 s, decode 34.28 s.
+- v4 tested exact on full canonical remote run (archive 127,721,543 B raw,
+  decode wall 287.27 s remote) and local full pipeline.
 - Restored enwik9 SHA-256: `159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc`.
 - This row comes from one clean local run with a 0.25 s process-tree RSS
   sampler covering the full wrapper workflow (encode and decode).

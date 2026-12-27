@@ -166,6 +166,9 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
   cm->setOpts(opts);
   cm->setPrimeBytes(prime);
   cm->setBodyTuned(tuned);
+  if (const char* e = getenv("MCM_BODY_QZ")) {
+    if (e[0] && e[0] != '0') qz = true;
+  }
   if (qz) {
     cm->qz_text_ext_ = true;
     cm->sse3_blend_ = 8;

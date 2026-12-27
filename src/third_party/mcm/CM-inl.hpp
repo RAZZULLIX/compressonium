@@ -47,7 +47,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   }
   // Text model.
   const size_t text_mm_order = 7;
-  const size_t text_min_lzp_len = lzp_enabled_ ? 12 : kMaxMatch + 1;
+  const size_t text_min_lzp_len = lzp_enabled_ ? (qz_v2_ ? 28 : 12) : kMaxMatch + 1;
   {
     size_t idx = 0;
     text_profile_ = CMProfile();
@@ -114,17 +114,34 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   }
   // QZip-style text context profile: replace the three sparse contexts
   // with order-2 indirect, word skip-bigram, and previous-word+order-2 contexts.
-  if (kInputs == 13 && !body_tuned_ && qz_text_ext_) {
-    auto swap_qz_text = [](CMProfile& p) {
-      p.DisableModel(kModelSparse2);
-      p.EnableModel(kModelQzInd1);
-      p.DisableModel(kModelSparse3);
-      p.EnableModel(kModelQzWordSkip);
-      p.DisableModel(kModelSparse4);
-      p.EnableModel(kModelQzW1O2);
-    };
-    swap_qz_text(text_profile_);
-    swap_qz_text(text_match_profile_);
+  if (kInputs == 13 && qz_text_ext_) {
+    if (body_tuned_) {
+      auto swap_qz_tuned = [](CMProfile& p, bool match) {
+        p.DisableModel(kModelSparse23);
+        p.DisableModel(match ? kModelOrder9 : kModelOrder7);
+        p.DisableModel(kModelOrder6);
+        p.EnableModel(kModelQzInd1);
+        p.EnableModel(kModelQzWordSkip);
+        p.EnableModel(kModelQzW1O2);
+      };
+      swap_qz_tuned(text_profile_, false);
+      swap_qz_tuned(text_match_profile_, true);
+    } else {
+      auto swap_qz_text = [](CMProfile& p) {
+        p.DisableModel(kModelSparse2);
+        p.EnableModel(kModelQzInd1);
+        p.DisableModel(kModelSparse3);
+        p.EnableModel(kModelQzWordSkip);
+        p.DisableModel(kModelSparse4);
+        p.EnableModel(kModelQzW1O2);
+      };
+      swap_qz_text(text_profile_);
+      swap_qz_text(text_match_profile_);
+    }
+    if (qz_v2_) {
+      text_profile_.DisableModel(kModelQzW1O2);
+      text_profile_.EnableModel(kModelOrder7);
+    }
   }
   qz_ctx_valid_ = false;
   qz_ind_on_ = text_profile_.ModelEnabled(kModelQzInd1) || text_match_profile_.ModelEnabled(kModelQzInd1);

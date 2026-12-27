@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/enwik9-127%2C951%2C454%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/ratio-12.795%25-0b7285?style=flat-square" alt="Archive ratio">
-  <img src="https://img.shields.io/badge/max%20path-531.90%20s%20encode%20%2F%20421.69%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
+  <img src="https://img.shields.io/badge/enwik9-127%2C721%2C567%20B-0b7285?style=flat-square" alt="enwik9 archive size">
+  <img src="https://img.shields.io/badge/ratio-12.772%25-0b7285?style=flat-square" alt="Archive ratio">
+  <img src="https://img.shields.io/badge/max%20path-487.59%20s%20encode%20%2F%20409.96%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
   <img src="https://img.shields.io/badge/fast%20path%20N%3D1-34.83%20s%20encode%20%2F%2012.08%20s%20decode-2b8a3e?style=flat-square" alt="Fast path timing">
 </p>
 
@@ -19,11 +19,13 @@ the benchmark harness, the negative results, and the winning production path in
 the same repository.
 
 The current maximum-compression path defaults to a **single unsplit MCM stream**
-with the Qz text profile, memory level 12, SSE blend 8, and encode-side bit
-prefetching. It turns the 1,000,000,000-byte `enwik9` benchmark into a
-**127,951,454-byte archive** — **12.795%** of the input, or about **1.024 bits per
-byte**. On the local reference machine the full pipeline encodes in **531.90 s**
-and decodes in **421.69 s**, restoring enwik9 byte-exact. Decompressor program
+with the Qz v2 text profile (Order7 text slot, LZP minimum 28, dictionary
+minimum word length 2, 64 one-byte code words), memory level 12, SSE blend 8,
+and encode-side bit prefetching. It turns the 1,000,000,000-byte `enwik9`
+benchmark into a
+**127,721,567-byte archive** — **12.772%** of the input, or about **1.0217 bits per
+byte**. On the local reference machine the full pipeline encodes in **487.59 s**
+and decodes in **409.96 s**, restoring enwik9 byte-exact. Decompressor program
 sizes are listed separately below.
 
 The fast path spans **160,759,570 bytes** (34.83 s encode / 12.08 s decode with
@@ -63,7 +65,7 @@ enwik9 byte-exact.
 
 | Configuration | Compressed size | Encode | Decode | Max RAM |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default** (single stream, Qz profile) | **127,951,454 B** | **531.90 s** | **421.69 s** | **9.64 GB** |
+| **Max — `N=1` default** (single stream, Qz v2 profile) | **127,721,567 B** | **487.59 s** | **409.96 s** | **9.63 GB** |
 | Max — `N=4` (`--splits 4`) | 129,468,520 B | 377.63 s | 270.74 s | 58.16 GB |
 | Max — `N=2` (`--splits 2`) | 129,971,786 B | 345.15 s | 245.91 s | 17.15 GB |
 | Max — `N=8` (`--splits 8`) | 130,021,573 B | 408.92 s | 312.22 s | 66.54 GB |
@@ -73,8 +75,8 @@ enwik9 byte-exact.
 | Fast — `N=8` | 176,459,448 B | 15.89 s | 4.82 s | 7.70 GB |
 
 Compressed size excludes decompressor program files. For anyone adding
-program size manually: the Max path needs the NEIF wrapper (221,520 B) plus
-MCM helper (859,352 B) = **1,080,872 B** (plus the optional 229,709 B WRT
+program size manually: the Max path needs the NEIF wrapper (221,844 B) plus
+MCM helper (859,896 B) = **1,081,740 B** (plus the optional 229,709 B WRT
 dictionary when `--wrt` is used); the Fast path binary is **1,743,048 B**.
 Max RAM is the measured peak total process-tree RSS of the workflow (wrapper
 plus workers). Max `N=1` is the default single stream; Max `N>1` uses the
@@ -121,7 +123,7 @@ enwik9 (1,000,000,000 B)
         │                             │
         └──────────────┬──────────────┘
                        ▼
-   NEIF container, default N=1: 127,951,454 B
+   NEIF container, default N=1: 127,721,567 B
 ```
 
 ### 1. NEIF preprocessing
@@ -241,6 +243,13 @@ warm-up/state difference not paid for in the primer. Raising `--primer-mb`
 shrinks the gap monotonically at the cost of linear decode time; lowering it
 buys speed back. The codec exposes that trade directly through `--primer-mb`.
 
+#### Qz v2 profile (`-q12` current default)
+
+The Qz v2 profile is selected automatically by the NEIF wrapper (`-q12`). It
+replaces the QzW1O2 text slot with Order7, sets LZP minimum match length to 28
+on the text stream, and changes the dictionary filter to include 2-letter words
+with 64 one-byte code words. Older `kTypeCMQzS` archives still decode exactly.
+
 #### Optional WRT preprocessing (`--wrt`)
 
 The existing fx2 WRT word/dictionary transform can be applied to the combined
@@ -266,7 +275,7 @@ The archive format is a compact `NEIF` container:
 | `side_len` (u64 LE) | 8 B | Combined side-block length |
 | `n` streams (u32 LE) | 4 B | 1..64; default split 1 stores one stream |
 | Archive lengths | 8 B each | One u64 LE length per stream |
-| MCM archives | variable | Concatenated stream archives; current default total is 127,951,454 B |
+| MCM archives | variable | Concatenated stream archives; current default total is 127,721,567 B |
 
 Decode reads `N` from the payload, runs `N` MCM helpers in parallel,
 concatenates the recovered 806,500,554-byte stream, splits off the two side
@@ -321,7 +330,7 @@ Minimum host requirements for the reference measurements:
   MCM 0.83 helper is dynamically linked and may need rebuilding on older
   distros from `src/third_party/mcm083/upstream/`.
 - RAM: multi-GB per MCM helper — the current single-stream default uses about
-  9.64 GB peak total workflow RSS (wrapper + helper); plan for 16 GB with
+  9.63 GB peak total workflow RSS (wrapper + helper); plan for 16 GB with
   split 2, 32 GB with split 4, and 64 GB with split 8 (recommended with
   headroom)
 - `g++`/`gcc` and `make`; `make neif` uses `clang++` if present and falls back
@@ -472,7 +481,8 @@ The route, in order:
    the 806,500,554 B combined stream this cut the core archive from 128,299,803 B
    to 128,011,121 B while making both encode and decode faster (415.52 s /
    408.85 s). Full-pipeline enwik9 verification: 127,951,454 B, 531.90 s
-   encode, 421.69 s decode, byte-exact.
+   encode, 421.69 s decode, byte-exact; v4 (Qz v2 + dictionary min-word-2,
+   num1=64) improves it to 127,721,567 B, 487.59 s encode, 409.96 s decode.
 10. **Core v3 (`d5dc5db`): opt-in WRT + Qz (`WRS2`).** The `--wrt` path now uses
     the Qz profile through `bodyenc_qz`/`bodydec_qz`; core archive drops to
     127,401,463 B with a faster encode but a 4.3% slower decode, so it stays
@@ -538,12 +548,12 @@ here.
 
 ## Status
 
-**Current version:** the default max path uses a single unsplit Qz stream with
+**Current version:** the default max path uses a single unsplit Qz v2 stream with
 memory level 12, SSE blend 8, and encode-side bit prefetching. The full enwik9
-archive is **127,951,454 B**; decompressor programs are the NEIF wrapper
-(221,520 B) plus MCM helper (859,352 B) = **1,080,872 B**. Full-pipeline
-local-reference timings are **531.90 s encode** and **421.69 s decode**, with
-measured peak workflow RAM **9.64 GB**, restoring enwik9 byte-exact. The fast
+archive is **127,721,567 B**; decompressor programs are the NEIF wrapper
+(221,844 B) plus MCM helper (859,896 B) = **1,081,740 B**. Full-pipeline
+local-reference timings are **487.59 s encode** and **409.96 s decode**, with
+peak workflow RAM **9.63 GB**, restoring enwik9 byte-exact. The fast
 path spans **160,759,570 B** (34.83 s / 12.08 s, one chunk) to **176,459,448 B**
 (15.89 s / 4.82 s, eight parallel chunks).
 

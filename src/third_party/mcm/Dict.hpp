@@ -64,7 +64,7 @@ public:
 
 class Dict {
 public:
-  static const size_t kMinWordLen = 3;
+  static const size_t kMinWordLen = 2;
   static const size_t kMaxWordLen = 256;
   static const size_t kInvalidChar = 256;
   static const bool kOverlapCodewords = true;
@@ -197,7 +197,7 @@ public:
     std::vector<uint8_t> buffer_;
     size_t buffer_pos_;
     // Current word.
-    static const size_t kMinWordLen = 3;
+    static const size_t kMinWordLen = 2;
     static const size_t kMaxWordLen = 0x20;
     static const size_t kDefaultMinOccurrences = 8;
     uint8_t word_[kMaxWordLen];
