@@ -66,9 +66,9 @@ enwik9 byte-exact.
 | Configuration | Compressed size | Encode | Decode | Max RAM |
 |---|---:|---:|---:|---:|
 | **Max — `N=1` default** (single stream, Qz v2 profile) | **127,721,567 B** | **487.59 s** | **409.96 s** | **9.63 GB** |
-| Max — `N=4` (`--splits 4`) | 129,468,520 B | 377.63 s | 270.74 s | 58.16 GB |
-| Max — `N=2` (`--splits 2`) | 129,971,786 B | 345.15 s | 245.91 s | 17.15 GB |
-| Max — `N=8` (`--splits 8`) | 130,021,573 B | 408.92 s | 312.22 s | 66.54 GB |
+| Max — `N=4` (`--splits 4`) | 128,670,916 B | 380.18 s | 278.57 s | 50.18 GB |
+| Max — `N=2` (`--splits 2`) | 129,186,630 B | 349.85 s | 261.58 s | 17.14 GB |
+| Max — `N=8` (`--splits 8`) | 129,197,217 B | 379.95 s | 299.74 s | 66.37 GB |
 | Fast — `N=1` | 160,759,570 B | 34.83 s | 12.08 s | 7.65 GB |
 | Fast — `N=2` | 165,806,798 B | 24.15 s | 8.07 s | 7.66 GB |
 | Fast — `N=4` | 171,054,426 B | 18.70 s | 5.85 s | 7.68 GB |
