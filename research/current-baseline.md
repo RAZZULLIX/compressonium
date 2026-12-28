@@ -17,9 +17,9 @@ enwik9 byte-exact (SHA-256
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
 | **Max — `N=1` default (NEI9 p3d)** | **125,878,430 B** | **447.36 s** | **364.72 s** | **10.50 / 8.42 GB** |
-| Max — `N=4` (`--splits 4`) | 127,494,187 B | 321.33 s | 235.96 s | 47.74 / 36.50 GB |
-| Max — `N=8` (`--splits 8`) | 128,000,477 B | 353.57 s | 280.97 s | 62.89 / 58.25 GB |
-| Max — `N=2` (`--splits 2`) | 128,019,064 B | 285.21 s | 212.92 s | 16.79 / 14.76 GB |
+| Max — `N=4` (`--splits 4`) | 127,494,187 B | 314.61 s | 234.19 s | 47.74 / 36.51 GB |
+| Max — `N=8` (`--splits 8`) | 128,000,477 B | 360.35 s | 279.49 s | 62.88 / 58.24 GB |
+| Max — `N=2` (`--splits 2`) | 128,019,064 B | 282.60 s | 212.21 s | 16.79 / 14.76 GB |
 | **Fast — `N=1` default (mode 40)** | **157,523,626 B** | **19.98 s** | **5.57 s** | **5.18 / 4.39 GB** |
 | Fast — `N=2` | 162,428,708 B | 17.22 s | 4.66 s | 5.33 / 4.54 GB |
 | Fast — `N=4` | 167,563,396 B | 13.85 s | 4.27 s | 5.49 / 4.70 GB |
@@ -58,6 +58,8 @@ enwik9 byte-exact (SHA-256
 - Max wrapper: `build/compressonium.neif` — **283,540 B**
 - MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **880,140 B**
 - Fast binary: `build/compressonium` — **1,860,072 B**
+
+Note: the page-reset `kTypeCMQzS3` profile is currently used by the default `N=1` path; the communicating split paths (`N>1`) use the split helper body mode and their archive sizes remain unchanged. Wiring p3d into the split body path is an open research item (R-033).
 
 ## Guardrails
 
