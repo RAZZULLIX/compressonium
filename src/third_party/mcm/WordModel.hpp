@@ -159,6 +159,12 @@ public:
     len = 0;
   }
 
+  ALWAYS_INLINE void resetPage() {
+    prev = 0;
+    prev2 = 0;
+    reset();
+  }
+
   ALWAYS_INLINE uint32_t getHash() const {
     auto ret = (h1 * 15) ^ (h2 * 41);
     ret ^= ret >> 4;
@@ -258,6 +264,12 @@ public:
       ret ^= dict_remain_ * 12931991;
     } */
     return ret;
+  }
+
+  void resetPage() {
+    last_char_ = 0;
+    dict_remain_ = 0;
+    WordModel::resetPage();
   }
 
 private:
