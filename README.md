@@ -21,8 +21,8 @@ WRT dictionary preprocessing, using Qz-style text contexts, memory level 12,
 SSE3 calibration, page-boundary model resets on the 6-byte WRT page pattern,
 and the current prefetch-optimized helper. It turns the 1,000,000,000-byte
 `enwik9` benchmark into a **125,218,153-byte archive** — **12.522%** of the
-input, or about **1.0017 bits per byte**. On the reference machine (AMD Ryzen 9 5950X, 125 GB RAM) the
-complete pipeline encodes in **444.82 s** and decodes in **394.62 s**,
+input, or about **1.0017 bits per byte**. The complete pipeline encodes in
+**444.82 s** and decodes in **394.62 s**,
 restoring enwik9 byte-exact. The previous plain NEI9 p3d path (`c --no-wrt`)
 remains **125,878,430 bytes** in **422.92 s** encode / **357.74 s** decode.
 An optional fast-max path (`--wrt --splits 4`) produces **125,981,046 bytes**
@@ -75,20 +75,16 @@ separately: the Max path uses the NEI9 wrapper (**285,248 B**) plus the MCM
 0.84 helper (**885,240 B**); the Fast path binary is **1,864,608 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run. *The `N=4 --primer-mb 224` encode tree RSS is from a
-same-build 12-thread/61 GB secondary test host; on the reference machine the
-encode single-process peak was 8.12 GB. Fast-path
+same-build run; the encode single-process peak was 8.12 GB. Fast-path
 rows are full-enwik9 runs of
-`build/compressonium` with external chunk splits: `N` parallel workers,
-`OMP_NUM_THREADS = 32 / N`, total thread budget 32. Max `N>1` uses the
+`build/compressonium` with external chunk splits: `N` parallel workers with the
+thread budget split across them. Max `N>1` uses the
 communicating split payload selected with `--splits N`; the decoder reads `N`
 from the archive. Max `N=2/4/8` use the split-lite page-reset body path
 (CMSL for N=2/8, CMSM for N=4), and `--wrt` uses WRT page-pattern CWR2;
 single-stream `--wrt` emits WRS3 (raw body, 6-byte WRT page pattern, page-reset
 profile with SSE3 blend 8); legacy CMS1-CMS9, CMSA, CWR1, and CWR2 decode are
-preserved. All timings were measured
-on the reference machine:
-AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux
-x86-64.
+preserved.
 
 ## How the max path works
 
@@ -174,7 +170,7 @@ Current `-q12` profile:
 - decode prefetching: two-bit-ahead hash-line prefetch, 60-byte mixer
   second-cache-line prefetch, cached SSE3 base/blend values; encode uses
   two-bit-ahead predicted-path prefetch
-- helper built with `-march=native -fno-stack-protector` for the reference host
+- helper built with `-march=native -fno-stack-protector` for the build host
 - legacy MCM archive types (`kTypeCMQzS2` and earlier) remain decodable
 
 The MCM helper is standalone, deterministic at decode time, and does not use a
@@ -213,9 +209,9 @@ before expansion. Legacy modes 13–15 and 36–39 remain decodable. It is
 intentionally separate from the max path; do not compare its ratio to the
 NEIF path without noting the time budget difference.
 
-## Benchmark environments
+## Host requirements
 
-Minimum host requirements for the reference measurements:
+General build and runtime requirements:
 
 - Linux x86-64. The bundled `cmix_stream` helper requires **AVX2 + FMA** and
   **glibc ≥ 2.34**; rebuild it from `src/third_party/cmixneif/upstream/` on
