@@ -21,7 +21,7 @@ WRT dictionary preprocessing, using Qz-style text contexts, memory level 12,
 SSE3 calibration, page-boundary model resets on the 6-byte WRT page pattern,
 and the current prefetch-optimized helper. It turns the 1,000,000,000-byte
 `enwik9` benchmark into a **125,218,153-byte archive** — **12.522%** of the
-input, or about **1.0017 bits per byte**. On the local reference machine the
+input, or about **1.0017 bits per byte**. On the reference machine (AMD Ryzen 9 5950X, 125 GB RAM) the
 complete pipeline encodes in **444.82 s** and decodes in **394.62 s**,
 restoring enwik9 byte-exact. The previous plain NEI9 p3d path (`c --no-wrt`)
 remains **125,878,430 bytes** in **422.92 s** encode / **357.74 s** decode.
@@ -74,8 +74,9 @@ Compressed size excludes decompressor program files. For anyone adding them
 separately: the Max path uses the NEI9 wrapper (**285,248 B**) plus the MCM
 0.84 helper (**885,240 B**); the Fast path binary is **1,864,608 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
-during the full run. *The `N=4 --primer-mb 224` encode tree RSS is from the
-same-build remote run; local encode single-process peak was 8.12 GB. Fast-path
+during the full run. *The `N=4 --primer-mb 224` encode tree RSS is from a
+same-build 12-thread/61 GB secondary test host; on the reference machine the
+encode single-process peak was 8.12 GB. Fast-path
 rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers,
 `OMP_NUM_THREADS = 32 / N`, total thread budget 32. Max `N>1` uses the
@@ -85,7 +86,7 @@ from the archive. Max `N=2/4/8` use the split-lite page-reset body path
 single-stream `--wrt` emits WRS3 (raw body, 6-byte WRT page pattern, page-reset
 profile with SSE3 blend 8); legacy CMS1-CMS9, CMSA, CWR1, and CWR2 decode are
 preserved. All timings were measured
-locally on the reference machine:
+on the reference machine:
 AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux
 x86-64.
 
