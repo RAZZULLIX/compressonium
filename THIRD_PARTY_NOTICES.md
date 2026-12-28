@@ -44,8 +44,8 @@ copyright notices retained in the source headers.
     `02b4e7d50a39f94d17ab3bf3d49a597a10b1f4a1`, with its `COPYING`).
   - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, statically linked
     x86-64, built with `-march=native -fno-stack-protector`, UPX-packed
-    (880,564 B), SHA-256
-    `a47b5870eb2063b205ca0fd864141d656ee41969ebb7bda180150f3007c3bb43`.
+    (884,416 B), SHA-256
+    `1a58fee0e399eaae5de7e7b7c17da3e63f973fbddaab8cb40e7575b4c1fbb0f4`.
     Corresponding modified source is `src/third_party/mcm/`;
     build recipe: `src/third_party/mcm084/build.sh` (rebuild on another host
     when using a non-matching instruction set). This helper adds the

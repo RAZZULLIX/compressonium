@@ -75,6 +75,9 @@ public:
   ALWAYS_INLINE uint32_t GetExpectedBit() const {
     return expected_code >> kCodeBitShift;
   }
+  ALWAYS_INLINE uint32_t GetExpectedPair() const {
+    return expected_code >> (kCodeBitShift - 1);
+  }
 
   ALWAYS_INLINE size_t getMinMatch() const {
     return kMinMatch;

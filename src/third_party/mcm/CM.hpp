@@ -363,6 +363,9 @@ namespace cm {
     bool qz_v2_ = false;
     bool page_reset_enabled_ = false;
     uint64_t page_pat64_ = 0;
+    uint64_t page_pat_mask_ = ~0ull;
+    uint8_t page_pat_len_ = 8;
+    uint8_t page_pat_bytes_[8] = {'<', '/', 'p', 'a', 'g', 'e', '>', '\n'};
     uint8_t page_nl_reordered_ = 0;
     uint32_t markup_depth_ = 0;
 
@@ -509,6 +512,12 @@ namespace cm {
     void setPageReset(bool v) {
       page_reset_enabled_ = v;
     }
+    bool setPagePattern(const uint8_t* pattern, size_t len) {
+      if (pattern == nullptr || len == 0 || len > 8) return false;
+      for (size_t i = 0; i < len; ++i) page_pat_bytes_[i] = pattern[i];
+      page_pat_len_ = static_cast<uint8_t>(len);
+      return true;
+    }
     void compress_body(Stream* in_stream, Stream* out_stream, uint64_t max_count);
     void compress_body_prime_only();
     void compress_body_continuation(Stream* in_stream, Stream* out_stream, uint64_t max_count);
@@ -650,24 +659,37 @@ namespace cm {
           code <<= 1;
           if (kBits == kBitsPerByte && bits > 1) {
             next_ctx = ctx_state_.Next(cur_ctx, bit);
-            if (kUseSSE && kBitType == kBitTypeNormal) {
-              const size_t cur_len = match_model_.getLength();
-              const size_t next_len = (cur_len > 0 && bit == match_model_.GetExpectedBit()) ? cur_len : 0;
-              const size_t flags = (next_len > 0 ? 1 : 0) | (next_len >= 8 ? 2 : 0) | sse3_word_flag;
-              sse3_.prefetchContext(sse3_base + (flags << 8) + next_ctx);
-            }
-            Prefetch(mixer_base + next_ctx);
+            const size_t cur_len = match_model_.getLength();
+            // R-052d: one-bit lead for the first bit, then two-bit-ahead
+            // prefetch of the known encode path (mixer + SSE3 + hash lines).
             if (bits == kBitsPerByte) {
-              const size_t next_ctx_off = next_ctx + ctx_off;
-              for (size_t i = 0; i < kInputs; ++i) {
-                Prefetch(hash_table_ + (base_contexts[i] ^ next_ctx_off));
+              if (kUseSSE && kBitType == kBitTypeNormal) {
+                const size_t next_len = (cur_len > 0 && bit == match_model_.GetExpectedBit()) ? cur_len : 0;
+                const size_t flags = (next_len > 0 ? 1 : 0) | (next_len >= 8 ? 2 : 0) | sse3_word_flag;
+                sse3_.prefetchContext(sse3_base + (flags << 8) + next_ctx);
               }
+              Prefetch(mixer_base + next_ctx);
+              Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + next_ctx) + sizeof(CMMixer) - 1);
             }
             if (bits > 2) {
               const size_t next2_ctx = ctx_state_.Next(next_ctx, code >> (sizeof(uint32_t) * 8 - 1));
-              const size_t next2_off = next2_ctx + ctx_off;
-              for (size_t i = 0; i < kInputs; ++i) {
-                Prefetch(hash_table_ + (base_contexts[i] ^ next2_off));
+              if (kUseSSE && kBitType == kBitTypeNormal) {
+                const uint32_t ep = (cur_len > 0) ? match_model_.GetExpectedPair() : 0;
+                const size_t b0 = bit;
+                const size_t b1 = code >> (sizeof(uint32_t) * 8 - 1);
+                const size_t next2_len = (cur_len > 0 && b0 == (ep >> 1) && b1 == (ep & 1)) ? cur_len : 0;
+                const size_t flags2 = (next2_len > 0 ? 1 : 0) | (next2_len >= 8 ? 2 : 0) | sse3_word_flag;
+                sse3_.prefetchContext(sse3_base + (flags2 << 8) + next2_ctx);
+              }
+              Prefetch(mixer_base + next2_ctx);
+              Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + next2_ctx) + sizeof(CMMixer) - 1);
+              // Line 0 (state < 64, first nibble) is already prefetched by
+              // GetHashes for this byte; only prefetch nonzero hash lines.
+              if ((next2_ctx >> 6) != 0) {
+                const size_t next2_off = next2_ctx + ctx_off;
+                for (size_t i = 0; i < kInputs; ++i) {
+                  Prefetch(hash_table_ + (base_contexts[i] ^ next2_off));
+                }
               }
             }
           }
@@ -1401,13 +1423,14 @@ namespace cm {
       }
       reorder_.Copy(reorder);
       {
-        static const uint8_t kPagePat[8] = {'<', '/', 'p', 'a', 'g', 'e', '>', '\n'};
         uint64_t pat = 0;
-        for (int i = 0; i < 8; ++i) {
-          pat = (pat << 8) | static_cast<uint64_t>(reorder_[kPagePat[i]]);
+        for (uint8_t i = 0; i < page_pat_len_; ++i) {
+          pat = (pat << 8) | static_cast<uint64_t>(reorder_[page_pat_bytes_[i]]);
         }
         page_pat64_ = pat;
-        page_nl_reordered_ = reorder_['\n'];
+        page_pat_mask_ = (page_pat_len_ >= 8)
+          ? ~0ull : ((1ull << (8 * page_pat_len_)) - 1ull);
+        page_nl_reordered_ = reorder_[page_pat_bytes_[page_pat_len_ - 1]];
       }
       UpdateLearnRates();
     }
@@ -1467,7 +1490,11 @@ namespace cm {
       }
       bracket_.Update(c);
       special_char_model_.Update(c);
-      if (page_reset_enabled_ && c == page_nl_reordered_ && last_bytes_ == page_pat64_) {
+      const bool page_boundary = page_reset_enabled_ &&
+        (page_pat_len_ == 8
+          ? (c == page_nl_reordered_ && last_bytes_ == page_pat64_)
+          : ((last_bytes_ & page_pat_mask_) == page_pat64_));
+      if (page_boundary) {
         word_model_.resetPage();
         interval_model_ = 0;
         interval_model2_ = 0;

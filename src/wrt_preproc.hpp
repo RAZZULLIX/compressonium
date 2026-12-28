@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include "repo_paths.hpp"
 #include "third_party/fx2wrt/preprocessor.h"
+#include "third_party/fx2wrt/dictionary.h"
 #include <zlib.h>
 
 // Reversible WRT/dictionary preprocessing adapted from fx2-cmix-transformer
@@ -65,6 +66,46 @@ static inline vector<uint8_t> wrt_read_stream(FILE* f) {
     }
     return out;
 }
+// Derive the WRT-encoded representation of the literal page boundary
+// "</page>\n" from the pinned fx2wrt dictionary. The word encoder emits
+// dictionary codes and encode_text applies a fixed byte permutation; probing
+// the same encoder keeps the helper pattern synchronized with the dictionary.
+static inline vector<uint8_t> wrt_page_boundary_pattern() {
+    FILE* fin = tmpfile();
+    FILE* fout = tmpfile();
+    if (!fin || !fout) { cerr << "wrt pattern tmpfile failed\n"; exit(1); }
+    const char probe[] = "</page>\n";
+    if (fwrite(probe, 1, sizeof(probe) - 1, fin) != sizeof(probe) - 1) {
+        cerr << "wrt pattern probe write failed\n"; exit(1);
+    }
+    fflush(fin); rewind(fin);
+    FILE* dict = wrt_open_dict();
+    {
+        preprocessor::Dictionary d(dict, true, false);
+        d.Encode(fin, static_cast<int>(sizeof(probe) - 1), fout);
+    }
+    fclose(dict);
+    if (fflush(fout) != 0 || fseek(fout, 0, SEEK_END) != 0) {
+        cerr << "wrt pattern probe seek failed\n"; exit(1);
+    }
+    long n = ftell(fout);
+    if (n <= 0 || n > 8) { cerr << "wrt pattern probe bad length\n"; exit(1); }
+    rewind(fout);
+    vector<uint8_t> pat((size_t)n);
+    if (fread(pat.data(), 1, (size_t)n, fout) != (size_t)n) {
+        cerr << "wrt pattern probe read failed\n"; exit(1);
+    }
+    fclose(fin); fclose(fout);
+    // Same byte permutation as preprocessor::encode_text.
+    for (auto& c : pat) {
+        if (c >= '{' && c < 127) c = static_cast<uint8_t>(c + ('P' - '{'));
+        else if (c >= 'P' && c < 'T') c = static_cast<uint8_t>(c - ('P' - '{'));
+        else if ((c >= ':' && c <= '?') || (c >= 'J' && c <= 'O')) c ^= 0x70;
+        if (c == 'X' || c == '`') c ^= static_cast<uint8_t>('X' ^ '`');
+    }
+    return pat;
+}
+
 static inline void wrt_encode(const vector<uint8_t>& in, vector<uint8_t>& out) {
     FILE* fin = tmpfile();
     FILE* fout = tmpfile();

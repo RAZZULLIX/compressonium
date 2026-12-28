@@ -30,6 +30,7 @@ namespace mcmcomm {
 static constexpr uint8_t kMagicBytes[4] = {0x43u, 0x4Du, 0x53u, 0x31u}; // "CMS1"
 static constexpr uint8_t kMagicBytesTuned[4] = {0x43u, 0x4Du, 0x53u, 0x32u}; // "CMS2"
 static constexpr uint8_t kMagicWFork[4] = {0x43u, 0x4Du, 0x53u, 0x34u}; // "CMS4"
+static constexpr uint8_t kMagicWForkP3[4] = {0x43u, 0x4Du, 0x53u, 0x41u}; // "CMSA"
 static constexpr uint8_t kMagicBytesV2[4] = {0x43u, 0x4Du, 0x53u, 0x35u}; // "CMS5"
 static constexpr uint8_t kMagicBytesTunedQz[4] = {0x43u, 0x4Du, 0x53u, 0x36u}; // "CMS6"
 static constexpr uint8_t kMagicBytesV2Qz[4] = {0x43u, 0x4Du, 0x53u, 0x37u}; // "CMS7"
@@ -85,7 +86,7 @@ static inline bool write_slice(const string& path, const vector<uint8_t>& in, ui
     return f.good();
 }
 
-static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz = false, bool p3 = false, bool lite = false);
+static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz = false, bool p3 = false, bool lite = false, const string& page_pat_file = "");
 
 // Wmax fork codec: T is encoded as a standalone primer archive; after the
 // master decodes T once, it forks three children on the same model state to
@@ -117,7 +118,7 @@ static inline bool encode_wfork(const vector<uint8_t>& in, vector<uint8_t>& payl
         cleanup(); return false;
     }
     string helper = helper_path();
-    if (!run_helper(helper, dir, {"dictgen", "comb.raw", "dict.txt", "hdr.bin"})) { cleanup(); return false; }
+    if (!run_helper(helper, dir, {"dictgen", "comb.raw", "dict.txt", "hdr.bin"}, false, true)) { cleanup(); return false; }
     uint64_t hdr_len = 0;
     if (!file_size(H("hdr.bin"), hdr_len)) { cleanup(); return false; }
     atomic<bool> fok(true);
@@ -128,7 +129,7 @@ static inline bool encode_wfork(const vector<uint8_t>& in, vector<uint8_t>& payl
             string raw = string(segs[i]) + ".raw";
             string filt = string(segs[i]) + ".filtered";
             string hc = "h" + string(segs[i]) + ".bin";
-            if (!run_helper(helper, dir, {"dictfilter", "dict.txt", raw, filt, hc})) fok = false;
+            if (!run_helper(helper, dir, {"dictfilter", "dict.txt", raw, filt, hc}, false, true)) fok = false;
         });
     }
     for (auto& th : fthreads) th.join();
@@ -149,16 +150,16 @@ static inline bool encode_wfork(const vector<uint8_t>& in, vector<uint8_t>& payl
         if (!pf.good()) { cleanup(); return false; }
     }
     // Header and T archives, then fork-encode A0/C1/C2 from the T state.
-    if (!run_helper(helper, dir, {"bodyenc_tuned", "-", "hdr.bin", "hdr.arc"})) { cleanup(); return false; }
+    if (!run_helper(helper, dir, {"bodyenc_tuned", "-", "hdr.bin", "hdr.arc"}, false, true)) { cleanup(); return false; }
     atomic<bool> eok(true);
     thread tT([&] {
-        if (!run_helper(helper, dir, {"bodyenc_tuned", "hdr.bin", "T.filtered", "T.arc"})) eok = false;
+        if (!run_helper(helper, dir, {"bodyenc_tuned", "hdr.bin", "T.filtered", "T.arc"}, false, true)) eok = false;
     });
     thread tF([&] {
         if (!run_helper(helper, dir, {"bodyenc_tuned_fork", "prime_T.bin", "3",
                                        "A0.filtered", "A0.arc",
                                        "C1.filtered", "C1.arc",
-                                       "C2.filtered", "C2.arc"})) eok = false;
+                                       "C2.filtered", "C2.arc"}, false, true)) eok = false;
     });
     tT.join(); tF.join();
     if (!eok) { cleanup(); return false; }
@@ -172,7 +173,7 @@ static inline bool encode_wfork(const vector<uint8_t>& in, vector<uint8_t>& payl
             !file_size(H(string(child[i]) + ".arc"), arc_lens[i])) { cleanup(); return false; }
     }
     payload.clear();
-    for (int i = 0; i < 4; ++i) payload.push_back(kMagicWFork[i]);
+    for (int i = 0; i < 4; ++i) payload.push_back(kMagicWForkP3[i]);
     put_u32(payload, 3);
     put_u64(payload, a0_len);
     put_u64(payload, W);
@@ -203,7 +204,7 @@ static inline bool encode_wfork(const vector<uint8_t>& in, vector<uint8_t>& payl
     return true;
 }
 
-static inline bool decode_wfork(const vector<uint8_t>& payload, vector<uint8_t>& out) {
+static inline bool decode_wfork(const vector<uint8_t>& payload, vector<uint8_t>& out, bool p3) {
     size_t p = 4;
     uint32_t splits = 0;
     if (!get_u32(payload, p, splits) || splits != 3) return false;
@@ -249,7 +250,7 @@ static inline bool decode_wfork(const vector<uint8_t>& payload, vector<uint8_t>&
         if (!write_blob(string(child[i]) + ".arc", arc_lens[i])) { cleanup(); return false; }
     }
     if (p != payload.size()) { cleanup(); return false; }
-    if (!run_helper(helper, dir, {"bodydec_tuned", "-", "-", "0", "hdr.arc", "hdr.bin", to_string(hdr_len)})) {
+    if (!run_helper(helper, dir, {"bodydec_tuned", "-", "-", "0", "hdr.arc", "hdr.bin", to_string(hdr_len)}, false, p3)) {
         cleanup(); return false;
     }
     // Master decodes T, then forks A0/C1/C2 children on the post-T model state.
@@ -258,7 +259,7 @@ static inline bool decode_wfork(const vector<uint8_t>& payload, vector<uint8_t>&
                             "A0.arc", "A0.filtered", to_string(filt_lens[0]),
                             "C1.arc", "C1.filtered", to_string(filt_lens[1]),
                             "C2.arc", "C2.filtered", to_string(filt_lens[2])};
-    if (!run_helper(helper, dir, fargs)) { cleanup(); return false; }
+    if (!run_helper(helper, dir, fargs, false, p3)) { cleanup(); return false; }
     // Unfilter all four parts in parallel.
     atomic<bool> uok(true);
     vector<thread> th;
@@ -289,11 +290,12 @@ static inline bool decode_wfork(const vector<uint8_t>& payload, vector<uint8_t>&
     return true;
 }
 
-static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz, bool p3, bool lite) {
+static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz, bool p3, bool lite, const string& page_pat_file) {
     string cmd = "cd \"" + dir + "\" && GLIBC_TUNABLES=glibc.malloc.hugetlb=1 ";
     if (qz || p3 || lite) cmd += "MCM_BODY_QZ=1 ";
     if (p3) cmd += "MCM_BODY_P3=1 ";
     if (lite) cmd += "MCM_BODY_SPLIT_LITE=1 ";
+    if (!page_pat_file.empty()) cmd += "MCM_PAGE_PATTERN_FILE=\"" + page_pat_file + "\" ";
     cmd += "\"" + helper + "\"";
     for (const auto& a : args) cmd += " \"" + a + "\"";
     cmd += " >/dev/null 2>&1";
@@ -489,6 +491,7 @@ static inline bool is_comm_payload(const vector<uint8_t>& payload) {
             memcmp(payload.data(), kMagicBytesTunedQz, 4) == 0 ||
             memcmp(payload.data(), kMagicBytesTunedQzP3, 4) == 0 ||
             memcmp(payload.data(), kMagicWFork, 4) == 0 ||
+            memcmp(payload.data(), kMagicWForkP3, 4) == 0 ||
             memcmp(payload.data(), kMagicBytesV2, 4) == 0 ||
             memcmp(payload.data(), kMagicBytesV2Qz, 4) == 0 ||
             memcmp(payload.data(), kMagicBytesV2QzP3, 4) == 0 ||
@@ -497,8 +500,11 @@ static inline bool is_comm_payload(const vector<uint8_t>& payload) {
 }
 
 static inline bool decode_comm(const vector<uint8_t>& payload, vector<uint8_t>& out) {
-    if (payload.size() >= 8 && memcmp(payload.data(), kMagicWFork, 4) == 0) {
-        return decode_wfork(payload, out);
+    if (payload.size() >= 8 &&
+        (memcmp(payload.data(), kMagicWFork, 4) == 0 ||
+         memcmp(payload.data(), kMagicWForkP3, 4) == 0)) {
+        const bool p3 = memcmp(payload.data(), kMagicWForkP3, 4) == 0;
+        return decode_wfork(payload, out, p3);
     }
     if (payload.size() >= 8 && memcmp(payload.data(), kMagicBytesV2, 4) == 0) {
         return decode_comm4(payload, out, false, false);
@@ -896,12 +902,14 @@ static inline bool decode_comm4(const vector<uint8_t>& payload, vector<uint8_t>&
 static constexpr uint8_t kMagicWRS1[4] = {0x57u, 0x52u, 0x53u, 0x31u}; // "WRS1"
 static constexpr uint8_t kMagicWRS2[4] = {0x57u, 0x52u, 0x53u, 0x32u}; // "WRS2"
 static constexpr uint8_t kMagicCWR1[4] = {0x43u, 0x57u, 0x52u, 0x31u}; // "CWR1"
+static constexpr uint8_t kMagicCWR2[4] = {0x43u, 0x57u, 0x52u, 0x32u}; // "CWR2"
 
 static inline bool is_wrt_payload(const vector<uint8_t>& payload) {
     return payload.size() >= 16 &&
            (memcmp(payload.data(), kMagicWRS1, 4) == 0 ||
             memcmp(payload.data(), kMagicWRS2, 4) == 0 ||
-            memcmp(payload.data(), kMagicCWR1, 4) == 0);
+            memcmp(payload.data(), kMagicCWR1, 4) == 0 ||
+            memcmp(payload.data(), kMagicCWR2, 4) == 0);
 }
 
 static inline bool encode_wrt_single(const vector<uint8_t>& stream, vector<uint8_t>& payload) {
@@ -952,7 +960,8 @@ static inline bool decode_wrt_single(const vector<uint8_t>& payload, vector<uint
 }
 
 static inline bool encode_comm_raw(const vector<uint8_t>& in, vector<uint8_t>& payload,
-                                   uint32_t splits, int64_t primer_mb) {
+                                   uint32_t splits, int64_t primer_mb,
+                                   const vector<uint8_t>& page_pat = {}) {
     if (splits < 2 || primer_mb == 0) return false;
     const uint64_t L = (uint64_t)in.size();
     if (L < 1024 * 1024) return false;
@@ -987,6 +996,11 @@ static inline bool encode_comm_raw(const vector<uint8_t>& in, vector<uint8_t>& p
     };
     auto H = [&](const string& f) { return dir + "/" + f; };
     string helper = helper_path();
+    string page_pat_file;
+    if (!page_pat.empty()) {
+        page_pat_file = H("wrt_page_pat.bin");
+        if (!write_slice(page_pat_file, page_pat, 0, page_pat.size())) { cleanup(); return false; }
+    }
 
     uint64_t t_off = a0_len;
     if (!write_slice(H("T.raw"), in, t_off, W)) { cleanup(); return false; }
@@ -1003,12 +1017,12 @@ static inline bool encode_comm_raw(const vector<uint8_t>& in, vector<uint8_t>& p
     vector<uint64_t> body_arc_len(splits, 0);
     vector<thread> threads;
     threads.emplace_back([&] {
-        if (!run_helper(helper, dir, {"bodyenc", "-", "body0.raw", "a0.arc"})) { ok = false; return; }
+        if (!run_helper(helper, dir, {"bodyenc", "-", "body0.raw", "a0.arc"}, false, true, false, page_pat_file)) { ok = false; return; }
         if (!file_size(H("a0.arc"), body_arc_len[0])) ok = false;
     });
     for (uint32_t i = 1; i < splits; ++i) {
         threads.emplace_back([&, i] {
-            if (!run_helper(helper, dir, {"bodyenc", "T.raw", "c" + to_string(i) + ".raw", "a" + to_string(i) + ".arc"})) { ok = false; return; }
+            if (!run_helper(helper, dir, {"bodyenc", "T.raw", "c" + to_string(i) + ".raw", "a" + to_string(i) + ".arc"}, false, true, false, page_pat_file)) { ok = false; return; }
             if (!file_size(H("a" + to_string(i) + ".arc"), body_arc_len[i])) ok = false;
         });
     }
@@ -1019,7 +1033,7 @@ static inline bool encode_comm_raw(const vector<uint8_t>& in, vector<uint8_t>& p
     for (auto x : body_arc_len) total += x;
     payload.clear();
     payload.reserve((size_t)total);
-    for (int i = 0; i < 4; ++i) payload.push_back(kMagicCWR1[i]);
+    for (int i = 0; i < 4; ++i) payload.push_back(kMagicCWR2[i]);
     put_u32(payload, splits);
     put_u64(payload, a0_len);
     put_u64(payload, W);
@@ -1034,8 +1048,13 @@ static inline bool encode_comm_raw(const vector<uint8_t>& in, vector<uint8_t>& p
     return true;
 }
 
-static inline bool decode_comm_raw(const vector<uint8_t>& payload, vector<uint8_t>& out) {
-    if (payload.size() < 16 || memcmp(payload.data(), kMagicCWR1, 4) != 0) return false;
+static inline bool decode_comm_raw(const vector<uint8_t>& payload, vector<uint8_t>& out,
+                                   const vector<uint8_t>& page_pat = {}) {
+    if (payload.size() < 16 ||
+        (memcmp(payload.data(), kMagicCWR1, 4) != 0 &&
+         memcmp(payload.data(), kMagicCWR2, 4) != 0)) return false;
+    const bool p3 = memcmp(payload.data(), kMagicCWR2, 4) == 0;
+    if (p3 && page_pat.empty()) return false;
     size_t p = 4;
     uint32_t splits = 0;
     if (!get_u32(payload, p, splits) || splits < 2 || splits > mcm084p::kMaxSplits) return false;
@@ -1067,6 +1086,11 @@ static inline bool decode_comm_raw(const vector<uint8_t>& payload, vector<uint8_
     };
     auto H = [&](const string& f) { return dir + "/" + f; };
     string helper = helper_path();
+    string page_pat_file;
+    if (p3) {
+        page_pat_file = H("wrt_page_pat.bin");
+        if (!write_slice(page_pat_file, page_pat, 0, page_pat.size())) { cleanup(); return false; }
+    }
     size_t off = p;
     for (uint32_t i = 0; i < splits; ++i) {
         vector<uint8_t> a(payload.begin() + off, payload.begin() + off + (size_t)body_arc_len[i]);
@@ -1076,11 +1100,11 @@ static inline bool decode_comm_raw(const vector<uint8_t>& payload, vector<uint8_
     atomic<bool> ok(true);
     vector<thread> threads;
     threads.emplace_back([&] {
-        if (!run_helper(helper, dir, {"bodydec", "-", "-", "0", "a0.arc", "r0.raw", to_string(W + a0_len)})) ok = false;
+        if (!run_helper(helper, dir, {"bodydec", "-", "-", "0", "a0.arc", "r0.raw", to_string(W + a0_len)}, false, p3, false, page_pat_file)) ok = false;
     });
     for (uint32_t i = 1; i < splits; ++i) {
         threads.emplace_back([&, i] {
-            if (!run_helper(helper, dir, {"bodydec", "-", "a0.arc", to_string(W), "a" + to_string(i) + ".arc", "r" + to_string(i) + ".raw", to_string(c_lens[i - 1])})) ok = false;
+            if (!run_helper(helper, dir, {"bodydec", "-", "a0.arc", to_string(W), "a" + to_string(i) + ".arc", "r" + to_string(i) + ".raw", to_string(c_lens[i - 1])}, false, p3, false, page_pat_file)) ok = false;
         });
     }
     for (auto& t : threads) t.join();
@@ -1102,11 +1126,13 @@ static inline bool decode_comm_raw(const vector<uint8_t>& payload, vector<uint8_
     return out.size() == L;
 }
 
-static inline bool decode_wrt_payload(const vector<uint8_t>& payload, vector<uint8_t>& out) {
+static inline bool decode_wrt_payload(const vector<uint8_t>& payload, vector<uint8_t>& out,
+                                      const vector<uint8_t>& page_pat = {}) {
     if (payload.size() < 16) return false;
     if (memcmp(payload.data(), kMagicWRS1, 4) == 0 ||
         memcmp(payload.data(), kMagicWRS2, 4) == 0) return decode_wrt_single(payload, out);
-    if (memcmp(payload.data(), kMagicCWR1, 4) == 0) return decode_comm_raw(payload, out);
+    if (memcmp(payload.data(), kMagicCWR1, 4) == 0 ||
+        memcmp(payload.data(), kMagicCWR2, 4) == 0) return decode_comm_raw(payload, out, page_pat);
     return false;
 }
 

@@ -123,7 +123,8 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
         if (splits == 1) {
             wrt_ok = mcmcomm::encode_wrt_single(wcomb, payload);
         } else if (primer_mb != 0) {
-            wrt_ok = mcmcomm::encode_comm_raw(wcomb, payload, splits, primer_mb);
+            vector<uint8_t> page_pat = wrt_page_boundary_pattern();
+            wrt_ok = mcmcomm::encode_comm_raw(wcomb, payload, splits, primer_mb, page_pat);
         }
         if (!wrt_ok) {
             cerr << "WRT compression failed (split count=" << splits << ")\n";
@@ -185,7 +186,8 @@ static bool decode_neif(const string& input, const string& output) {
     vector<uint8_t> comb;
     bool wrt_stream = false;
     if (mcmcomm::is_wrt_payload(payload)) {
-        if (!mcmcomm::decode_wrt_payload(payload, comb)) { cerr << "WRT payload decode failed\n"; return false; }
+        vector<uint8_t> page_pat = wrt_page_boundary_pattern();
+        if (!mcmcomm::decode_wrt_payload(payload, comb, page_pat)) { cerr << "WRT payload decode failed\n"; return false; }
         wrt_stream = true;
     } else if (mcmcomm::is_comm_payload(payload)) {
         if (!mcmcomm::decode_comm(payload, comb)) { cerr << "communicating split decode failed\n"; return false; }

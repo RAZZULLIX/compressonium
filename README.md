@@ -5,7 +5,7 @@
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/enwik9-125%2C878%2C430%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/max%20path-447.36%20s%20encode%20%2F%20364.72%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
+  <img src="https://img.shields.io/badge/max%20path-422.92%20s%20encode%20%2F%20357.74%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
 </p>
 
 # Compressonium
@@ -21,8 +21,10 @@ text contexts, memory level 12, SSE3 calibration, page-boundary model resets,
 and the current prefetch-optimized helper. It turns the 1,000,000,000-byte
 `enwik9` benchmark into a **125,878,430-byte archive** — **12.588%** of the
 input, or about **1.0070 bits per byte**. On the local reference machine the
-complete pipeline encodes in **447.36 s** and decodes in **364.72 s**,
-restoring enwik9 byte-exact.
+complete pipeline encodes in **422.92 s** and decodes in **357.74 s**,
+restoring enwik9 byte-exact. An optional fast-max path (`--wrt --splits 4`)
+produces **125,981,046 bytes** in **311.62 s** encode / **251.21 s** decode
+(+0.0815% size for ~27% faster encode and decode), also exact.
 
 The fast path spans **157,523,626 bytes** (19.98 s encode / 5.57 s decode, one
 chunk) down to **172,911,522 bytes** (13.25 s / 4.12 s, eight parallel chunks)
@@ -52,7 +54,8 @@ byte-exact: SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default** | **125,878,430 B** | **447.36 s** | **354.12 s** | **10.50 / 8.42 GB** |
+| **Max — `N=1` default** | **125,878,430 B** | **422.92 s** | **357.74 s** | **10.50 / 8.42 GB** |
+| Max — `N=4` + `--wrt` (fast max) | 125,981,046 B | 311.62 s | 251.21 s | 34.32 / 30.71 GB |
 | Max — `N=4` (`--splits 4`) | 126,801,248 B | 317.22 s | 231.98 s | 55.08 / 36.49 GB |
 | Max — `N=8` (`--splits 8`) | 127,308,035 B | 350.48 s | 275.97 s | 62.89 / 58.25 GB |
 | Max — `N=2` (`--splits 2`) | 127,316,599 B | 285.19 s | 209.13 s | 16.79 / 14.75 GB |
@@ -62,16 +65,17 @@ byte-exact: SHA-256
 | Fast — `N=8` | 172,911,522 B | 13.25 s | 4.12 s | 5.53 / 4.79 GB |
 
 Compressed size excludes decompressor program files. For anyone adding them
-separately: the Max path uses the NEI9 wrapper (**283,704 B**) plus the MCM
-0.84 helper (**880,564 B**); the Fast path binary is **1,860,072 B**.
+separately: the Max path uses the NEI9 wrapper (**285,972 B**) plus the MCM
+0.84 helper (**884,416 B**); the Fast path binary is **1,864,608 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run. Fast-path rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers,
 `OMP_NUM_THREADS = 32 / N`, total thread budget 32. Max `N>1` uses the
 communicating split payload selected with `--splits N`; the decoder reads `N`
 from the archive. Max `N=2/4/8` use the split-lite page-reset body path
-(CMSL for N=2/8, CMSM for N=4; legacy CMS1-CMS9 decode preserved). All
-timings were measured locally on the reference machine:
+(CMSL for N=2/8, CMSM for N=4), and `--wrt` uses WRT page-pattern CWR2;
+legacy CMS1-CMS9 and CWR1 decode are preserved. All timings were measured
+locally on the reference machine:
 AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux
 x86-64.
 
@@ -156,8 +160,9 @@ Current `-q12` profile:
   through the dictionary filter, and each page boundary resets the word,
   interval, match, QzInd1, Ind0, and recent-byte contexts; QzInd1 slots are
   tracked with a dirty list for an O(1)-amortized clear
-- decode/encode prefetching: two next-bit branches prefetched ahead, 60-byte
-  mixer second-cache-line prefetch, cached SSE3 base/blend values
+- decode prefetching: two-bit-ahead hash-line prefetch, 60-byte mixer
+  second-cache-line prefetch, cached SSE3 base/blend values; encode uses
+  two-bit-ahead predicted-path prefetch
 - helper built with `-march=native -fno-stack-protector` for the reference host
 - legacy MCM archive types (`kTypeCMQzS2` and earlier) remain decodable
 
@@ -240,6 +245,7 @@ g++ -O3 -std=c++17 -pthread -Isrc scripts/split_stream.cpp -o build/split_stream
 
 # Optional encoder split count; decoder reads N from the archive
 ./build/compressonium.neif c --splits 4 /path/to/enwik9 archive-4.neif
+./build/compressonium.neif c --splits 4 --wrt /path/to/enwik9 archive-4-wrt.neif
 ./build/compressonium.neif d archive-4.neif restored.enwik9
 
 # Optional explicit communicating-split primer
@@ -336,8 +342,10 @@ here.
 ## Status
 
 Current version: **NEI9 page-reset (p3d)** — max archive **125,878,430 B**,
-full encode **447.36 s**, full decode **364.72 s**; fast mode 40 archive
-**157,523,626 B**, encode **19.98 s**, decode **5.57 s**; exact enwik9 SHA-256.
+full encode **422.92 s**, full decode **357.74 s**; optional fast-max
+`--wrt --splits 4` archive **125,981,046 B**, encode **311.62 s**, decode
+**251.21 s**; fast mode 40 archive **157,523,626 B**, encode **19.98 s**,
+decode **5.57 s**; exact enwik9 SHA-256.
 The open research target is **≤110 MB compressed enwik9 with ≤600 s
 decompression**; closing the remaining gap requires a materially stronger model
 or backend. See `research/` for the complete experiment trail.

@@ -202,6 +202,22 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
     cm->qz_v2_ = false;
     cm->setPageReset(true);
   }
+  if (p3) {
+    if (const char* pf = getenv("MCM_PAGE_PATTERN_FILE")) {
+      if (*pf) {
+        std::ifstream f(pf, std::ios::binary);
+        std::vector<uint8_t> pat((std::istreambuf_iterator<char>(f)), {});
+        if (!f.good() && !f.eof()) {
+          std::cerr << "invalid page pattern file: " << pf << std::endl;
+          return nullptr;
+        }
+        if (pat.empty() || pat.size() > 8 || !cm->setPagePattern(pat.data(), pat.size())) {
+          std::cerr << "invalid page pattern length: " << pat.size() << std::endl;
+          return nullptr;
+        }
+      }
+    }
+  }
   return cm;
 }
 
