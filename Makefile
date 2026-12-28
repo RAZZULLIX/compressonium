@@ -15,6 +15,7 @@ BUILD := build
 BIN := $(BUILD)/compressonium
 MAXBIN := $(BUILD)/compressonium.max
 NEIFBIN := $(BUILD)/compressonium.neif
+LEGACYBIN := $(BUILD)/check_legacy_fixtures
 LIBBSC := src/third_party/libbsc
 LIBSAIS := $(LIBBSC)/bwt/libsais
 MCM := src/third_party/mcm
@@ -47,7 +48,7 @@ FX2WRT_OBJS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(FX2WRT_SRCS))
 CPPFLAGS_LIBBSC := -I$(LIBBSC) -I$(LIBSAIS) -fopenmp -DLIBBSC_OPENMP_SUPPORT -DLIBSAIS_OPENMP
 CFLAGS_LIBBSC := -I$(LIBBSC)/platform -I$(LIBSAIS) -fopenmp -DLIBSAIS_OPENMP
 
-.PHONY: all max neif clean test
+.PHONY: all max neif clean test test-legacy
 
 all: $(BIN)
 
@@ -101,6 +102,13 @@ $(BUILD):
 
 clean:
 	rm -rf $(BUILD)
+
+$(LEGACYBIN): tests/check_legacy_fixtures.cpp tests/legacy_fixtures.hpp src/mcm_comm.hpp src/mcm084_par.hpp src/wrt_preproc.hpp src/repo_paths.hpp $(FX2WRT_OBJS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) -Isrc -I$(FX2WRT) tests/check_legacy_fixtures.cpp $(FX2WRT_OBJS) -o $@ -lpthread -lz
+
+test-legacy: $(LEGACYBIN)
+	@test -x src/third_party/mcm084/mcm-text || (echo "build src/third_party/mcm084/mcm-text first (bash src/third_party/mcm084/build.sh)"; exit 1)
+	@COMPRESSONIUM_MCM084=$$(realpath src/third_party/mcm084/mcm-text) $(LEGACYBIN)
 
 test: $(BIN)
 	@echo "Round-trip smoke test on generated 256KiB text sample:"

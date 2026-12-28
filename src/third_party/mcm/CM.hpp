@@ -362,6 +362,7 @@ namespace cm {
     bool qz_text_ext_ = false;
     bool qz_v2_ = false;
     bool page_reset_enabled_ = false;
+    uint32_t page_reset_mask_ = 0x7Fu;
     uint64_t page_pat64_ = 0;
     uint64_t page_pat_mask_ = ~0ull;
     uint8_t page_pat_len_ = 8;
@@ -511,6 +512,9 @@ namespace cm {
     }
     void setPageReset(bool v) {
       page_reset_enabled_ = v;
+    }
+    void setPageResetMask(uint32_t mask) {
+      page_reset_mask_ = mask & 0x7Fu;
     }
     bool setPagePattern(const uint8_t* pattern, size_t len) {
       if (pattern == nullptr || len == 0 || len > 8) return false;
@@ -1437,7 +1441,7 @@ namespace cm {
 
     ALWAYS_INLINE void qz_ind1_update(uint32_t idx, uint8_t c) {
       uint16_t& slot = qz_ind1_[idx];
-      if (page_reset_enabled_ && slot == 0 && c != 0) {
+      if (page_reset_enabled_ && (page_reset_mask_ & 8u) && slot == 0 && c != 0) {
         if (qz_dirty_count_ >= 65536) {
           memset(qz_ind1_, 0, sizeof(qz_ind1_));
           qz_dirty_count_ = 0;
@@ -1452,6 +1456,30 @@ namespace cm {
         qz_ind1_[qz_dirty_[i]] = 0;
       }
       qz_dirty_count_ = 0;
+    }
+
+    ALWAYS_INLINE void applyPageReset() {
+      const uint32_t mask = page_reset_mask_;
+      if (mask & 1u) word_model_.resetPage();
+      if (mask & 2u) {
+        interval_model_ = 0;
+        interval_model2_ = 0;
+        small_interval_model_ = 0;
+      }
+      if (mask & 64u) qz_ctx_valid_ = false;
+      if (mask & 4u) {
+        match_model_.resetMatch();
+        miss_len_ = 0;
+      }
+      if (mask & 8u) {
+        qz_ind1_clear();
+        qz_ctx_valid_ = false;
+      }
+      if (mask & 16u) memset(ind0_, 0, sizeof(ind0_));
+      if (mask & 32u) {
+        last_bytes_ = 0;
+        qz_ctx_valid_ = false;
+      }
     }
 
     void update(uint32_t c) {
@@ -1490,23 +1518,8 @@ namespace cm {
       }
       bracket_.Update(c);
       special_char_model_.Update(c);
-      const bool page_boundary = page_reset_enabled_ &&
-        (page_pat_len_ == 8
-          ? (c == page_nl_reordered_ && last_bytes_ == page_pat64_)
-          : ((last_bytes_ & page_pat_mask_) == page_pat64_));
-      if (page_boundary) {
-        word_model_.resetPage();
-        interval_model_ = 0;
-        interval_model2_ = 0;
-        small_interval_model_ = 0;
-        qz_ctx_valid_ = false;
-        match_model_.resetMatch();
-        miss_len_ = 0;
-        qz_ind1_clear();
-        qz_ctx_valid_ = false;
-        memset(ind0_, 0, sizeof(ind0_));
-        last_bytes_ = 0;
-        qz_ctx_valid_ = false;
+      if (page_reset_enabled_ && ((last_bytes_ & page_pat_mask_) == page_pat64_)) {
+        applyPageReset();
       }
     }
 

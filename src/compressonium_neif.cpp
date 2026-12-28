@@ -120,10 +120,10 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
         vector<uint8_t> wcomb;
         wrt_encode(comb, wcomb);
         bool wrt_ok = false;
+        vector<uint8_t> page_pat = wrt_page_boundary_pattern();
         if (splits == 1) {
-            wrt_ok = mcmcomm::encode_wrt_single(wcomb, payload);
+            wrt_ok = mcmcomm::encode_wrt_single(wcomb, payload, true, page_pat);
         } else if (primer_mb != 0) {
-            vector<uint8_t> page_pat = wrt_page_boundary_pattern();
             wrt_ok = mcmcomm::encode_comm_raw(wcomb, payload, splits, primer_mb, page_pat);
         }
         if (!wrt_ok) {
@@ -339,8 +339,10 @@ int main(int argc, char** argv) {
     bool splits_cli = false;
     bool primer_cli = false;
     bool wrt_cli = false;
+    bool wrt_env = false;
     bool use_wrt = false;
     if (const char* w = getenv("COMPRESSONIUM_WRT")) {
+        wrt_env = true;
         if (*w && strcmp(w, "0") != 0) use_wrt = true;
     }
     for (int i = 1; i < argc; ++i) {
@@ -391,6 +393,9 @@ int main(int argc, char** argv) {
             pos.push_back(a);
         }
     }
+    // WRS3 single-stream WRT CWR2 is the default ratio-first N=1 max path.
+    // --no-wrt or COMPRESSONIUM_WRT=0 restores the plain NEI9 p3d default.
+    if (!wrt_cli && !wrt_env && splits == 1) use_wrt = true;
     if (!pos.empty() && (pos[0] == "comb-c" || pos[0] == "comb-d")) {
         if (pos[0] == "comb-c" && pos.size() == 4) {
             char* end = nullptr;
@@ -405,7 +410,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (pos.size() != 3) {
-        cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] [--wrt] in out | d in out\n";
+        cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] [--wrt|--no-wrt] in out | d in out\n"
+                "       (single-stream c defaults to WRS3; --no-wrt selects NEI9 p3d)\n";
         return 2;
     }
     const string& cmd = pos[0];

@@ -53,6 +53,25 @@ static inline bool mcm_env_flag(const char* name) {
   return e && e[0] && e[0] != '0';
 }
 
+static inline bool mcm_env_bool_override(const char* name, bool& out) {
+  const char* e = getenv(name);
+  if (!e || !*e) return false;
+  if (!strcmp(e, "0") || !strcmp(e, "false") || !strcmp(e, "off")) out = false;
+  else if (!strcmp(e, "1") || !strcmp(e, "true") || !strcmp(e, "on")) out = true;
+  else return false;
+  return true;
+}
+
+static inline bool mcm_env_u32(const char* name, uint32_t& out) {
+  const char* e = getenv(name);
+  if (!e || !*e) return false;
+  char* end = nullptr;
+  unsigned long v = strtoul(e, &end, 0);
+  if (!end || end == e || *end != '\0' || v > 0xFFFFFFFFul) return false;
+  out = static_cast<uint32_t>(v);
+  return true;
+}
+
 static inline bool mcm_read_file(const char* path, std::vector<uint8_t>& out) {
   std::ifstream f(path, std::ios::binary);
   if (!f) return false;
@@ -184,6 +203,7 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
   cm->setPrimeBytes(prime);
   const bool lite = mcm_env_flag("MCM_BODY_SPLIT_LITE");
   if (lite) { tuned = false; qz = true; }
+  mcm_env_bool_override("MCM_BODY_TUNED", tuned);
   cm->setBodyTuned(tuned);
   const bool p3 = mcm_env_flag("MCM_BODY_P3");
   if (const char* e = getenv("MCM_BODY_QZ")) {
@@ -202,6 +222,14 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
     cm->qz_v2_ = false;
     cm->setPageReset(true);
   }
+  mcm_env_bool_override("MCM_BODY_QZ_V2", cm->qz_v2_);
+  mcm_env_bool_override("MCM_BODY_PAGE_RESET", cm->page_reset_enabled_);
+  uint32_t ui = 0;
+  if (mcm_env_u32("MCM_BODY_SSE3_BLEND", ui)) {
+    if (ui > 32) ui = 32;
+    cm->sse3_blend_ = ui;
+  }
+  if (mcm_env_u32("MCM_P3_RESET_MASK", ui)) cm->setPageResetMask(ui);
   if (p3) {
     if (const char* pf = getenv("MCM_PAGE_PATTERN_FILE")) {
       if (*pf) {
@@ -209,10 +237,12 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
         std::vector<uint8_t> pat((std::istreambuf_iterator<char>(f)), {});
         if (!f.good() && !f.eof()) {
           std::cerr << "invalid page pattern file: " << pf << std::endl;
+          delete cm;
           return nullptr;
         }
         if (pat.empty() || pat.size() > 8 || !cm->setPagePattern(pat.data(), pat.size())) {
           std::cerr << "invalid page pattern length: " << pat.size() << std::endl;
+          delete cm;
           return nullptr;
         }
       }
@@ -232,6 +262,7 @@ static inline int mcm_bodyenc(const char* prime_path, const char* input, const c
   MCMFileReadStream in(fi);
   MCMFileWriteStream out(fo);
   cm::CM<13, true>* cm = mcm_make_body_cm(prime, tuned, qz);
+  if (!cm) { fclose(fi); fclose(fo); return 1; }
   cm->compress_body(&in, &out, UINT64_MAX);
   delete cm;
   fclose(fi);
@@ -257,6 +288,7 @@ static inline int mcm_bodydec(const char* prime_path, const char* prev_path, uin
   MCMFileReadStream in(fi);
   MCMFileWriteStream out(fo);
   cm::CM<13, true>* cm = mcm_make_body_cm(prime, tuned, qz);
+  if (!cm) { delete pstream; if (fp) fclose(fp); fclose(fi); fclose(fo); return 1; }
   cm->decompress_body(pstream, prefix_count, &in, &out, out_count);
   delete cm;
   delete pstream;

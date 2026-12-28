@@ -44,8 +44,8 @@ copyright notices retained in the source headers.
     `02b4e7d50a39f94d17ab3bf3d49a597a10b1f4a1`, with its `COPYING`).
   - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, statically linked
     x86-64, built with `-march=native -fno-stack-protector`, UPX-packed
-    (884,416 B), SHA-256
-    `1a58fee0e399eaae5de7e7b7c17da3e63f973fbddaab8cb40e7575b4c1fbb0f4`.
+    (885,240 B), SHA-256
+    `bd07ea3fe7c7dfb95a9459bc7162bf28f708fb0e165cb4c4220d0f3f08ee7465`.
     Corresponding modified source is `src/third_party/mcm/`;
     build recipe: `src/third_party/mcm084/build.sh` (rebuild on another host
     when using a non-matching instruction set). This helper adds the
@@ -53,7 +53,8 @@ copyright notices retained in the source headers.
     (`mcm_extra.hpp` in the source tree), the Qz v2 text profile, the cache/TLB
     alignment buffer tweaks, the current prefetch/SSE3 speed patches, and the
     page-boundary reset profile (`kTypeCMQzS3`, dirty-list QzInd1 clear and
-    literal `</page>\n` dictionary bypass).
+    literal `</page>\n` dictionary bypass), plus the WRS3/page-pattern helper
+    modes and reset-scan hardening used by single-stream `--wrt` (CWR2).
 - Compressonium modifications in `src/third_party/mcm/`:
   - `BracketModel.hpp` — FLZ-inspired tabular line/column/above-byte context,
     gated to tabular lines.

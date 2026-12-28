@@ -16,8 +16,10 @@ enwik9 byte-exact (SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default (NEI9 p3d)** | **125,878,430 B** | **422.92 s** | **357.74 s** | **10.50 / 8.42 GB** |
+| **Max — `N=1` default (WRS3 CWR2)** | **125,218,153 B** | **444.82 s** | **394.62 s** | **10.68 / 8.22 GB** |
+| Max — `N=1` (`--no-wrt`, NEI9 p3d) | 125,878,430 B | 422.92 s | 357.74 s | 10.50 / 8.42 GB |
 | Max — `N=4` + `--wrt` (fast max) | 125,981,046 B | 311.62 s | 251.21 s | 34.32 / 30.71 GB |
+| Max — `N=4` + `--wrt --primer-mb 224` | 125,665,957 B | 360.49 s | 305.83 s | 34.82* / 30.87 GB |
 | Max — `N=4` (`--splits 4`) | 126,801,248 B | 314.18 s | 234.94 s | 57.76 / 38.29 GB |
 | Max — `N=8` (`--splits 8`) | 127,308,035 B | 344.81 s | 283.58 s | 65.89 / 61.02 GB |
 | Max — `N=2` (`--splits 2`) | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
@@ -56,11 +58,11 @@ enwik9 byte-exact (SHA-256
 
 ## Program sizes (decompressor-side assets)
 
-- Max wrapper: `build/compressonium.neif` — **285,972 B**
-- MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **884,416 B**
+- Max wrapper: `build/compressonium.neif` — **285,248 B**
+- MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **885,240 B**
 - Fast binary: `build/compressonium` — **1,864,608 B**
 
-Note: the page-reset profile is used by the default `N=1` path (`kTypeCMQzS3`), the split-lite communicating body path (`CMSL`/`CMSM` for `N=2/4/8`), and the optional `--wrt --splits 4` fast-max path (`CWR2`). Split-lite uses `body_tuned=false`, `qz_v2=false`, `sse3_blend=8`, page reset, and dictionary page bypass; CWR2 derives the 6-byte WRT page-boundary pattern from the pinned fx2 dictionary. Legacy `CMS1`–`CMS9`, `CMSA`, and `CWR1` payloads decode with their original behavior. Fast page-pattern scanning is bit-identical to the prior scan and legacy archives remain decodable. A failed communicating split now returns an error instead of silently falling back to classic chunks.
+Note: single-stream `c` defaults to WRS3; `--no-wrt` (or `COMPRESSONIUM_WRT=0`) selects plain NEI9 p3d (`kTypeCMQzS3`). The page-reset profile is also used by split-lite `CMSL`/`CMSM` for `N=2/4/8` and by `--wrt` split `CWR2`. WRS3 uses the `bodyenc` page-reset profile (`body_tuned=false`, `qz_text_ext=true`, `qz_v2=true`, `sse3_blend=8`, reset mask `0x7F`) on the WRT-transformed combined stream, passes the 6-byte WRT page-boundary pattern via `MCM_PAGE_PATTERN_FILE`, and stores a `WRS3` + raw-length header followed by the raw MCM body. Plain `N=1` (`--no-wrt`) keeps `sse3_blend=6`, literal `</page>\n`, and MCM archive framing; WRS3 is the accepted ratio-for-time default (local: -660,277 B vs p3d, +5.2% encode, +13.0% decode). Split-lite uses `body_tuned=false`, `qz_v2=false`, `sse3_blend=8`, page reset, and dictionary page bypass; CWR2 derives the same 6-byte WRT page-boundary pattern from the pinned fx2 dictionary. Legacy `CMS1`–`CMS9`, `CMSA`, `CWR1`, and `CWR2` payloads decode with their original behavior; `make test-legacy` covers embedded CWR1/CWR2/CMS4/CMSA fixtures and pattern-length rejection. Fast page-pattern scanning is bit-identical to the prior scan, a failed communicating split returns an error instead of silently falling back to classic chunks, and `N=4 --primer-mb 224` is a tighter fast-max option. *Encode tree RSS for `N=4 --primer-mb 224` is from the same-build remote run; local encode single-process peak was 8.12 GB.
 
 ## Guardrails
 

@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/enwik9-125%2C878%2C430%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/max%20path-422.92%20s%20encode%20%2F%20357.74%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
+  <img src="https://img.shields.io/badge/enwik9-125%2C218%2C153%20B-0b7285?style=flat-square" alt="enwik9 archive size">
+  <img src="https://img.shields.io/badge/max%20path-444.82%20s%20encode%20%2F%20394.62%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
 </p>
 
 # Compressonium
@@ -15,16 +15,20 @@ research project: a from-scratch testing ground for text transforms, context
 mixers, entropy coders, and full-enwik9 engineering. It keeps the experiments,
 the benchmark harness, the negative results, and the winning path in one place.
 
-The current maximum-compression path is **NEI9 page-reset (p3d)**: a single
-unsplit MCM stream over the **NEI9** preprocessing pipeline, using Qz-style
-text contexts, memory level 12, SSE3 calibration, page-boundary model resets,
+The default single-stream maximum-compression path is **WRS3 WRT CWR2** (`c`):
+a single unsplit MCM stream over the **NEI9** pipeline followed by
+WRT dictionary preprocessing, using Qz-style text contexts, memory level 12,
+SSE3 calibration, page-boundary model resets on the 6-byte WRT page pattern,
 and the current prefetch-optimized helper. It turns the 1,000,000,000-byte
-`enwik9` benchmark into a **125,878,430-byte archive** — **12.588%** of the
-input, or about **1.0070 bits per byte**. On the local reference machine the
-complete pipeline encodes in **422.92 s** and decodes in **357.74 s**,
-restoring enwik9 byte-exact. An optional fast-max path (`--wrt --splits 4`)
-produces **125,981,046 bytes** in **311.62 s** encode / **251.21 s** decode
-(+0.0815% size for ~27% faster encode and decode), also exact.
+`enwik9` benchmark into a **125,218,153-byte archive** — **12.522%** of the
+input, or about **1.0017 bits per byte**. On the local reference machine the
+complete pipeline encodes in **444.82 s** and decodes in **394.62 s**,
+restoring enwik9 byte-exact. The previous plain NEI9 p3d path (`c --no-wrt`)
+remains **125,878,430 bytes** in **422.92 s** encode / **357.74 s** decode.
+An optional fast-max path (`--wrt --splits 4`) produces **125,981,046 bytes**
+in **311.62 s** encode / **251.21 s** decode; the tighter
+`--wrt --splits 4 --primer-mb 224` path produces **125,665,957 bytes** in
+**360.49 s** encode / **305.83 s** decode. All rows are exact.
 
 The fast path spans **157,523,626 bytes** (19.98 s encode / 5.57 s decode, one
 chunk) down to **172,911,522 bytes** (13.25 s / 4.12 s, eight parallel chunks)
@@ -54,8 +58,10 @@ byte-exact: SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default** | **125,878,430 B** | **422.92 s** | **357.74 s** | **10.50 / 8.42 GB** |
+| **Max — `N=1` default (WRS3 CWR2)** | **125,218,153 B** | **444.82 s** | **394.62 s** | **10.68 / 8.22 GB** |
+| Max — `N=1` (`--no-wrt`, NEI9 p3d) | 125,878,430 B | 422.92 s | 357.74 s | 10.50 / 8.42 GB |
 | Max — `N=4` + `--wrt` (fast max) | 125,981,046 B | 311.62 s | 251.21 s | 34.32 / 30.71 GB |
+| Max — `N=4` + `--wrt --primer-mb 224` | 125,665,957 B | 360.49 s | 305.83 s | 34.82* / 30.87 GB |
 | Max — `N=4` (`--splits 4`) | 126,801,248 B | 314.18 s | 234.94 s | 57.76 / 38.29 GB |
 | Max — `N=8` (`--splits 8`) | 127,308,035 B | 344.81 s | 283.58 s | 65.89 / 61.02 GB |
 | Max — `N=2` (`--splits 2`) | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
@@ -65,16 +71,20 @@ byte-exact: SHA-256
 | Fast — `N=8` | 172,911,522 B | 13.25 s | 4.12 s | 5.53 / 4.79 GB |
 
 Compressed size excludes decompressor program files. For anyone adding them
-separately: the Max path uses the NEI9 wrapper (**285,972 B**) plus the MCM
-0.84 helper (**884,416 B**); the Fast path binary is **1,864,608 B**.
+separately: the Max path uses the NEI9 wrapper (**285,248 B**) plus the MCM
+0.84 helper (**885,240 B**); the Fast path binary is **1,864,608 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
-during the full run. Fast-path rows are full-enwik9 runs of
+during the full run. *The `N=4 --primer-mb 224` encode tree RSS is from the
+same-build remote run; local encode single-process peak was 8.12 GB. Fast-path
+rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers,
 `OMP_NUM_THREADS = 32 / N`, total thread budget 32. Max `N>1` uses the
 communicating split payload selected with `--splits N`; the decoder reads `N`
 from the archive. Max `N=2/4/8` use the split-lite page-reset body path
 (CMSL for N=2/8, CMSM for N=4), and `--wrt` uses WRT page-pattern CWR2;
-legacy CMS1-CMS9 and CWR1 decode are preserved. All timings were measured
+single-stream `--wrt` emits WRS3 (raw body, 6-byte WRT page pattern, page-reset
+profile with SSE3 blend 8); legacy CMS1-CMS9, CMSA, CWR1, and CWR2 decode are
+preserved. All timings were measured
 locally on the reference machine:
 AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux
 x86-64.
@@ -239,9 +249,12 @@ g++ -O3 -std=c++17 -pthread -Isrc scripts/split_stream.cpp -o build/split_stream
 ./build/compressonium c input.bin archive.cmp
 ./build/compressonium d archive.cmp restored.bin
 
-# Max path, default single stream
+# Max path, default single stream (WRS3)
 ./build/compressonium.neif c /path/to/enwik9 archive.neif
 ./build/compressonium.neif d archive.neif restored.enwik9
+
+# Previous plain NEI9 p3d single stream
+./build/compressonium.neif c --no-wrt /path/to/enwik9 archive-p3d.neif
 
 # Optional encoder split count; decoder reads N from the archive
 ./build/compressonium.neif c --splits 4 /path/to/enwik9 archive-4.neif
@@ -341,11 +354,14 @@ here.
 
 ## Status
 
-Current version: **NEI9 page-reset (p3d)** — max archive **125,878,430 B**,
-full encode **422.92 s**, full decode **357.74 s**; optional fast-max
-`--wrt --splits 4` archive **125,981,046 B**, encode **311.62 s**, decode
-**251.21 s**; fast mode 40 archive **157,523,626 B**, encode **19.98 s**,
-decode **5.57 s**; exact enwik9 SHA-256.
+Current version: **WRS3 single-stream WRT CWR2 (default `c`)** — best archive
+**125,218,153 B**, full encode **444.82 s**, full decode **394.62 s**;
+`c --no-wrt` (NEI9 p3d) **125,878,430 B**, encode **422.92 s**, decode
+**357.74 s**; optional fast-max `--splits 4 --wrt` archive **125,981,046 B**,
+encode **311.62 s**, decode **251.21 s**; `--wrt --splits 4 --primer-mb 224`
+archive **125,665,957 B**, encode **360.49 s**, decode **305.83 s**; fast mode
+40 archive **157,523,626 B**, encode **19.98 s**, decode **5.57 s**; exact
+enwik9 SHA-256.
 The open research target is **≤110 MB compressed enwik9 with ≤600 s
 decompression**; closing the remaining gap requires a materially stronger model
 or backend. See `research/` for the complete experiment trail.
