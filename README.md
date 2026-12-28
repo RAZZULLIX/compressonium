@@ -53,23 +53,24 @@ byte-exact: SHA-256
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
 | **Max — `N=1` default** | **125,878,430 B** | **447.36 s** | **364.72 s** | **10.50 / 8.42 GB** |
-| Max — `N=4` (`--splits 4`) | 127,494,187 B | 314.61 s | 234.19 s | 47.74 / 36.51 GB |
-| Max — `N=8` (`--splits 8`) | 128,000,477 B | 360.35 s | 279.49 s | 62.88 / 58.24 GB |
-| Max — `N=2` (`--splits 2`) | 128,019,064 B | 282.60 s | 212.21 s | 16.79 / 14.76 GB |
+| Max — `N=4` (`--splits 4`) | 126,803,021 B | 315.86 s | 236.21 s | 55.08 / 36.49 GB |
+| Max — `N=8` (`--splits 8`) | 127,318,817 B | 349.03 s | 280.58 s | 62.89 / 58.25 GB |
+| Max — `N=2` (`--splits 2`) | 127,319,085 B | 281.95 s | 214.20 s | 16.79 / 14.75 GB |
 | Fast — `N=1` | 157,523,626 B | 19.98 s | 5.57 s | 5.18 / 4.39 GB |
 | Fast — `N=2` | 162,428,708 B | 17.22 s | 4.66 s | 5.33 / 4.54 GB |
 | Fast — `N=4` | 167,563,396 B | 13.85 s | 4.27 s | 5.49 / 4.70 GB |
 | Fast — `N=8` | 172,911,522 B | 13.25 s | 4.12 s | 5.53 / 4.79 GB |
 
 Compressed size excludes decompressor program files. For anyone adding them
-separately: the Max path uses the NEI9 wrapper (**283,540 B**) plus the MCM
-0.84 helper (**880,140 B**); the Fast path binary is **1,860,072 B**.
+separately: the Max path uses the NEI9 wrapper (**283,468 B**) plus the MCM
+0.84 helper (**880,052 B**); the Fast path binary is **1,860,072 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run. Fast-path rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers,
 `OMP_NUM_THREADS = 32 / N`, total thread budget 32. Max `N>1` uses the
 communicating split payload selected with `--splits N`; the decoder reads `N`
-from the archive. All timings were measured locally on the reference machine:
+from the archive. Max `N=2/4/8` use the p3d page-reset split body path
+(CMS8/CMS9). All timings were measured locally on the reference machine:
 AMD Ryzen 9 5950X, 32 logical CPUs (16 physical cores), 125 GB RAM, Linux
 x86-64.
 

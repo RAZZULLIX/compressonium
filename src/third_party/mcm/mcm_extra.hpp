@@ -48,6 +48,11 @@ static inline void mcm_unbuffered(FILE* f) {
 }
 static inline void mcm_prefork_flush() { fflush(nullptr); }
 
+static inline bool mcm_env_flag(const char* name) {
+  const char* e = getenv(name);
+  return e && e[0] && e[0] != '0';
+}
+
 static inline bool mcm_read_file(const char* path, std::vector<uint8_t>& out) {
   std::ifstream f(path, std::ios::binary);
   if (!f) return false;
@@ -82,6 +87,7 @@ static inline bool mcm_load_dict_text(const std::string& path, Dict::CodeWordSet
 }
 
 static inline int mcm_dictgen(const char* input, const char* dict_path, const char* header_path) {
+  const bool p3 = mcm_env_flag("MCM_BODY_P3");
   FILE* fi = fopen(input, "rb");
   if (!fi) return 1;
   MCMFileReadStream in(fi);
@@ -104,6 +110,7 @@ static inline int mcm_dictgen(const char* input, const char* dict_path, const ch
     for (auto& wc : cw.codewords_) fout << wc.Word() << "\n";
   }
   Dict::Filter probe(nullptr, 0x3, 0x4, 0x6);
+  if (p3) probe.setPageBypass(true);
   FrequencyCounter<256> freq;
   probe.AddCodeWords(cw.GetCodeWords(), (uint8_t)cw.num1_, (uint8_t)cw.num2_, (uint8_t)cw.num3_, &freq, codes.Count());
   const auto& hdr = probe.GetDictionaryBuffer();
@@ -112,12 +119,14 @@ static inline int mcm_dictgen(const char* input, const char* dict_path, const ch
 }
 
 static inline int mcm_dictfilter(const char* dict_path, const char* input, const char* body_path, const char* header_path) {
+  const bool p3 = mcm_env_flag("MCM_BODY_P3");
   Dict::CodeWordSet cw;
   if (!mcm_load_dict_text(dict_path, cw)) return 1;
   FILE* fi = fopen(input, "rb");
   if (!fi) return 1;
   MCMFileReadStream in(fi);
   Dict::Filter filter(&in, 0x3, 0x4, 0x6);
+  if (p3) filter.setPageBypass(true);
   CodeWordMap codes;
   codes.Add(128, 256);
   FrequencyCounter<256> freq;
@@ -174,12 +183,18 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
   cm->setOpts(opts);
   cm->setPrimeBytes(prime);
   cm->setBodyTuned(tuned);
+  const bool p3 = mcm_env_flag("MCM_BODY_P3");
   if (const char* e = getenv("MCM_BODY_QZ")) {
     if (e[0] && e[0] != '0') qz = true;
   }
+  if (p3) qz = true;
   if (qz) {
     cm->qz_text_ext_ = true;
     cm->sse3_blend_ = 8;
+    if (p3) {
+      cm->qz_v2_ = true;
+      cm->setPageReset(true);
+    }
   }
   return cm;
 }
