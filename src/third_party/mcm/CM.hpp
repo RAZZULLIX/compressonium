@@ -363,6 +363,7 @@ namespace cm {
     bool body_tuned_ = false;
     bool qz_text_ext_ = false;
     bool qz_v2_ = false;
+    bool prec13_ = false;
     bool order1_off_ = false;
     bool page_reset_enabled_ = false;
     uint32_t page_reset_mask_ = 0x7Fu;
@@ -651,6 +652,12 @@ namespace cm {
       return hashify(model);
     }
 
+		static ALWAYS_INLINE uint32_t WidenP13(uint32_t p) {
+			if (p <= 1) return 1u;
+			if (p >= 4094) return 8191u;
+			return p * 2u;
+		}
+
 		template <const bool kDecode, BitType kBitType, size_t kBits, bool kSkipOrder7 = false, typename TStream>
 		size_t ProcessBits(TStream& stream, const size_t c, size_t* base_contexts, size_t ctx_add) {
 			uint32_t code = 0;
@@ -864,7 +871,7 @@ namespace cm {
 					}
 				}
 				if (kDecode) {
-					bit = ent.getDecodedBit(p, kShift);
+					bit = prec13_ ? ent.getDecodedBit(WidenP13(p), 13) : ent.getDecodedBit(p, kShift);
 					if (kBits == kBitsPerByte) {
 						next_ctx = ctx_state_.Next(cur_ctx, bit);
 					}
@@ -925,7 +932,8 @@ namespace cm {
 				if (kDecode) {
 					ent.Normalize(stream);
 				} else {
-					ent.encode(stream, bit, p, kShift);
+					if (prec13_) ent.encode(stream, bit, WidenP13(p), 13);
+					else ent.encode(stream, bit, p, kShift);
 				}
         if (bits == 1) {
           // ++ctx_count_[cur_ctx];  // Only for last context.
@@ -1301,11 +1309,12 @@ namespace cm {
               p -= p == kMaxValue;
               size_t bit;
               if (decode) {
-                bit = ent.getDecodedBit(p, kShift);
+                bit = prec13_ ? ent.getDecodedBit(WidenP13(p), 13) : ent.getDecodedBit(p, kShift);
                 ent.Normalize(stream);
               } else {
                 bit = ch >> 31;
-                ent.encode(stream, bit, p, kShift);
+                if (prec13_) ent.encode(stream, bit, WidenP13(p), 13);
+                else ent.encode(stream, bit, p, kShift);
                 ch <<= 1;
               }
               pr->update(bit, 10);

@@ -32,6 +32,10 @@ template <size_t kInputs, bool kUseSSE, typename HistoryType>
 inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   const auto start = clock();
   markup_depth_ = 0;
+  {
+    const char* pe = getenv("MCM_PREC13");
+    prec13_ = (pe != nullptr && *pe != '\0' && *pe != '0');
+  }
   // Simple model.
   {
     size_t idx = 0;

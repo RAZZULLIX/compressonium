@@ -44,8 +44,8 @@ copyright notices retained in the source headers.
     `02b4e7d50a39f94d17ab3bf3d49a597a10b1f4a1`, with its `COPYING`).
   - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, statically linked
     x86-64, built with `-march=native -fno-stack-protector`, UPX-packed
-    (886,648 B), SHA-256
-    `f0f2d920d0fe40386e699ddba7455a2b66c9980b4cfeebb1541aa3f3b17e8483`.
+    (890,616 B), SHA-256
+    `e1ed04e060c0ee0741d0e751e370a33f16252277c6a3a801768392a0da37d863`.
     Corresponding modified source is `src/third_party/mcm/`;
     build recipe: `src/third_party/mcm084/build.sh` (rebuild on another host
     when using a non-matching instruction set). This helper adds the
@@ -55,8 +55,10 @@ copyright notices retained in the source headers.
     page-boundary reset profile (`kTypeCMQzS3`, dirty-list QzInd1 clear and
     literal `</page>\n` dictionary bypass), plus the WRS3/page-pattern helper
     modes, WRS4/WRS5 unified profile headers, M4b RoleModel/Order1-off profile
-    support, and the candC code-byte transform used by single-stream `c` (WRS5
-    profile 3) and `--no-candc` (WRS4 profile 3).
+    support, the candC code-byte transform, and the WRS6 STACK profile
+    (13-bit precision mode, warm-start dictionary prime, and dictionary-packed
+    WRT materialization) used by default single-stream `c` (WRS6) and
+    `--no-candc` (WRS4 profile 3).
 - Compressonium modifications in `src/third_party/mcm/`:
   - `BracketModel.hpp` — FLZ-inspired tabular line/column/above-byte context,
     gated to tabular lines.
@@ -132,13 +134,17 @@ combined work.
   fx2-cmix-transformer lineage.
 - Attribution: Kaido Orav, Byron Knoll, Vladimir Ivanov, Matt Mahoney,
   Alexander Rhatushnyak, Przemysław Skibiński and the paq8 contributors.
-- `english.dic.zlib` is a zlib-compressed WRT word dictionary derived from
-  enwik9 and the inherited cmix/fx2 dictionary/order lineage (8-byte little-endian
-  raw length + zlib stream). It contains word forms and numbers, not article
-  prose. The WRT implementation in `src/wrt_preproc.hpp` and
+- `english.dic.mcm` is the MCM-packed WRT word dictionary asset (163,880 B;
+  8-byte little-endian raw length + MCM `bodyenc_qz` payload). It replaces the
+  former `english.dic.zlib` asset. The raw 599,619-byte dictionary keeps the
+  54,857 canonical fx2/canonical words and appends 10,503 license-clean SCOWL
+  words from Debian `wamerican-small` 2020.12.07-2 (`scowl` level lists
+  10 -> 20 -> 35, length/lex order). It contains word forms and numbers, not
+  article prose. The WRT implementation in `src/wrt_preproc.hpp` and
   `src/third_party/fx2wrt/` is Compressonium's integration of that GPL-3.0 code.
-  The previous libbsc-compressed copy was replaced so the NEIF wrapper only
-  links zlib (~18 KB wrapper overhead instead of ~276 KB).
+  SCOWL copyright/permission notice, build script, hashes, and package
+  provenance are in `src/third_party/fx2wrt/provenance/`; no Norvig/Google/LDC
+  frequency data is included.
 
 ## libbsc, libsais, and libcubwt
 

@@ -16,6 +16,7 @@ BIN := $(BUILD)/compressonium
 MAXBIN := $(BUILD)/compressonium.max
 NEIFBIN := $(BUILD)/compressonium.neif
 LEGACYBIN := $(BUILD)/check_legacy_fixtures
+WRS6BIN := $(BUILD)/check_wrs6_stack
 LIBBSC := src/third_party/libbsc
 LIBSAIS := $(LIBBSC)/bwt/libsais
 MCM := src/third_party/mcm
@@ -48,7 +49,7 @@ FX2WRT_OBJS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(FX2WRT_SRCS))
 CPPFLAGS_LIBBSC := -I$(LIBBSC) -I$(LIBSAIS) -fopenmp -DLIBBSC_OPENMP_SUPPORT -DLIBSAIS_OPENMP
 CFLAGS_LIBBSC := -I$(LIBBSC)/platform -I$(LIBSAIS) -fopenmp -DLIBSAIS_OPENMP
 
-.PHONY: all max neif clean test test-legacy
+.PHONY: all max neif clean test test-legacy test-wrs6
 
 all: $(BIN)
 
@@ -109,6 +110,14 @@ $(LEGACYBIN): tests/check_legacy_fixtures.cpp tests/legacy_fixtures.hpp src/mcm_
 test-legacy: $(LEGACYBIN)
 	@test -x src/third_party/mcm084/mcm-text || (echo "build src/third_party/mcm084/mcm-text first (bash src/third_party/mcm084/build.sh)"; exit 1)
 	@COMPRESSONIUM_MCM084=$$(realpath src/third_party/mcm084/mcm-text) $(LEGACYBIN)
+
+$(WRS6BIN): tests/check_wrs6_stack.cpp src/mcm_comm.hpp src/mcm084_par.hpp src/wrt_preproc.hpp src/repo_paths.hpp src/third_party/fx2wrt/vocab_frozen.h $(FX2WRT_OBJS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) -Isrc -I$(FX2WRT) tests/check_wrs6_stack.cpp $(FX2WRT_OBJS) -o $@ -lpthread -lz
+
+test-wrs6: $(WRS6BIN)
+	@test -x src/third_party/mcm084/mcm-text || (echo "build src/third_party/mcm084/mcm-text first (bash src/third_party/mcm084/build.sh)"; exit 1)
+	@test -f src/third_party/fx2wrt/english.dic.mcm -o -n "$$COMPRESSONIUM_FX2_DICT" || (echo "english.dic.mcm asset missing"; exit 1)
+	@COMPRESSONIUM_MCM084=$$(realpath src/third_party/mcm084/mcm-text) $(WRS6BIN)
 
 test: $(BIN)
 	@echo "Round-trip smoke test on generated 256KiB text sample:"

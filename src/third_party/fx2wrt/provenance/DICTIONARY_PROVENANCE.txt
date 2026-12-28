@@ -1,0 +1,95 @@
+Compressonium WRS6 STACK dictionary provenance (license-clean SCOWL selection)
+==============================================================================
+
+1. Existing base dictionary (unchanged)
+---------------------------------------
+- Canonical source asset before this change:
+  src/third_party/fx2wrt/english.dic.zlib (229,709 B; 8-byte little-endian raw
+  length prefix + zlib stream).
+- Raw base dictionary extracted by the canonical wrapper:
+  54,857 lowercase words, 520,804 B, order unchanged (starts "will, would, can,
+  may, it, there, he, they, ..."; SHA-256 of raw base:
+  see /tmp/schizo_probe2/english.raw.dic).
+- This candidate does not modify, reorder, or delete any base word. It only
+  appends 10,503 new words at the end of the canonical dictionary.
+
+2. License-clean new words: SCOWL / wamerican-small
+---------------------------------------------------
+- Source package: Debian/Ubuntu `wamerican-small` version `2020.12.07-2` (all),
+  downloaded with `apt-get download wamerican-small` into
+  /tmp/schizo_probe2/licclean/pkgs/:
+    wamerican-small_2020.12.07-2_all.deb
+    sha256 37aabd669c851c1c17990bee102ad1fdc4646daac117464dce48a9147487a296
+- Level-specific raw SCOWL word lists come from the matching `scowl` package
+  version `2020.12.07-2` (all), also downloaded with apt-get download; files
+  are under /usr/share/dict/scowl/ when installed.
+- Only the 26 files listed in wamerican-small.scowl-word-lists-used are used.
+  Copies of that list and the full Debian copyright notice are included:
+    wamerican-small.scowl-word-lists-used
+    SCOWL_COPYRIGHT.txt  (verbatim /usr/share/doc/wamerican-small/copyright)
+- SCOWL license (verbatim excerpt from the included copyright file):
+    The collective work is Copyright 2000-2011 by Kevin Atkinson as well as
+    any of the copyrights mentioned below:
+      Copyright 2000-2011 by Kevin Atkinson
+      Permission to use, copy, modify, distribute and sell these word lists,
+      the associated scripts, the output created from the scripts, and its
+      documentation for any purpose is hereby granted without fee, provided
+      that the above copyright notice appears in all copies and that both
+      that copyright notice and this permission notice appear in supporting
+      documentation. Kevin Atkinson makes no representations about the
+      suitability of this array for any purpose. It is provided "as is"
+      without express or implied warranty.
+  See SCOWL_COPYRIGHT.txt for the complete notice, including the public-domain
+  Moby Words II / UK English Wordlist and other notices.
+
+3. Selection algorithm (no frequency counts, no Norvig/Google data)
+-------------------------------------------------------------------
+- Normalize each SCOWL line: strip whitespace, lowercase (ASCII), keep only
+  ASCII alphabetic words of length 4..32 not already present in the base
+  dictionary; deduplicate.
+- Group eligible words by SCOWL level suffix (10, 20, 35; higher levels are not
+  needed because level 35 alone exceeds the 10,503-slot capacity).
+- Iterate levels in ascending level order: 10 -> 20 -> 35.
+  Within each level sort eligible words by (word length ascending,
+  lexicographic), take words until 10,503 additions are reached, and append
+  them in taken order after all base words.
+- Result: 54,857 base + 10,503 SCOWL words = 65,360 words (WRT code-space
+  capacity), raw dictionary 599,619 B.
+  Selected added words split: level 10 = 74, level 20 = 699, level 35 = 9,730.
+- Raw dictionary reproducibility script: build_clean_dict.py
+  Verified re-run output byte-identical to
+  level_lenasc_appendorder.txt (sha256
+  3f9c15181058955a9296e39eaeba841cd4b7cb3018bb13ce1a1603ddc19fe074).
+- MCM-packed dictionary asset english.dic.mcm:
+  8-byte little-endian raw length prefix + canonical helper `bodyenc_qz`
+  output of the raw dictionary; size 163,880 B; sha256
+  75a9cc8ba23d9a025addc0bf1dfa3e5226c51d05832d5ba9013a66e654275fae.
+  This replaces canonical english.dic.zlib (229,709 B) in the integration.
+- Decoder reconstructs raw dictionary at startup by calling the bundled
+  helper bodydec_qz once, caches it for WRT/page-pattern/prime use, and removes
+  the temp file at exit (see src/wrt_preproc.hpp).
+
+4. Validation evidence (detailed in licclean/results_clean.tsv)
+---------------------------------------------------------------
+- 16 MiB slice screen (combined stream): canonical 3,099,432 B; Norvig stack
+  3,092,619 B; clean SCOWL stack 3,093,515 B (retains 86.8% of stack gain).
+- 64 MiB slice screen: canonical 11,487,932 B; Norvig stack 11,470,163 B;
+  clean SCOWL stack 11,473,239 B (retains 82.7% of stack gain).
+- Full enwik9 reference-CPU validation (exact):
+  archive 124,605,656 B (sha256
+  87825b7bc217fc3c1d495a7eff23cbf2ac21c8946bd8803bded37ff17e7fce31),
+  vs R-134 124,654,742 B = -49,086 B (-0.03938%);
+  decoded SHA-256 exact 159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc.
+  Encode wall 7:20.89 (440.89 s; user 426.85 s, sys 13.78 s,
+  max RSS 7,846,676 KB); decode wall 6:24.78 (384.78 s; user 386.54 s,
+  sys 11.40 s, max RSS 7,846,828 KB).
+  Vs R-134: archive -49,086 B; assets wrapper 290,756 + helper 890,616 +
+  clean dict 163,880 = 1,345,252 B vs 1,404,021 B = -58,769 B;
+  archive+assets 125,950,908 B vs 126,058,763 B = -107,855 B (-0.0856%).
+  Vs current canonical assets 1,404,517 B: -59,265 B; total -108,351 B.
+  Vs prior Norvig STACK: archive -2,610 B, assets -2,185 B, total -4,795 B.
+- Legacy compatibility checks passed (legacy fixtures, check_candc_wrapper,
+  old-dict WRS5 decode with new asset, WRS6 unit/roundtrip, exact full decode).
+- New regression tests in integration patch: Makefile test-wrs6 target +
+  tests/check_wrs6_stack.cpp; test-legacy and test-wrs6 both pass with old
+  english.dic.zlib removed.

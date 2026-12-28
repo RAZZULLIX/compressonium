@@ -62,7 +62,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", default="c")
     ap.add_argument("--binary", default=str(Path(__file__).resolve().parent.parent / "build" / "compressonium"))
-    ap.add_argument("--dict", default=str(Path(__file__).resolve().parent.parent / "src" / "third_party" / "fx2wrt" / "english.dic.zlib"))
+    ap.add_argument("--dict", default=str(Path(__file__).resolve().parent.parent / "src" / "third_party" / "fx2wrt" / "english.dic.mcm"))
     ap.add_argument("--archive", default="/tmp/compressonium_full_enwik9.cmp")
     ap.add_argument("--restored", default="/tmp/compressonium_full_enwik9.out")
     ap.add_argument("--splits", type=int, default=None,
@@ -143,6 +143,10 @@ def main() -> int:
         helper = Path(__file__).resolve().parent.parent / "src" / "third_party" / "mcm084" / "mcm-text"
         if helper.is_file():
             assets.append(helper)
+        if args.mode == "neif":
+            wdict = Path(args.dict)
+            if wdict.is_file():
+                assets.append(wdict)
     for p in assets:
         if p.is_file():
             decomp_files.append({"path": str(p), "bytes": p.stat().st_size})

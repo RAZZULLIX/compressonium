@@ -10,6 +10,7 @@
 #include <bits/stdc++.h>
 #include <unistd.h>
 #include "repo_paths.hpp"
+#include "mcm084_par.hpp"
 #include "third_party/fx2wrt/preprocessor.h"
 #include "third_party/fx2wrt/dictionary.h"
 #include <zlib.h>
@@ -19,39 +20,87 @@
 // a decompressor-side asset (src/third_party/fx2wrt/english.dic.zlib).
 static inline string wrt_dict_path() {
     return repo_paths::find_readable("COMPRESSONIUM_FX2_DICT",
-        {"src/third_party/fx2wrt/english.dic.zlib",
+        {"src/third_party/fx2wrt/english.dic.mcm",
+         "../src/third_party/fx2wrt/english.dic.mcm",
+         "fx2wrt/english.dic.mcm",
+         "src/third_party/fx2wrt/english.dic.zlib",
          "../src/third_party/fx2wrt/english.dic.zlib",
          "fx2wrt/english.dic.zlib",
          "src/third_party/fx2wrt/english.dic",
          "../src/third_party/fx2wrt/english.dic",
          "fx2wrt/english.dic"},
-        "src/third_party/fx2wrt/english.dic.zlib");
+        "src/third_party/fx2wrt/english.dic.mcm");
 }
-static inline FILE* wrt_open_dict() {
+static inline string& wrt_cached_raw_path() { static string p; return p; }
+static inline bool& wrt_cached_is_temp() { static bool t = false; return t; }
+static inline void wrt_cleanup_cached() {
+    string& p = wrt_cached_raw_path();
+    if (!p.empty() && wrt_cached_is_temp()) ::unlink(p.c_str());
+    p.clear();
+    wrt_cached_is_temp() = false;
+}
+static inline string wrt_materialize_raw_dict() {
+    string& cached = wrt_cached_raw_path();
+    if (!cached.empty()) return cached;
     string p = wrt_dict_path();
-    if (p.size() >= 5 && p.substr(p.size() - 5) == ".zlib") {
-        ifstream f(p, ios::binary);
-        if (!f) { cerr << "cannot open compressed fx2 dictionary: " << p << "\n"; exit(1); }
-        vector<uint8_t> comp((istreambuf_iterator<char>(f)), {});
-        if (comp.size() < 8) { cerr << "truncated fx2 dictionary\n"; exit(1); }
-        uint64_t raw_len = 0;
-        for (int i = 0; i < 8; ++i) raw_len |= (uint64_t)comp[i] << (8 * i);
-        if (raw_len == 0 || raw_len > (1ull << 26)) { cerr << "bad fx2 dictionary length\n"; exit(1); }
+    bool is_mcm = p.size() >= 4 && p.substr(p.size() - 4) == ".mcm";
+    bool is_zlib = p.size() >= 5 && p.substr(p.size() - 5) == ".zlib";
+    if (!is_mcm && !is_zlib) { cached = p; wrt_cached_is_temp() = false; return cached; }
+    ifstream f(p, ios::binary);
+    if (!f) { cerr << "cannot open compressed fx2 dictionary: " << p << "\n"; exit(1); }
+    vector<uint8_t> comp((istreambuf_iterator<char>(f)), {});
+    if (comp.size() < 8) { cerr << "truncated fx2 dictionary\n"; exit(1); }
+    uint64_t raw_len = 0;
+    for (int i = 0; i < 8; ++i) raw_len |= (uint64_t)comp[i] << (8 * i);
+    if (raw_len == 0 || raw_len > (1ull << 26)) { cerr << "bad fx2 dictionary length\n"; exit(1); }
+    char out_tpl[] = "/tmp/fx2dictrawXXXXXX";
+    int out_fd = mkstemp(out_tpl);
+    if (out_fd < 0) { cerr << "fx2 dictionary temp failed\n"; exit(1); }
+    close(out_fd);
+    string outpath(out_tpl);
+    if (is_zlib) {
         vector<uint8_t> raw((size_t)raw_len);
         uLongf dest_len = (uLongf)raw_len;
         int zrc = uncompress(raw.data(), &dest_len, comp.data() + 8, (uLong)(comp.size() - 8));
         if (zrc != Z_OK || dest_len != (uLongf)raw_len) {
+            ::unlink(outpath.c_str());
             cerr << "fx2 dictionary inflate failed rc=" << zrc << "\n";
             exit(1);
         }
-        FILE* tf = tmpfile();
-        if (!tf) { cerr << "wrt dictionary tmpfile failed\n"; exit(1); }
-        if (!raw.empty()) fwrite(raw.data(), 1, raw.size(), tf);
-        rewind(tf);
-        return tf;
+        ofstream of(outpath, ios::binary);
+        if (!raw.empty()) of.write(reinterpret_cast<const char*>(raw.data()), (streamsize)raw.size());
+        if (!of) { ::unlink(outpath.c_str()); cerr << "fx2 dictionary write failed\n"; exit(1); }
+    } else {
+        char body_tpl[] = "/tmp/fx2dictbodyXXXXXX";
+        int body_fd = mkstemp(body_tpl);
+        if (body_fd < 0) { ::unlink(outpath.c_str()); cerr << "fx2 mcm body temp failed\n"; exit(1); }
+        close(body_fd);
+        string bodypath(body_tpl);
+        {
+            ofstream bf(bodypath, ios::binary);
+            bf.write(reinterpret_cast<const char*>(comp.data() + 8), (streamsize)(comp.size() - 8));
+            if (!bf) { ::unlink(bodypath.c_str()); ::unlink(outpath.c_str()); cerr << "fx2 mcm body write failed\n"; exit(1); }
+        }
+        string helper = mcm084p::path();
+        string cmd = "GLIBC_TUNABLES=glibc.malloc.hugetlb=1 \"" + helper + "\" bodydec_qz - - 0 \"" +
+                     bodypath + "\" \"" + outpath + "\" " + to_string(raw_len) + " >/dev/null 2>&1";
+        int rc = system(cmd.c_str());
+        ::unlink(bodypath.c_str());
+        if (rc != 0) { ::unlink(outpath.c_str()); cerr << "fx2 mcm dictionary decode failed rc=" << rc << "\n"; exit(1); }
     }
+    cached = outpath;
+    wrt_cached_is_temp() = true;
+    atexit(wrt_cleanup_cached);
+    return cached;
+}
+static inline const string& wrt_dict_cached_path() {
+    wrt_materialize_raw_dict();
+    return wrt_cached_raw_path();
+}
+static inline FILE* wrt_open_dict() {
+    const string& p = wrt_dict_cached_path();
     FILE* f = fopen(p.c_str(), "rb");
-    if (!f) { cerr << "cannot open fx2 dictionary: " << p << "\n"; exit(1); }
+    if (!f) { cerr << "cannot open materialized fx2 dictionary: " << p << "\n"; exit(1); }
     return f;
 }
 static inline vector<uint8_t> wrt_read_stream(FILE* f) {

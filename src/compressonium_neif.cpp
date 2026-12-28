@@ -121,10 +121,14 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
         wrt_encode(comb, wcomb);
         bool wrt_ok = false;
         vector<uint8_t> page_pat = wrt_page_boundary_pattern();
+        const bool stack = (splits == 1 && profile_id == 3 && use_candc);
+        string prime_path;
+        if (stack) prime_path = wrt_dict_cached_path();
         if (splits == 1) {
             if (profile_id >= 0) {
                 wrt_ok = mcmcomm::encode_wrt_single(wcomb, payload, true, page_pat,
-                                                    static_cast<int8_t>(profile_id), use_candc);
+                                                    static_cast<int8_t>(profile_id), use_candc,
+                                                    prime_path, stack);
             } else {
                 wrt_ok = mcmcomm::encode_wrt_single(wcomb, payload, true, page_pat);
             }
@@ -192,7 +196,9 @@ static bool decode_neif(const string& input, const string& output) {
     bool wrt_stream = false;
     if (mcmcomm::is_wrt_payload(payload)) {
         vector<uint8_t> page_pat = wrt_page_boundary_pattern();
-        if (!mcmcomm::decode_wrt_payload(payload, comb, page_pat)) { cerr << "WRT payload decode failed\n"; return false; }
+        string prime_path;
+        if (payload.size() >= 4 && memcmp(payload.data(), "WRS6", 4) == 0) prime_path = wrt_dict_cached_path();
+        if (!mcmcomm::decode_wrt_payload(payload, comb, page_pat, prime_path)) { cerr << "WRT payload decode failed\n"; return false; }
         wrt_stream = true;
     } else if (mcmcomm::is_comm_payload(payload)) {
         if (!mcmcomm::decode_comm(payload, comb)) { cerr << "communicating split decode failed\n"; return false; }

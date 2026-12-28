@@ -1,0 +1,1 @@
+37aabd669c851c1c17990bee102ad1fdc4646daac117464dce48a9147487a296  pkgs/wamerican-small_2020.12.07-2_all.deb
