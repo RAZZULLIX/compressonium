@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "BracketModel.hpp"
+#include "RoleModel.hpp"
 #include "Detector.hpp"
 #include "DivTable.hpp"
 #include "Entropy.hpp"
@@ -276,6 +277,7 @@ namespace cm {
 
     // Bracket model
     BracketModel bracket_;
+    RoleModel role_model_;
     LastSpecialCharModel special_char_model_;
 
     FrequencyCounter<256> frequencies_;
@@ -361,8 +363,12 @@ namespace cm {
     bool body_tuned_ = false;
     bool qz_text_ext_ = false;
     bool qz_v2_ = false;
+    bool order1_off_ = false;
     bool page_reset_enabled_ = false;
     uint32_t page_reset_mask_ = 0x7Fu;
+    bool role_gating_ = false;
+    bool role_dict_stream_ = false;
+    bool role_wrt_ = false;
     uint64_t page_pat64_ = 0;
     uint64_t page_pat_mask_ = ~0ull;
     uint8_t page_pat_len_ = 8;
@@ -516,6 +522,15 @@ namespace cm {
     void setPageResetMask(uint32_t mask) {
       page_reset_mask_ = mask & 0x7Fu;
     }
+    void setRoleGating(bool v) {
+      role_gating_ = v;
+    }
+    void setRoleDictStream(bool v) {
+      role_dict_stream_ = v;
+    }
+    void setRoleWrt(bool v) {
+      role_wrt_ = v;
+    }
     bool setPagePattern(const uint8_t* pattern, size_t len) {
       if (pattern == nullptr || len == 0 || len > 8) return false;
       for (size_t i = 0; i < len; ++i) page_pat_bytes_[i] = pattern[i];
@@ -590,7 +605,14 @@ namespace cm {
       } else {
         const size_t current_interval = small_interval_model_ & interval_mixer_mask_;
         mixer_ctx = current_interval;
-        mixer_ctx = (mixer_ctx << 1) | (mm_len > 0 || word_model_.getLength() > 6);
+        const uint32_t flag = (mm_len > 0 || word_model_.getLength() > 6) ? 1u : 0u;
+        if (role_gating_) {
+          // S5: swap oldest 3 interval-class bits for 3-bit coarse page/field role.
+          mixer_ctx = (mixer_ctx << 4) |
+                      (static_cast<uint32_t>(role_model_.CoarseRole()) << 1) | flag;
+        } else {
+          mixer_ctx = (mixer_ctx << 1) | flag;
+        }
       }
       mixers_[0].SetContext(mixer_ctx << 8);
     }
@@ -1410,7 +1432,7 @@ namespace cm {
         cur_profile_ = text_profile_;
         break;
       case kProfileText:
-        interval_mixer_mask_ = mixer_n_ctx / 2 - 1;
+        interval_mixer_mask_ = role_gating_ ? (mixer_n_ctx / 16 - 1) : (mixer_n_ctx / 2 - 1);
         cur_profile_ = text_profile_;
         cur_match_profile_ = text_match_profile_;
         current_interval_map_ = text_interval_map_;
@@ -1426,6 +1448,7 @@ namespace cm {
         break;
       }
       reorder_.Copy(reorder);
+      role_model_.Init(reorder_, role_dict_stream_, role_wrt_);
       {
         uint64_t pat = 0;
         for (uint8_t i = 0; i < page_pat_len_; ++i) {
@@ -1480,9 +1503,11 @@ namespace cm {
         last_bytes_ = 0;
         qz_ctx_valid_ = false;
       }
+      if (role_gating_) role_model_.ResetPage();
     }
 
     void update(uint32_t c) {
+      if (role_gating_) role_model_.Update(static_cast<uint8_t>(c));
       if (c == reorder_['['] || c == reorder_['{'] || c == reorder_['<']) {
         ++markup_depth_;
       } else if (c == reorder_[']'] || c == reorder_['}'] || c == reorder_['>']) {

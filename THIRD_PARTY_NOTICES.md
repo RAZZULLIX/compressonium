@@ -44,8 +44,8 @@ copyright notices retained in the source headers.
     `02b4e7d50a39f94d17ab3bf3d49a597a10b1f4a1`, with its `COPYING`).
   - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, statically linked
     x86-64, built with `-march=native -fno-stack-protector`, UPX-packed
-    (885,240 B), SHA-256
-    `bd07ea3fe7c7dfb95a9459bc7162bf28f708fb0e165cb4c4220d0f3f08ee7465`.
+    (886,648 B), SHA-256
+    `f0f2d920d0fe40386e699ddba7455a2b66c9980b4cfeebb1541aa3f3b17e8483`.
     Corresponding modified source is `src/third_party/mcm/`;
     build recipe: `src/third_party/mcm084/build.sh` (rebuild on another host
     when using a non-matching instruction set). This helper adds the
@@ -54,7 +54,9 @@ copyright notices retained in the source headers.
     alignment buffer tweaks, the current prefetch/SSE3 speed patches, and the
     page-boundary reset profile (`kTypeCMQzS3`, dirty-list QzInd1 clear and
     literal `</page>\n` dictionary bypass), plus the WRS3/page-pattern helper
-    modes and reset-scan hardening used by single-stream `--wrt` (CWR2).
+    modes, WRS4/WRS5 unified profile headers, M4b RoleModel/Order1-off profile
+    support, and the candC code-byte transform used by single-stream `c` (WRS5
+    profile 3) and `--no-candc` (WRS4 profile 3).
 - Compressonium modifications in `src/third_party/mcm/`:
   - `BracketModel.hpp` — FLZ-inspired tabular line/column/above-byte context,
     gated to tabular lines.
@@ -63,6 +65,8 @@ copyright notices retained in the source headers.
   - Detector adjustments for the NEIF stream.
   - `CyclicBuffer.hpp`, `Mixer.hpp` — cache/TLB-aligned buffer allocation and
     batched mixer updates (bitstream-compatible speedups).
+  - `RoleModel.hpp` — tailored post-preprocessor M4b role/context model;
+    `src/wrt_candc.hpp` — reversible candC code-byte transform.
   - `CM.hpp`, `CM-inl.hpp`, `mcm_extra.hpp` — primed-body compress/decompress
     entry points, shared-dictionary filter tooling, and the communicating-split
     helper modes.

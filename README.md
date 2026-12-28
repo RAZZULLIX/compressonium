@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/enwik9-125%2C218%2C153%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/max%20path-444.82%20s%20encode%20%2F%20394.62%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
+  <img src="https://img.shields.io/badge/enwik9-124%2C654%2C742%20B-0b7285?style=flat-square" alt="enwik9 archive size">
+  <img src="https://img.shields.io/badge/max%20path-436.69%20s%20encode%20%2F%20380.45%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
 </p>
 
 # Compressonium
@@ -15,18 +15,20 @@ research project: a from-scratch testing ground for text transforms, context
 mixers, entropy coders, and full-enwik9 engineering. It keeps the experiments,
 the benchmark harness, the negative results, and the winning path in one place.
 
-The default single-stream maximum-compression path is **WRS3 WRT CWR2** (`c`):
-a single unsplit MCM stream over the **NEI9** pipeline followed by
-WRT dictionary preprocessing, using Qz-style text contexts, memory level 12,
+The default single-stream maximum-compression path is **WRS5 profile 3** (`c`):
+an unsplit MCM stream over the **NEI9** pipeline with WRT preprocessing, the
+reversible candC code-byte transform, the tailored M4b RoleFSM post-preprocessor
+context, Order1-off profile selection, Qz-style text contexts, memory level 12,
 SSE3 calibration, page-boundary model resets on the 6-byte WRT page pattern,
 and the current prefetch-optimized helper. It turns the 1,000,000,000-byte
-`enwik9` benchmark into a **125,218,153-byte archive** — **12.522%** of the
-input, or about **1.0017 bits per byte**. The complete pipeline encodes in
-**444.82 s** and decodes in **394.62 s**,
-restoring enwik9 byte-exact. The previous plain NEI9 p3d path (`c --no-wrt`)
-remains **125,878,430 bytes** in **422.92 s** encode / **357.74 s** decode.
-An optional fast-max path (`--wrt --splits 4`) produces **125,981,046 bytes**
-in **311.62 s** encode / **251.21 s** decode; the tighter
+`enwik9` benchmark into a **124,654,742-byte archive** — **12.465%** of the
+input, or about **0.9972 bits per byte**. The complete pipeline encodes in
+**436.69 s** and decodes in **380.45 s**, restoring enwik9 byte-exact.
+`c --no-candc` selects the WRS4 profile path (**124,882,776 bytes**, 457.06 s /
+380.78 s); `c --legacy-wrs3` selects the prior WRS3 path; the plain NEI9 p3d
+path (`c --no-wrt`) remains **125,878,430 bytes** in **422.92 s** encode /
+**357.74 s** decode. An optional fast-max path (`--wrt --splits 4`) produces
+**125,981,046 bytes** in **311.62 s** encode / **251.21 s** decode; the tighter
 `--wrt --splits 4 --primer-mb 224` path produces **125,665,957 bytes** in
 **360.49 s** encode / **305.83 s** decode. All rows are exact.
 
@@ -58,7 +60,8 @@ byte-exact: SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default (WRS3 CWR2)** | **125,218,153 B** | **444.82 s** | **394.62 s** | **10.68 / 8.22 GB** |
+| **Max — `N=1` default (WRS5 profile 3: candC + M4b + Order1-off)** | **124,654,742 B** | **436.69 s** | **380.45 s** | **11.16 / 8.22 GB** |
+| Max — `N=1` (`--no-candc`, WRS4 profile 3) | 124,882,776 B | 457.06 s | 380.78 s | 10.68 / 8.22 GB |
 | Max — `N=1` (`--no-wrt`, NEI9 p3d) | 125,878,430 B | 422.92 s | 357.74 s | 10.50 / 8.42 GB |
 | Max — `N=4` + `--wrt` (fast max) | 125,981,046 B | 311.62 s | 251.21 s | 34.32 / 30.71 GB |
 | Max — `N=4` + `--wrt --primer-mb 224` | 125,665,957 B | 360.49 s | 305.83 s | 34.82* / 30.87 GB |
@@ -71,8 +74,8 @@ byte-exact: SHA-256
 | Fast — `N=8` | 172,911,522 B | 13.25 s | 4.12 s | 5.53 / 4.79 GB |
 
 Compressed size excludes decompressor program files. For anyone adding them
-separately: the Max path uses the NEI9 wrapper (**285,248 B**) plus the MCM
-0.84 helper (**885,240 B**); the Fast path binary is **1,864,608 B**.
+separately: the Max path uses the NEI9 wrapper (**287,664 B**) plus the MCM
+0.84 helper (**886,648 B**); the Fast path binary is **1,889,112 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run. *The `N=4 --primer-mb 224` encode tree RSS is from a
 same-build run; the encode single-process peak was 8.12 GB. Fast-path
@@ -82,9 +85,10 @@ thread budget split across them. Max `N>1` uses the
 communicating split payload selected with `--splits N`; the decoder reads `N`
 from the archive. Max `N=2/4/8` use the split-lite page-reset body path
 (CMSL for N=2/8, CMSM for N=4), and `--wrt` uses WRT page-pattern CWR2;
-single-stream `--wrt` emits WRS3 (raw body, 6-byte WRT page pattern, page-reset
-profile with SSE3 blend 8); legacy CMS1-CMS9, CMSA, CWR1, and CWR2 decode are
-preserved.
+single-stream `c` emits WRS5 profile 3 (raw body, 6-byte WRT page pattern,
+page-reset profile, candC transform, M4b RoleFSM, Order1-off); `--no-candc`
+emits WRS4 profile 3; `--legacy-wrs3` emits WRS3; legacy CMS1-CMS9, CMSA,
+CWR1, CWR2, WRS3, and WRS4 decode are preserved.
 
 ## How the max path works
 
@@ -246,7 +250,7 @@ g++ -O3 -std=c++17 -pthread -Isrc scripts/split_stream.cpp -o build/split_stream
 ./build/compressonium c input.bin archive.cmp
 ./build/compressonium d archive.cmp restored.bin
 
-# Max path, default single stream (WRS3)
+# Max path, default single stream (WRS5 profile 3)
 ./build/compressonium.neif c /path/to/enwik9 archive.neif
 ./build/compressonium.neif d archive.neif restored.enwik9
 
@@ -351,14 +355,15 @@ here.
 
 ## Status
 
-Current version: **WRS3 single-stream WRT CWR2 (default `c`)** — best archive
-**125,218,153 B**, full encode **444.82 s**, full decode **394.62 s**;
-`c --no-wrt` (NEI9 p3d) **125,878,430 B**, encode **422.92 s**, decode
-**357.74 s**; optional fast-max `--splits 4 --wrt` archive **125,981,046 B**,
-encode **311.62 s**, decode **251.21 s**; `--wrt --splits 4 --primer-mb 224`
-archive **125,665,957 B**, encode **360.49 s**, decode **305.83 s**; fast mode
-40 archive **157,523,626 B**, encode **19.98 s**, decode **5.57 s**; exact
-enwik9 SHA-256.
+Current version: **WRS5 profile 3 (default `c`)** — best archive
+**124,654,742 B**, full encode **436.69 s**, full decode **380.45 s**;
+`c --no-candc` (WRS4 profile 3) **124,882,776 B**, encode **457.06 s**, decode
+**380.78 s**; `c --no-wrt` (NEI9 p3d) **125,878,430 B**, encode **422.92 s**,
+decode **357.74 s**; optional fast-max `--splits 4 --wrt` archive
+**125,981,046 B**, encode **311.62 s**, decode **251.21 s**;
+`--wrt --splits 4 --primer-mb 224` archive **125,665,957 B**, encode
+**360.49 s**, decode **305.83 s**; fast mode 40 archive **157,523,626 B**,
+encode **19.98 s**, decode **5.57 s**; exact enwik9 SHA-256.
 The open research target is **≤110 MB compressed enwik9 with ≤600 s
 decompression**; closing the remaining gap requires a materially stronger model
 or backend. See `research/` for the complete experiment trail.

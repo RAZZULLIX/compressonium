@@ -24,6 +24,7 @@
 #include <thread>
 #include <atomic>
 #include "mcm084_par.hpp"
+#include "wrt_candc.hpp"
 
 namespace mcmcomm {
 
@@ -86,7 +87,7 @@ static inline bool write_slice(const string& path, const vector<uint8_t>& in, ui
     return f.good();
 }
 
-static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz = false, bool p3 = false, bool lite = false, const string& page_pat_file = "");
+static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz = false, bool p3 = false, bool lite = false, const string& page_pat_file = "", bool order1_off = false, bool role = false, bool role_wrt = false);
 
 // Wmax fork codec: T is encoded as a standalone primer archive; after the
 // master decodes T once, it forks three children on the same model state to
@@ -301,11 +302,14 @@ static inline bool decode_wfork(const vector<uint8_t>& payload, vector<uint8_t>&
     return true;
 }
 
-static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz, bool p3, bool lite, const string& page_pat_file) {
+static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz, bool p3, bool lite, const string& page_pat_file, bool order1_off, bool role, bool role_wrt) {
     string cmd = "cd \"" + dir + "\" && GLIBC_TUNABLES=glibc.malloc.hugetlb=1 ";
     if (qz || p3 || lite) cmd += "MCM_BODY_QZ=1 ";
     if (p3) cmd += "MCM_BODY_P3=1 ";
     if (lite) cmd += "MCM_BODY_SPLIT_LITE=1 ";
+    if (order1_off) cmd += "MCM_BODY_ORDER1_OFF=1 ";
+    if (role) cmd += "MCM_BODY_ROLE=1 ";
+    if (role_wrt) cmd += "MCM_BODY_ROLE_WRT=1 ";
     if (!page_pat_file.empty()) cmd += "MCM_PAGE_PATTERN_FILE=\"" + page_pat_file + "\" ";
     cmd += "\"" + helper + "\"";
     for (const auto& a : args) cmd += " \"" + a + "\"";
@@ -913,46 +917,72 @@ static inline bool decode_comm4(const vector<uint8_t>& payload, vector<uint8_t>&
 static constexpr uint8_t kMagicWRS1[4] = {0x57u, 0x52u, 0x53u, 0x31u}; // "WRS1"
 static constexpr uint8_t kMagicWRS2[4] = {0x57u, 0x52u, 0x53u, 0x32u}; // "WRS2"
 static constexpr uint8_t kMagicWRS3[4] = {0x57u, 0x52u, 0x53u, 0x33u}; // "WRS3"
+static constexpr uint8_t kMagicWRS4[4] = {0x57u, 0x52u, 0x53u, 0x34u}; // "WRS4" profile-id container
+static constexpr uint8_t kMagicWRS5[4] = {0x57u, 0x52u, 0x53u, 0x35u}; // "WRS5" candC profile-id container
 static constexpr uint8_t kMagicCWR1[4] = {0x43u, 0x57u, 0x52u, 0x31u}; // "CWR1"
 static constexpr uint8_t kMagicCWR2[4] = {0x43u, 0x57u, 0x52u, 0x32u}; // "CWR2"
+// Profile IDs shared by WRS4 (legacy WRT) and WRS5 (candC WRT):
+//  0 canonical p3d; 1 p3d + Order1-off; 2 M4b role; 3 M4b role + Order1-off.
+static constexpr uint8_t kWrs4ProfileCanonical = 0;
+static constexpr uint8_t kWrs4ProfileOrder1Off = 1;
+static constexpr uint8_t kWrs4ProfileRole = 2;
+static constexpr uint8_t kWrs4ProfileRoleOrder1Off = 3;
+static constexpr uint8_t kWrs5ProfileCanonical = kWrs4ProfileCanonical;
 
 static inline bool is_wrt_payload(const vector<uint8_t>& payload) {
     return payload.size() >= 16 &&
            (memcmp(payload.data(), kMagicWRS1, 4) == 0 ||
             memcmp(payload.data(), kMagicWRS2, 4) == 0 ||
             memcmp(payload.data(), kMagicWRS3, 4) == 0 ||
+            memcmp(payload.data(), kMagicWRS4, 4) == 0 ||
+            memcmp(payload.data(), kMagicWRS5, 4) == 0 ||
             memcmp(payload.data(), kMagicCWR1, 4) == 0 ||
             memcmp(payload.data(), kMagicCWR2, 4) == 0);
 }
 
 static inline bool encode_wrt_single(const vector<uint8_t>& stream, vector<uint8_t>& payload,
-                                     bool cwr2 = false, const vector<uint8_t>& page_pat = {}) {
+                                     bool cwr2 = false, const vector<uint8_t>& page_pat = {},
+                                     int8_t profile_id = -1, bool candc = false) {
     if (stream.empty()) return false;
     if (cwr2 && (page_pat.empty() || page_pat.size() > 8)) return false;
+    if (candc && !cwr2) return false;
+    if (candc && profile_id < 0) profile_id = kWrs5ProfileCanonical;
+    if (profile_id >= 0 && (!cwr2 || profile_id > kWrs4ProfileRoleOrder1Off)) return false;
     char tmpl[] = "/tmp/cmpwrsXXXXXX";
     char* td = mkdtemp(tmpl);
     if (!td) return false;
     string dir(td);
     auto cleanup = [&]() { filesystem::remove_all(dir); };
     auto H = [&](const string& f) { return dir + "/" + f; };
-    if (!write_slice(H("in.bin"), stream, 0, stream.size())) { cleanup(); return false; }
+    vector<uint8_t> xstream;
+    const vector<uint8_t>* input = &stream;
+    if (candc) {
+        xstream = stream;
+        wrt_candc::transform(xstream);
+        input = &xstream;
+    }
+    if (!write_slice(H("in.bin"), *input, 0, input->size())) { cleanup(); return false; }
     string page_pat_file;
     if (cwr2) {
         page_pat_file = H("wrt_page_pat.bin");
         if (!write_slice(page_pat_file, page_pat, 0, page_pat.size())) { cleanup(); return false; }
     }
     string helper = helper_path();
+    const bool order1_off = (profile_id == kWrs4ProfileOrder1Off || profile_id == kWrs4ProfileRoleOrder1Off);
+    const bool role = (profile_id == kWrs4ProfileRole || profile_id == kWrs4ProfileRoleOrder1Off);
     bool ok = cwr2
-        ? run_helper(helper, dir, {"bodyenc", "-", "in.bin", "out.arc"}, false, true, false, page_pat_file)
+        ? run_helper(helper, dir, {"bodyenc", "-", "in.bin", "out.arc"}, false, true, false, page_pat_file, order1_off, role, role)
         : run_helper(helper, dir, {"bodyenc_qz", "-", "in.bin", "out.arc"});
     if (!ok) { cleanup(); return false; }
     vector<uint8_t> arc;
     if (!read_file_vec(H("out.arc"), arc) || arc.empty()) { cleanup(); return false; }
     payload.clear();
-    payload.reserve(12 + arc.size());
-    const uint8_t* magic = cwr2 ? kMagicWRS3 : kMagicWRS2;
+    const bool profile = (profile_id >= 0);
+    payload.reserve((profile ? 13 : 12) + arc.size());
+    const uint8_t* magic = candc ? kMagicWRS5 : (profile ? kMagicWRS4 : (cwr2 ? kMagicWRS3 : kMagicWRS2));
     for (int i = 0; i < 4; ++i) payload.push_back(magic[i]);
     put_u64(payload, (uint64_t)stream.size());
+    if (profile) payload.push_back(static_cast<uint8_t>(profile_id));
     payload.insert(payload.end(), arc.begin(), arc.end());
     cleanup();
     return true;
@@ -964,11 +994,19 @@ static inline bool decode_wrt_single(const vector<uint8_t>& payload, vector<uint
     const bool is_wrs1 = memcmp(payload.data(), kMagicWRS1, 4) == 0;
     const bool is_wrs2 = memcmp(payload.data(), kMagicWRS2, 4) == 0;
     const bool is_wrs3 = memcmp(payload.data(), kMagicWRS3, 4) == 0;
-    if (!is_wrs1 && !is_wrs2 && !is_wrs3) return false;
-    if (is_wrs3 && (page_pat.empty() || page_pat.size() > 8)) return false;
+    const bool is_wrs4 = memcmp(payload.data(), kMagicWRS4, 4) == 0;
+    const bool is_wrs5 = memcmp(payload.data(), kMagicWRS5, 4) == 0;
+    if (!is_wrs1 && !is_wrs2 && !is_wrs3 && !is_wrs4 && !is_wrs5) return false;
+    if ((is_wrs3 || is_wrs4 || is_wrs5) && (page_pat.empty() || page_pat.size() > 8)) return false;
     size_t p = 4;
     uint64_t raw_len = 0;
     if (!get_u64(payload, p, raw_len) || raw_len == 0 || raw_len > (1ull << 40)) return false;
+    uint8_t profile_id = kWrs4ProfileCanonical;
+    if (is_wrs4 || is_wrs5) {
+        if (p >= payload.size()) return false;
+        profile_id = payload[p++];
+        if (profile_id > kWrs4ProfileRoleOrder1Off) return false;
+    }
     vector<uint8_t> arc(payload.begin() + p, payload.end());
     if (arc.empty()) return false;
     char tmpl[] = "/tmp/cmpwrsdXXXXXX";
@@ -980,17 +1018,22 @@ static inline bool decode_wrt_single(const vector<uint8_t>& payload, vector<uint
     if (!write_slice(H("in.arc"), arc, 0, arc.size())) { cleanup(); return false; }
     string helper = helper_path();
     string page_pat_file;
-    if (is_wrs3) {
+    if (is_wrs3 || is_wrs4 || is_wrs5) {
         page_pat_file = H("wrt_page_pat.bin");
         if (!write_slice(page_pat_file, page_pat, 0, page_pat.size())) { cleanup(); return false; }
     }
     const char* dec_mode = is_wrs2 ? "bodydec_qz" : "bodydec";
-    bool ok = is_wrs3
-        ? run_helper(helper, dir, {dec_mode, "-", "-", "0", "in.arc", "out.raw", to_string(raw_len)}, false, true, false, page_pat_file)
+    const bool order1_off = (is_wrs4 || is_wrs5) &&
+        (profile_id == kWrs4ProfileOrder1Off || profile_id == kWrs4ProfileRoleOrder1Off);
+    const bool role = (is_wrs4 || is_wrs5) &&
+        (profile_id == kWrs4ProfileRole || profile_id == kWrs4ProfileRoleOrder1Off);
+    bool ok = (is_wrs3 || is_wrs4 || is_wrs5)
+        ? run_helper(helper, dir, {dec_mode, "-", "-", "0", "in.arc", "out.raw", to_string(raw_len)}, false, true, false, page_pat_file, order1_off, role, role)
         : run_helper(helper, dir, {dec_mode, "-", "-", "0", "in.arc", "out.raw", to_string(raw_len)});
     if (!ok) { cleanup(); return false; }
     if (!read_file_vec(H("out.raw"), out)) { cleanup(); return false; }
     cleanup();
+    if (is_wrs5) wrt_candc::transform(out);
     return out.size() == raw_len;
 }
 
@@ -1167,7 +1210,9 @@ static inline bool decode_wrt_payload(const vector<uint8_t>& payload, vector<uin
     if (payload.size() < 16) return false;
     if (memcmp(payload.data(), kMagicWRS1, 4) == 0 ||
         memcmp(payload.data(), kMagicWRS2, 4) == 0 ||
-        memcmp(payload.data(), kMagicWRS3, 4) == 0) return decode_wrt_single(payload, out, page_pat);
+        memcmp(payload.data(), kMagicWRS3, 4) == 0 ||
+        memcmp(payload.data(), kMagicWRS4, 4) == 0 ||
+        memcmp(payload.data(), kMagicWRS5, 4) == 0) return decode_wrt_single(payload, out, page_pat);
     if (memcmp(payload.data(), kMagicCWR1, 4) == 0 ||
         memcmp(payload.data(), kMagicCWR2, 4) == 0) return decode_comm_raw(payload, out, page_pat);
     return false;

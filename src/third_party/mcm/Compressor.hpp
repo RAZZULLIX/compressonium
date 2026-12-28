@@ -108,6 +108,7 @@ public:
     kTypeCMQzS,
     kTypeCMQzS2,
     kTypeCMQzS3,
+    kTypeCMQzS5,
   };
 
   class Factory {

@@ -151,6 +151,10 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
     text_profile_.EnableModel(kModelInd0);
     text_match_profile_.EnableModel(kModelInd0);
   }
+  if (order1_off_ && kInputs == 13 && qz_text_ext_) {
+    text_profile_.DisableModel(kModelOrder1);
+    text_match_profile_.DisableModel(kModelOrder1);
+  }
   qz_ctx_valid_ = false;
   qz_ind_on_ = text_profile_.ModelEnabled(kModelQzInd1) || text_match_profile_.ModelEnabled(kModelQzInd1);
   qz_need_wordskip_ = text_profile_.ModelEnabled(kModelQzWordSkip) || text_match_profile_.ModelEnabled(kModelQzWordSkip);

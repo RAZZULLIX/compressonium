@@ -224,6 +224,12 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
   }
   mcm_env_bool_override("MCM_BODY_QZ_V2", cm->qz_v2_);
   mcm_env_bool_override("MCM_BODY_PAGE_RESET", cm->page_reset_enabled_);
+  cm->order1_off_ = mcm_env_flag("MCM_BODY_ORDER1_OFF");
+  if (mcm_env_flag("MCM_BODY_ROLE")) {
+    cm->setRoleGating(true);
+    cm->setRoleDictStream(mcm_env_flag("MCM_BODY_ROLE_DICT"));
+    cm->setRoleWrt(mcm_env_flag("MCM_BODY_ROLE_WRT"));
+  }
   uint32_t ui = 0;
   if (mcm_env_u32("MCM_BODY_SSE3_BLEND", ui)) {
     if (ui > 32) ui = 32;

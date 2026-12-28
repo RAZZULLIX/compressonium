@@ -78,7 +78,7 @@ static string pre_dir() {
         "src/third_party/cmixneif/pre");
     return abs_path(d);
 }
-static bool encode_neif(const string& input, const string& output, uint32_t splits, int64_t primer_mb, bool use_wrt) {
+static bool encode_neif(const string& input, const string& output, uint32_t splits, int64_t primer_mb, bool use_wrt, int profile_id = -1, bool use_candc = true) {
     string pre = pre_dir();
     if (access((pre + "/cmix_stream").c_str(), X_OK) != 0) { cerr << "missing cmix_stream preprocessor: " << pre << "\n"; return false; }
     char tmpl[] = "/tmp/cmpneifXXXXXX";
@@ -122,7 +122,12 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
         bool wrt_ok = false;
         vector<uint8_t> page_pat = wrt_page_boundary_pattern();
         if (splits == 1) {
-            wrt_ok = mcmcomm::encode_wrt_single(wcomb, payload, true, page_pat);
+            if (profile_id >= 0) {
+                wrt_ok = mcmcomm::encode_wrt_single(wcomb, payload, true, page_pat,
+                                                    static_cast<int8_t>(profile_id), use_candc);
+            } else {
+                wrt_ok = mcmcomm::encode_wrt_single(wcomb, payload, true, page_pat);
+            }
         } else if (primer_mb != 0) {
             wrt_ok = mcmcomm::encode_comm_raw(wcomb, payload, splits, primer_mb, page_pat);
         }
@@ -341,10 +346,32 @@ int main(int argc, char** argv) {
     bool wrt_cli = false;
     bool wrt_env = false;
     bool use_wrt = false;
+    auto env_bool = [](const char* name, bool def) -> bool {
+        const char* v = getenv(name);
+        if (!v || !*v) return def;
+        if (!strcmp(v, "0") || !strcmp(v, "false") || !strcmp(v, "off")) return false;
+        if (!strcmp(v, "1") || !strcmp(v, "true") || !strcmp(v, "on")) return true;
+        return def;
+    };
+    // Default single-stream profile is WRS5 profile 3 (candC + M4b role + Order1-off).
+    bool order1_off = env_bool("COMPRESSONIUM_ORDER1_OFF", true);
+    bool order1_cli = false;
+    bool role_cli = false;
+    bool role_env = false;
+    bool use_role = env_bool("COMPRESSONIUM_ROLE", true);
+    if (getenv("COMPRESSONIUM_ROLE")) role_env = true;
+    bool candc_cli = false;
+    bool candc_env = false;
+    bool use_candc = env_bool("COMPRESSONIUM_CANDC", true);
+    if (getenv("COMPRESSONIUM_CANDC")) candc_env = true;
     if (const char* w = getenv("COMPRESSONIUM_WRT")) {
         wrt_env = true;
-        if (*w && strcmp(w, "0") != 0) use_wrt = true;
+        use_wrt = env_bool("COMPRESSONIUM_WRT", false);
     }
+    int profile_id = 3;
+    bool profile_cli = false;
+    bool legacy_cli = false;
+    bool legacy_wrs3 = false;
     for (int i = 1; i < argc; ++i) {
         string a = argv[i];
         if (a == "--splits" || a == "-splits") {
@@ -389,14 +416,76 @@ int main(int argc, char** argv) {
         } else if (a == "--no-wrt") {
             use_wrt = false;
             wrt_cli = true;
+        } else if (a == "--order1-off") {
+            order1_off = true;
+            order1_cli = true;
+        } else if (a == "--no-order1-off") {
+            order1_off = false;
+            order1_cli = true;
+        } else if (a == "--role") {
+            use_role = true;
+            role_cli = true;
+        } else if (a == "--no-role") {
+            use_role = false;
+            role_cli = true;
+        } else if (a == "--candc") {
+            use_candc = true;
+            candc_cli = true;
+        } else if (a == "--no-candc") {
+            use_candc = false;
+            candc_cli = true;
+        } else if (a == "--profile") {
+            if (i + 1 >= argc) { cerr << "missing value for --profile\n"; return 2; }
+            char* end = nullptr;
+            long v = strtol(argv[++i], &end, 10);
+            if (!end || *end || v < 0 || v > 3) {
+                cerr << "invalid --profile (expected 0..3)\n";
+                return 2;
+            }
+            profile_id = (int)v;
+            profile_cli = true;
+        } else if (a.rfind("--profile=", 0) == 0) {
+            char* end = nullptr;
+            long v = strtol(a.substr(10).c_str(), &end, 10);
+            if (!end || *end || v < 0 || v > 3) {
+                cerr << "invalid --profile (expected 0..3)\n";
+                return 2;
+            }
+            profile_id = (int)v;
+            profile_cli = true;
+        } else if (a == "--legacy-wrs3") {
+            legacy_wrs3 = true;
+            legacy_cli = true;
         } else {
             pos.push_back(a);
         }
     }
-    // WRS3 single-stream WRT CWR2 is the default ratio-first N=1 max path.
-    // --no-wrt or COMPRESSONIUM_WRT=0 restores the plain NEI9 p3d default.
+    // WRS5 single-stream WRT+candC platform is the default ratio-first max path.
+    // Default encode: WRS5 profile 3 (candC + M4b role + Order1-off).
+    // --no-wrt or COMPRESSONIUM_WRT=0 restores the plain NEI9 p3d default;
+    // --no-candc selects WRS4 channel; --profile 0..3 selects explicit profile;
+    // role/order flags toggle derived profile only when --profile is absent.
     if (!wrt_cli && !wrt_env && splits == 1) use_wrt = true;
+    const bool any_profile_cli = profile_cli || role_cli || order1_cli || candc_cli || legacy_cli;
+    if (legacy_cli && (profile_cli || role_cli || order1_cli || candc_cli)) {
+        cerr << "--legacy-wrs3 cannot be combined with --profile/--role/--order1-off/--candc\n";
+        return 2;
+    }
+    int eff_profile = legacy_wrs3 ? -1 : (profile_cli ? profile_id : ((use_role ? 2 : 0) + (order1_off ? 1 : 0)));
+    bool eff_candc = legacy_wrs3 ? false : use_candc;
+    if (!use_wrt && any_profile_cli) {
+        cerr << "--profile/--role/--order1-off/--candc/--legacy-wrs3 require the WRT/WRS path\n";
+        return 2;
+    }
+    if (splits != 1 && any_profile_cli) {
+        cerr << "profile/profile flags require --splits 1 (WRS4/WRS5 single-stream; use --no-candc for legacy split handling)\n";
+        return 2;
+    }
     if (!pos.empty() && (pos[0] == "comb-c" || pos[0] == "comb-d")) {
+        if (any_profile_cli) {
+            cerr << "--profile/--role/--candc/--order1-off/--legacy-wrs3 apply only to WRT wrapper encodes\n";
+            return 2;
+        }
         if (pos[0] == "comb-c" && pos.size() == 4) {
             char* end = nullptr;
             unsigned long long sl = strtoull(pos[1].c_str(), &end, 10);
@@ -410,17 +499,21 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (pos.size() != 3) {
-        cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] [--wrt|--no-wrt] in out | d in out\n"
-                "       (single-stream c defaults to WRS3; --no-wrt selects NEI9 p3d)\n";
+        cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] [--wrt|--no-wrt] [--profile 0..3] [--role|--no-role] [--order1-off|--no-order1-off] [--candc|--no-candc] [--legacy-wrs3] in out | d in out\n"
+                "       (single-stream c defaults to WRS5 profile 3: candC + M4b role + Order1-off; --no-candc selects WRS4; --profile 0..3 explicit profile; --no-wrt NEI9 p3d; --legacy-wrs3 legacy WRS3 encode)\n";
         return 2;
     }
     const string& cmd = pos[0];
     bool ok = false;
     if (cmd == "c" || cmd == "neif") {
-        ok = encode_neif(abs_path(pos[1]), pos[2], splits, primer_mb, use_wrt);
+        if (splits == 1) {
+            ok = encode_neif(abs_path(pos[1]), pos[2], splits, primer_mb, use_wrt, eff_profile, eff_candc);
+        } else {
+            ok = encode_neif(abs_path(pos[1]), pos[2], splits, primer_mb, use_wrt, -1, false);
+        }
     } else if (cmd == "d") {
-        if (splits_cli || primer_cli || wrt_cli) {
-            cerr << "--splits/--primer-mb/--wrt are encode-only; decoder reads format from the archive\n";
+        if (splits_cli || primer_cli || wrt_cli || order1_cli || role_cli || candc_cli || profile_cli || legacy_cli) {
+            cerr << "--splits/--primer-mb/--wrt/--profile/--order1-off/--role/--candc/--legacy-wrs3 are encode-only; decoder reads format/profile from the archive\n";
             return 2;
         }
         ok = decode_neif(abs_path(pos[1]), pos[2]);
