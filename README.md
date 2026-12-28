@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/enwik9-126%2C244%2C565%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/max%20path-444.67%20s%20encode%20%2F%20365.79%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
+  <img src="https://img.shields.io/badge/enwik9-125%2C878%2C430%20B-0b7285?style=flat-square" alt="enwik9 archive size">
+  <img src="https://img.shields.io/badge/max%20path-447.36%20s%20encode%20%2F%20364.72%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
 </p>
 
 # Compressonium
@@ -15,13 +15,14 @@ research project: a from-scratch testing ground for text transforms, context
 mixers, entropy coders, and full-enwik9 engineering. It keeps the experiments,
 the benchmark harness, the negative results, and the winning path in one place.
 
-The current maximum-compression path is **NEI9**: a single unsplit MCM
-stream over the **NEI9** preprocessing pipeline, using Qz-style text contexts,
-memory level 12, SSE3 calibration, and the current prefetch-optimized helper.
-It turns the 1,000,000,000-byte `enwik9` benchmark into a
-**126,244,565-byte archive** — **12.624%** of the input, or about **1.0100 bits
-per byte**. On the local reference machine the complete pipeline encodes in
-**444.67 s** and decodes in **365.79 s**, restoring enwik9 byte-exact.
+The current maximum-compression path is **NEI9 page-reset (p3d)**: a single
+unsplit MCM stream over the **NEI9** preprocessing pipeline, using Qz-style
+text contexts, memory level 12, SSE3 calibration, page-boundary model resets,
+and the current prefetch-optimized helper. It turns the 1,000,000,000-byte
+`enwik9` benchmark into a **125,878,430-byte archive** — **12.588%** of the
+input, or about **1.0070 bits per byte**. On the local reference machine the
+complete pipeline encodes in **447.36 s** and decodes in **364.72 s**,
+restoring enwik9 byte-exact.
 
 The fast path spans **157,523,626 bytes** (19.98 s encode / 5.57 s decode, one
 chunk) down to **172,911,522 bytes** (13.25 s / 4.12 s, eight parallel chunks)
@@ -51,7 +52,7 @@ byte-exact: SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default** | **126,244,565 B** | **444.67 s** | **365.79 s** | **10.46 / 8.42 GB** |
+| **Max — `N=1` default** | **125,878,430 B** | **447.36 s** | **364.72 s** | **10.50 / 8.42 GB** |
 | Max — `N=4` (`--splits 4`) | 127,494,187 B | 321.33 s | 235.96 s | 47.74 / 36.50 GB |
 | Max — `N=8` (`--splits 8`) | 128,000,477 B | 353.57 s | 280.97 s | 62.89 / 58.25 GB |
 | Max — `N=2` (`--splits 2`) | 128,019,064 B | 285.21 s | 212.92 s | 16.79 / 14.76 GB |
@@ -62,7 +63,7 @@ byte-exact: SHA-256
 
 Compressed size excludes decompressor program files. For anyone adding them
 separately: the Max path uses the NEI9 wrapper (**283,540 B**) plus the MCM
-0.84 helper (**878,640 B**); the Fast path binary is **1,860,072 B**.
+0.84 helper (**880,140 B**); the Fast path binary is **1,860,072 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run. Fast-path rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers,
@@ -99,7 +100,7 @@ enwik9 (1,000,000,000 B)
         13 text contexts, memory level 12, SSE3
                         │
                         ▼
-        NEI9 container → 126,244,565 B
+        NEI9 container → 125,878,430 B
 ```
 
 ### 1. NEIF/NEI9 preprocessing
@@ -149,9 +150,14 @@ Current `-q12` profile:
 - 8-state SSE3 calibration (blend 6), mixer update rates `(1800, 34)`
 - dictionary filter defaults: `dmin=5`, `n1=64`, `n2=32`
 - range coder with adaptive bit probabilities
+- page-boundary reset profile (`kTypeCMQzS3`): `</page>\n` is left literal
+  through the dictionary filter, and each page boundary resets the word,
+  interval, match, QzInd1, Ind0, and recent-byte contexts; QzInd1 slots are
+  tracked with a dirty list for an O(1)-amortized clear
 - decode/encode prefetching: two next-bit branches prefetched ahead, 60-byte
   mixer second-cache-line prefetch, cached SSE3 base/blend values
 - helper built with `-march=native -fno-stack-protector` for the reference host
+- legacy MCM archive types (`kTypeCMQzS2` and earlier) remain decodable
 
 The MCM helper is standalone, deterministic at decode time, and does not use a
 GPU or an external model. Its source lives in `src/third_party/mcm/`; the
@@ -327,13 +333,12 @@ here.
 
 ## Status
 
-Current version: **NEI9** — max archive **126,244,565 B**, full encode
-**444.67 s**, full decode **365.79 s**; fast mode 40 archive **157,523,626 B**,
-encode **19.98 s**, decode **5.57 s**; exact enwik9 SHA-256. The open research
-target is
-**≤110 MB compressed enwik9 with ≤600 s decompression**; closing the remaining
-gap requires a materially stronger model or backend. See `research/` for the
-complete experiment trail.
+Current version: **NEI9 page-reset (p3d)** — max archive **125,878,430 B**,
+full encode **447.36 s**, full decode **364.72 s**; fast mode 40 archive
+**157,523,626 B**, encode **19.98 s**, decode **5.57 s**; exact enwik9 SHA-256.
+The open research target is **≤110 MB compressed enwik9 with ≤600 s
+decompression**; closing the remaining gap requires a materially stronger model
+or backend. See `research/` for the complete experiment trail.
 
 ---
 

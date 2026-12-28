@@ -44,14 +44,16 @@ copyright notices retained in the source headers.
     `02b4e7d50a39f94d17ab3bf3d49a597a10b1f4a1`, with its `COPYING`).
   - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, statically linked
     x86-64, built with `-march=native -fno-stack-protector`, UPX-packed
-    (878,640 B), SHA-256
-    `c9b4711e68645f8ce6a23189afae44e0e6d78b201d46d130bd5463519a93fd02`.
+    (880,140 B), SHA-256
+    `e3c10808d25eed460f4a8e56a328bc3b289b1e96bd60ad1ba0e7e0681a304b4c`.
     Corresponding modified source is `src/third_party/mcm/`;
     build recipe: `src/third_party/mcm084/build.sh` (rebuild on another host
     when using a non-matching instruction set). This helper adds the
     shared-dictionary filter and primed-body modes used by communicating splits
     (`mcm_extra.hpp` in the source tree), the Qz v2 text profile, the cache/TLB
-    alignment buffer tweaks, and the current prefetch/SSE3 speed patches.
+    alignment buffer tweaks, the current prefetch/SSE3 speed patches, and the
+    page-boundary reset profile (`kTypeCMQzS3`, dirty-list QzInd1 clear and
+    literal `</page>\n` dictionary bypass).
 - Compressonium modifications in `src/third_party/mcm/`:
   - `BracketModel.hpp` — FLZ-inspired tabular line/column/above-byte context,
     gated to tabular lines.

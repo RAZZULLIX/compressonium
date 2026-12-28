@@ -361,6 +361,8 @@ namespace cm {
     bool body_tuned_ = false;
     bool qz_text_ext_ = false;
     bool qz_v2_ = false;
+    bool page_reset_enabled_ = false;
+    uint32_t page_pat_state_ = 0;
     uint32_t markup_depth_ = 0;
 
     // CM profiles.
@@ -378,6 +380,8 @@ namespace cm {
     bool qz_need_w1o2_ = false;
     uint32_t qz_ctx_idx_[3] = {};
     uint16_t qz_ind1_[65536] = {};
+    uint16_t qz_dirty_[65536] = {};
+    uint32_t qz_dirty_count_ = 0;
     uint16_t ind0_[256] = {};
 
     // Current (active) profile.
@@ -474,6 +478,9 @@ namespace cm {
     }
     void setBodyTuned(bool v) {
       body_tuned_ = v;
+    }
+    void setPageReset(bool v) {
+      page_reset_enabled_ = v;
     }
     void compress_body(Stream* in_stream, Stream* out_stream, uint64_t max_count);
     void compress_body_prime_only();
@@ -1358,6 +1365,25 @@ namespace cm {
       UpdateLearnRates();
     }
 
+    ALWAYS_INLINE void qz_ind1_update(uint32_t idx, uint8_t c) {
+      uint16_t& slot = qz_ind1_[idx];
+      if (page_reset_enabled_ && slot == 0 && c != 0) {
+        if (qz_dirty_count_ >= 65536) {
+          memset(qz_ind1_, 0, sizeof(qz_ind1_));
+          qz_dirty_count_ = 0;
+        }
+        qz_dirty_[qz_dirty_count_++] = static_cast<uint16_t>(idx);
+      }
+      slot = static_cast<uint16_t>((slot << 8) | c);
+    }
+
+    void qz_ind1_clear() {
+      for (uint32_t i = 0; i < qz_dirty_count_; ++i) {
+        qz_ind1_[qz_dirty_[i]] = 0;
+      }
+      qz_dirty_count_ = 0;
+    }
+
     void update(uint32_t c) {
       if (c == reorder_['['] || c == reorder_['{'] || c == reorder_['<']) {
         ++markup_depth_;
@@ -1382,8 +1408,7 @@ namespace cm {
       }
       if (qz_need_ind1_) {
         // Order-2 context (the two bytes before c) -> append c to its follower history.
-        uint16_t& slot = qz_ind1_[last_bytes_ & 0xFFFF];
-        slot = static_cast<uint16_t>((slot << 8) | static_cast<uint8_t>(c));
+        qz_ind1_update(static_cast<uint32_t>(last_bytes_ & 0xFFFF), static_cast<uint8_t>(c));
       }
       last_bytes_ = (last_bytes_ << 8) | static_cast<uint8_t>(c);
       if (qz_ind_on_) {
@@ -1395,6 +1420,28 @@ namespace cm {
       }
       bracket_.Update(c);
       special_char_model_.Update(c);
+      if (page_reset_enabled_) {
+        static const uint8_t kPagePat[8] = {'<', '/', 'p', 'a', 'g', 'e', '>', '\n'};
+        if (c == reorder_[kPagePat[page_pat_state_]]) {
+          if (++page_pat_state_ == 8) {
+            page_pat_state_ = 0;
+            word_model_.resetPage();
+            interval_model_ = 0;
+            interval_model2_ = 0;
+            small_interval_model_ = 0;
+            qz_ctx_valid_ = false;
+            match_model_.resetMatch();
+            miss_len_ = 0;
+            qz_ind1_clear();
+            qz_ctx_valid_ = false;
+            memset(ind0_, 0, sizeof(ind0_));
+            last_bytes_ = 0;
+            qz_ctx_valid_ = false;
+          }
+        } else {
+          page_pat_state_ = (c == reorder_[kPagePat[0]]) ? 1 : 0;
+        }
+      }
     }
 
     virtual void compress(Stream* in_stream, Stream* out_stream, uint64_t max_count);

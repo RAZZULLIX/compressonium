@@ -16,7 +16,7 @@ enwik9 byte-exact (SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default (NEI9)** | **126,244,565 B** | **444.67 s** | **365.79 s** | **10.46 / 8.42 GB** |
+| **Max — `N=1` default (NEI9 p3d)** | **125,878,430 B** | **447.36 s** | **364.72 s** | **10.50 / 8.42 GB** |
 | Max — `N=4` (`--splits 4`) | 127,494,187 B | 321.33 s | 235.96 s | 47.74 / 36.50 GB |
 | Max — `N=8` (`--splits 8`) | 128,000,477 B | 353.57 s | 280.97 s | 62.89 / 58.25 GB |
 | Max — `N=2` (`--splits 2`) | 128,019,064 B | 285.21 s | 212.92 s | 16.79 / 14.76 GB |
@@ -41,8 +41,11 @@ enwik9 byte-exact (SHA-256
    Bracket, Interval, Word-1, Interval-2, Order-1, QzInd1, QzWordSkip, Order-7
    and Ind0; memory level 12; SSE3 8-state calibration (blend 6); match model
    order 7; LZP minimum 32; match cap 32; mixer rates 1800/34; dictionary
-   filter `dmin=5, n1=64, n2=32`; range coder; two-bit-ahead decoder prefetch;
-   helper built with `-march=native -fno-stack-protector`.
+   filter `dmin=5, n1=64, n2=32`; page-boundary resets (word/interval/match,
+   QzInd1 dirty-list clear, Ind0, recent bytes) with literal `</page>\n`
+   dictionary bypass; range coder; two-bit-ahead decoder prefetch; helper built
+   with `-march=native -fno-stack-protector`. Legacy `kTypeCMQzS2` archives
+   remain decodable.
 4. **Fast mode 40:** page-ID delta, extended title echo with disambiguation
    base markers, normalized link-relation coding, title-word echo (CAP/UPPER
    variants), numeric tokenizer (URL tokens disabled after full-enwik9
@@ -53,7 +56,7 @@ enwik9 byte-exact (SHA-256
 ## Program sizes (decompressor-side assets)
 
 - Max wrapper: `build/compressonium.neif` — **283,540 B**
-- MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **878,640 B**
+- MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **880,140 B**
 - Fast binary: `build/compressonium` — **1,860,072 B**
 
 ## Guardrails

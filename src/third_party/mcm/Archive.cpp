@@ -77,7 +77,7 @@ Archive::Algorithm::Algorithm(const CompressionOptions& options, Detector::Profi
     case kCompLevelHigh: algorithm_ = Compressor::kTypeCMHigh; break;
     case kCompLevelMax: algorithm_ = Compressor::kTypeCMMax; break;
     case kCompLevelSimple: algorithm_ = Compressor::kTypeCMSimple; break;
-    case kCompLevelQz: algorithm_ = Compressor::kTypeCMQzS2; break;
+    case kCompLevelQz: algorithm_ = Compressor::kTypeCMQzS3; break;
     }
   }
   switch (profile) {
@@ -145,6 +145,14 @@ Compressor* Archive::Algorithm::CreateCompressor(const FrequencyCounter<256>& fr
     c->sse3_blend_ = 6;
     return c;
   }
+  case Compressor::kTypeCMQzS3: {
+    auto* c = new cm::CM<13, /*sse*/true>(freq, mem_usage_, lzp_enabled_, profile_);
+    c->qz_text_ext_ = true;
+    c->qz_v2_ = true;
+    c->sse3_blend_ = 6;
+    c->setPageReset(true);
+    return c;
+  }
   }
   return nullptr;
 }
@@ -188,6 +196,7 @@ Filter* Archive::Algorithm::createFilter(Stream* stream, Analyzer* analyzer, Arc
       Dict::CodeWordGeneratorFast generator;
       Dict::CodeWordSet code_words;
       auto dict_filter = new Dict::Filter(stream, 0x3, 0x4, 0x6);
+      dict_filter->setPageBypass(algorithm_ == Compressor::kTypeCMQzS3);
       const auto& dict_file = archive.Options().dict_file_;
       if (!dict_file.empty()) {
         std::ifstream fin(dict_file.c_str(), std::ios_base::in);

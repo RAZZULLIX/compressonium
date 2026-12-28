@@ -412,7 +412,9 @@ public:
 
     // State
     uint8_t last_char_;
+    uint8_t prev_char_ = 0;
     bool capital_mode_ = false;
+    bool page_bypass_ = false;
 
     // Decode data structures
     std::vector<std::string> words1b;
@@ -457,6 +459,9 @@ public:
 
     void SetFrequencies(const FrequencyCounter<256>& freq) {
       freq_ = freq;
+    }
+    void setPageBypass(bool v) {
+      page_bypass_ = v;
     }
 
     // Creates an encodable dictionary array.
@@ -640,7 +645,12 @@ public:
             bool next_word = false;
             const size_t max_out = static_cast<size_t>(out_limit - out_ptr);
             const size_t min_len = kSupportPrefix ? std::min(std::max(word_len, kMinWordLen), static_cast<size_t>(6)) : word_len;
-            if (word_len <= kMaxWordLen) {
+            const bool bypass_page = page_bypass_ && last_char_ == '/' && prev_char_ == '<' &&
+                                     word_len == 4 &&
+                                     in_ptr[0] == 'p' && in_ptr[1] == 'a' &&
+                                     in_ptr[2] == 'g' && in_ptr[3] == 'e' &&
+                                     in_ptr + 4 < in_limit && in_ptr[4] == '>';
+            if (word_len <= kMaxWordLen && !bypass_page) {
               for (size_t cur_len = word_len; cur_len >= min_len; --cur_len) {
                 WordCC cc = GetWordCase(in_ptr, cur_len);
                 std::string word(in_ptr, in_ptr + cur_len);
@@ -708,6 +718,7 @@ public:
             *(out_ptr++) = static_cast<uint8_t>(escape_char_);
           }
         }
+        if (page_bypass_) prev_char_ = last_char_;
         *(out_ptr++) = last_char_ = *(in_ptr++);
       }
       dcheck(in_ptr <= in_limit);

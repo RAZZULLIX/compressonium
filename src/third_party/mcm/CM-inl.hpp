@@ -158,6 +158,8 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   qz_need_w1o2_ = text_profile_.ModelEnabled(kModelQzW1O2) || text_match_profile_.ModelEnabled(kModelQzW1O2);
   if (qz_ind_on_) {
     memset(qz_ind1_, 0, sizeof(qz_ind1_));
+    qz_dirty_count_ = 0;
+    page_pat_state_ = 0;
   }
   // Binary model.
   size_t binary_mm_order = 6;
