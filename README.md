@@ -60,7 +60,7 @@ byte-exact: SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default (WRS5 profile 3: candC + M4b + Order1-off)** | **124,654,742 B** | **436.69 s** | **380.45 s** | **11.16 / 8.22 GB** |
+| **Max — `N=1` default (WRS5 profile 3: candC + M4b + Order1-off)** | **124,654,742 B** | **436.69 s** | **380.45 s** | **10.68 / 8.22 GB** |
 | Max — `N=1` (`--no-candc`, WRS4 profile 3) | 124,882,776 B | 457.06 s | 380.78 s | 10.68 / 8.22 GB |
 | Max — `N=1` (`--no-wrt`, NEI9 p3d) | 125,878,430 B | 422.92 s | 357.74 s | 10.50 / 8.42 GB |
 | Max — `N=4` + `--wrt` (fast max) | 125,981,046 B | 311.62 s | 251.21 s | 34.32 / 30.71 GB |
@@ -74,7 +74,7 @@ byte-exact: SHA-256
 | Fast — `N=8` | 172,911,522 B | 13.25 s | 4.12 s | 5.53 / 4.79 GB |
 
 Compressed size excludes decompressor program files. For anyone adding them
-separately: the Max path uses the NEI9 wrapper (**287,664 B**) plus the MCM
+separately: the Max path uses the NEI9 wrapper (**288,160 B**) plus the MCM
 0.84 helper (**886,648 B**); the Fast path binary is **1,889,112 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run. *The `N=4 --primer-mb 224` encode tree RSS is from a

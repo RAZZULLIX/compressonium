@@ -16,7 +16,7 @@ enwik9 byte-exact (SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default (WRS5 profile 3: candC + M4b + Order1-off)** | **124,654,742 B** | **436.69 s** | **380.45 s** | **11.16 / 8.22 GB** |
+| **Max — `N=1` default (WRS5 profile 3: candC + M4b + Order1-off)** | **124,654,742 B** | **436.69 s** | **380.45 s** | **10.68 / 8.22 GB** |
 | Max — `N=1` (`--no-candc`, WRS4 profile 3) | 124,882,776 B | 457.06 s | 380.78 s | 10.68 / 8.22 GB |
 | Max — `N=1` (`--no-wrt`, NEI9 p3d) | 125,878,430 B | 422.92 s | 357.74 s | 10.50 / 8.42 GB |
 | Max — `N=4` + `--wrt` (fast max) | 125,981,046 B | 311.62 s | 251.21 s | 34.32 / 30.71 GB |
@@ -59,11 +59,11 @@ enwik9 byte-exact (SHA-256
 
 ## Program sizes (decompressor-side assets)
 
-- Max wrapper: `build/compressonium.neif` — **287,664 B**
+- Max wrapper: `build/compressonium.neif` — **288,160 B**
 - MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **886,648 B**
 - Fast binary: `build/compressonium` — **1,889,112 B**
 
-Note: single-stream `c` defaults to WRS5 profile 3 (candC + M4b RoleFSM + Order1-off); `--no-candc` selects WRS4 profile 3; `--legacy-wrs3` selects WRS3; `--no-wrt` selects plain NEI9 p3d (`kTypeCMQzS3`). The page-reset profile is also used by split-lite `CMSL`/`CMSM` for `N=2/4/8` and by `--wrt` split `CWR2`. WRS5/WRS4 use a versioned `WRS5`/`WRS4` + raw-length + profile-id header (profiles 0 p3d, 1 Order1-off, 2 M4b, 3 M4b+Order1-off); WRS5 additionally applies the reversible candC code-byte transform. Plain `N=1` (`--no-wrt`) keeps `sse3_blend=6`, literal `</page>\n`, and MCM archive framing. Legacy `CMS1`–`CMS9`, `CMSA`, `CWR1`, `CWR2`, `WRS3`, and `WRS4` payloads decode with their original behavior. WRS5 profile 3 is the accepted ratio-for-time default on the reference machine (AMD Ryzen 9 5950X, 125 GB RAM): -563,411 B vs WRS3 (-0.45%); encode 436.69 s, decode 380.45 s, tree RSS 11.16/8.22 GB. Split-lite uses `body_tuned=false`, `qz_v2=false`, `sse3_blend=8`, page reset, and dictionary page bypass; CWR2 derives the 6-byte WRT page-boundary pattern from the pinned fx2 dictionary. `make test-legacy` covers embedded CWR1/CWR2/CMS4/CMSA fixtures and pattern-length rejection. Fast page-pattern scanning is bit-identical to the prior scan, a failed communicating split returns an error instead of silently falling back to classic chunks, and `N=4 --primer-mb 224` is a tighter fast-max option. *Encode tree RSS for `N=4 --primer-mb 224` is from a same-build 12-thread/61 GB secondary test host; reference encode single-process peak was 8.12 GB.
+Note: single-stream `c` defaults to WRS5 profile 3 (candC + M4b RoleFSM + Order1-off); `--no-candc` selects WRS4 profile 3; `--legacy-wrs3` selects WRS3; `--no-wrt` selects plain NEI9 p3d (`kTypeCMQzS3`). The page-reset profile is also used by split-lite `CMSL`/`CMSM` for `N=2/4/8` and by `--wrt` split `CWR2`. WRS5/WRS4 use a versioned `WRS5`/`WRS4` + raw-length + profile-id header (profiles 0 p3d, 1 Order1-off, 2 M4b, 3 M4b+Order1-off); WRS5 additionally applies the reversible candC code-byte transform. Plain `N=1` (`--no-wrt`) keeps `sse3_blend=6`, literal `</page>\n`, and MCM archive framing. Legacy `CMS1`–`CMS9`, `CMSA`, `CWR1`, `CWR2`, `WRS3`, and `WRS4` payloads decode with their original behavior. WRS5 profile 3 is the accepted ratio-for-time default on the reference machine (AMD Ryzen 9 5950X, 125 GB RAM): -563,411 B vs WRS3 (-0.45%); encode 436.69 s, decode 380.45 s, tree RSS 10.68/8.22 GB (streaming candC transform; no second WRT stream copy). Split-lite uses `body_tuned=false`, `qz_v2=false`, `sse3_blend=8`, page reset, and dictionary page bypass; CWR2 derives the 6-byte WRT page-boundary pattern from the pinned fx2 dictionary. `make test-legacy` covers embedded CWR1/CWR2/CMS4/CMSA fixtures and pattern-length rejection. Fast page-pattern scanning is bit-identical to the prior scan, a failed communicating split returns an error instead of silently falling back to classic chunks, and `N=4 --primer-mb 224` is a tighter fast-max option. *Encode tree RSS for `N=4 --primer-mb 224` is from a same-build 12-thread/61 GB secondary test host; reference encode single-process peak was 8.12 GB.
 
 ## Guardrails
 

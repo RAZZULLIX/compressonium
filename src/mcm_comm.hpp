@@ -87,6 +87,26 @@ static inline bool write_slice(const string& path, const vector<uint8_t>& in, ui
     return f.good();
 }
 
+// Stream the candC byte relabelling directly to disk so the wrapper never
+// holds a second full-size WRT stream copy in memory.
+static inline bool write_slice_candc(const string& path, const vector<uint8_t>& in, uint64_t off, uint64_t len) {
+    if (off > in.size() || len > in.size() - off) return false;
+    ofstream f(path, ios::binary | ios::trunc);
+    if (!f) return false;
+    const auto& t = wrt_candc::table();
+    constexpr uint64_t kChunk = 1ull << 20;
+    vector<char> buf((size_t)std::min<uint64_t>(len, kChunk));
+    uint64_t pos = 0;
+    while (pos < len) {
+        const size_t n = (size_t)std::min<uint64_t>(len - pos, kChunk);
+        const uint8_t* src = in.data() + off + pos;
+        for (size_t i = 0; i < n; ++i) buf[i] = (char)t[src[i]];
+        if (!f.write(buf.data(), (streamsize)n)) return false;
+        pos += n;
+    }
+    return f.good();
+}
+
 static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz = false, bool p3 = false, bool lite = false, const string& page_pat_file = "", bool order1_off = false, bool role = false, bool role_wrt = false);
 
 // Wmax fork codec: T is encoded as a standalone primer archive; after the
@@ -954,14 +974,8 @@ static inline bool encode_wrt_single(const vector<uint8_t>& stream, vector<uint8
     string dir(td);
     auto cleanup = [&]() { filesystem::remove_all(dir); };
     auto H = [&](const string& f) { return dir + "/" + f; };
-    vector<uint8_t> xstream;
-    const vector<uint8_t>* input = &stream;
-    if (candc) {
-        xstream = stream;
-        wrt_candc::transform(xstream);
-        input = &xstream;
-    }
-    if (!write_slice(H("in.bin"), *input, 0, input->size())) { cleanup(); return false; }
+    if (!(candc ? write_slice_candc(H("in.bin"), stream, 0, stream.size())
+                : write_slice(H("in.bin"), stream, 0, stream.size()))) { cleanup(); return false; }
     string page_pat_file;
     if (cwr2) {
         page_pat_file = H("wrt_page_pat.bin");
