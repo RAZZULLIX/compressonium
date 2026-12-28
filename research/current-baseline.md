@@ -16,7 +16,7 @@ enwik9 byte-exact (SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default (NEI9 p3d)** | **125,878,430 B** | **447.36 s** | **364.72 s** | **10.50 / 8.42 GB** |
+| **Max — `N=1` default (NEI9 p3d)** | **125,878,430 B** | **447.36 s** | **354.12 s** | **10.50 / 8.42 GB** |
 | Max — `N=4` (`--splits 4`) | 126,801,248 B | 317.22 s | 235.76 s | 55.08 / 36.49 GB |
 | Max — `N=8` (`--splits 8`) | 127,308,035 B | 350.48 s | 277.98 s | 62.89 / 58.25 GB |
 | Max — `N=2` (`--splits 2`) | 127,316,599 B | 285.19 s | 213.62 s | 16.79 / 14.75 GB |
@@ -56,7 +56,7 @@ enwik9 byte-exact (SHA-256
 ## Program sizes (decompressor-side assets)
 
 - Max wrapper: `build/compressonium.neif` — **283,704 B**
-- MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **880,316 B**
+- MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **880,564 B**
 - Fast binary: `build/compressonium` — **1,860,072 B**
 
 Note: the page-reset profile is used by the default `N=1` path (`kTypeCMQzS3`) and the split-lite communicating body path (`CMSL`/`CMSM` for `N=2/4/8`). Split-lite uses `body_tuned=false`, `qz_v2=false`, `sse3_blend=8`, page reset, and dictionary page bypass; legacy `CMS1`–`CMS9` split payloads decode with their original behavior. Fast page-pattern scanning is bit-identical to the prior scan and legacy archives remain decodable. A failed communicating split now returns an error instead of silently falling back to classic chunks.

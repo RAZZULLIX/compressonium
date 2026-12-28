@@ -377,6 +377,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   SetDataProfile(data_profile_);
   last_bytes_ = 0;
   SetUpCtxState();
+  SetupPf2Table();
   // Statistics
   if (kStatistics) {
     for (auto& c : mixer_skip_) c = 0;

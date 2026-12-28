@@ -379,6 +379,32 @@ namespace cm {
     bool qz_need_wordskip_ = false;
     bool qz_need_ind1_ = false;
     bool qz_need_w1o2_ = false;
+    // R-052: precomputed two-bit-ahead nonzero hash-line representatives.
+    // The byte state tree maps hashtable lines by (state >> 6); line 0 is
+    // prefetched per byte by PrefetchNextByteContexts and stays hot through
+    // the first nibble. Descendants two bits ahead span at most two nonzero
+    // lines for every reachable state.
+    uint8_t pf2_cnt_[256] = {};
+    uint8_t pf2_r0_[256] = {};
+    uint8_t pf2_r1_[256] = {};
+    void SetupPf2Table() {
+      for (size_t s = 0; s < 256; ++s) {
+        const size_t c0 = ctx_state_.Next(s, 0), c1 = ctx_state_.Next(s, 1);
+        const size_t g[4] = {ctx_state_.Next(c0, 0), ctx_state_.Next(c0, 1),
+                             ctx_state_.Next(c1, 0), ctx_state_.Next(c1, 1)};
+        uint8_t reps[4]; uint8_t nr = 0;
+        for (size_t j = 0; j < 4; ++j) {
+          const size_t h = g[j] >> 6;
+          if (h == 0) continue;
+          bool seen = false;
+          for (size_t q = 0; q < nr; ++q) if ((reps[q] >> 6) == h) { seen = true; break; }
+          if (!seen && nr < 4) reps[nr++] = static_cast<uint8_t>(g[j]);
+        }
+        pf2_cnt_[s] = nr;
+        pf2_r0_[s] = nr > 0 ? reps[0] : 0;
+        pf2_r1_[s] = nr > 1 ? reps[1] : 0;
+      }
+    }
     uint32_t qz_ctx_idx_[3] = {};
     uint16_t qz_ind1_[65536] = {};
     uint16_t qz_dirty_[65536] = {};
@@ -773,9 +799,20 @@ namespace cm {
 						sse3_.prefetchContext(sse3_base + (flags0 << 8) + c0);
 						sse3_.prefetchContext(sse3_base + (flags1 << 8) + c1);
 					}
-					for (size_t i = 0; i < kInputs; ++i) {
-						Prefetch(hash_table_ + (base_contexts[i] ^ c0));
-						Prefetch(hash_table_ + (base_contexts[i] ^ c1));
+					// R-052: two-bit-ahead hash prefetch of nonzero block lines.
+					if (bits > 2 && bits < kBitsPerByte - 1) {
+						const uint32_t s = static_cast<uint32_t>(cur_ctx);
+						const uint32_t cnt = pf2_cnt_[s];
+						if (cnt == 1) {
+							const size_t r0 = pf2_r0_[s];
+							for (size_t i = 0; i < kInputs; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ r0));
+						} else if (cnt >= 2) {
+							const size_t r0 = pf2_r0_[s], r1 = pf2_r1_[s];
+							for (size_t i = 0; i < kInputs; ++i) {
+								Prefetch(hash_table_ + (base_contexts[i] ^ r0));
+								Prefetch(hash_table_ + (base_contexts[i] ^ r1));
+							}
+						}
 					}
 				}
 				if (kDecode) {

@@ -52,7 +52,7 @@ byte-exact: SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` default** | **125,878,430 B** | **447.36 s** | **364.72 s** | **10.50 / 8.42 GB** |
+| **Max — `N=1` default** | **125,878,430 B** | **447.36 s** | **354.12 s** | **10.50 / 8.42 GB** |
 | Max — `N=4` (`--splits 4`) | 126,801,248 B | 317.22 s | 235.76 s | 55.08 / 36.49 GB |
 | Max — `N=8` (`--splits 8`) | 127,308,035 B | 350.48 s | 277.98 s | 62.89 / 58.25 GB |
 | Max — `N=2` (`--splits 2`) | 127,316,599 B | 285.19 s | 213.62 s | 16.79 / 14.75 GB |
@@ -63,7 +63,7 @@ byte-exact: SHA-256
 
 Compressed size excludes decompressor program files. For anyone adding them
 separately: the Max path uses the NEI9 wrapper (**283,704 B**) plus the MCM
-0.84 helper (**880,316 B**); the Fast path binary is **1,860,072 B**.
+0.84 helper (**880,564 B**); the Fast path binary is **1,860,072 B**.
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run. Fast-path rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers,
