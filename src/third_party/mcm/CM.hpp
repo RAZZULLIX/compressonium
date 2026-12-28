@@ -362,7 +362,8 @@ namespace cm {
     bool qz_text_ext_ = false;
     bool qz_v2_ = false;
     bool page_reset_enabled_ = false;
-    uint32_t page_pat_state_ = 0;
+    uint64_t page_pat64_ = 0;
+    uint8_t page_nl_reordered_ = 0;
     uint32_t markup_depth_ = 0;
 
     // CM profiles.
@@ -1362,6 +1363,15 @@ namespace cm {
         break;
       }
       reorder_.Copy(reorder);
+      {
+        static const uint8_t kPagePat[8] = {'<', '/', 'p', 'a', 'g', 'e', '>', '\n'};
+        uint64_t pat = 0;
+        for (int i = 0; i < 8; ++i) {
+          pat = (pat << 8) | static_cast<uint64_t>(reorder_[kPagePat[i]]);
+        }
+        page_pat64_ = pat;
+        page_nl_reordered_ = reorder_['\n'];
+      }
       UpdateLearnRates();
     }
 
@@ -1420,27 +1430,19 @@ namespace cm {
       }
       bracket_.Update(c);
       special_char_model_.Update(c);
-      if (page_reset_enabled_) {
-        static const uint8_t kPagePat[8] = {'<', '/', 'p', 'a', 'g', 'e', '>', '\n'};
-        if (c == reorder_[kPagePat[page_pat_state_]]) {
-          if (++page_pat_state_ == 8) {
-            page_pat_state_ = 0;
-            word_model_.resetPage();
-            interval_model_ = 0;
-            interval_model2_ = 0;
-            small_interval_model_ = 0;
-            qz_ctx_valid_ = false;
-            match_model_.resetMatch();
-            miss_len_ = 0;
-            qz_ind1_clear();
-            qz_ctx_valid_ = false;
-            memset(ind0_, 0, sizeof(ind0_));
-            last_bytes_ = 0;
-            qz_ctx_valid_ = false;
-          }
-        } else {
-          page_pat_state_ = (c == reorder_[kPagePat[0]]) ? 1 : 0;
-        }
+      if (page_reset_enabled_ && c == page_nl_reordered_ && last_bytes_ == page_pat64_) {
+        word_model_.resetPage();
+        interval_model_ = 0;
+        interval_model2_ = 0;
+        small_interval_model_ = 0;
+        qz_ctx_valid_ = false;
+        match_model_.resetMatch();
+        miss_len_ = 0;
+        qz_ind1_clear();
+        qz_ctx_valid_ = false;
+        memset(ind0_, 0, sizeof(ind0_));
+        last_bytes_ = 0;
+        qz_ctx_valid_ = false;
       }
     }
 

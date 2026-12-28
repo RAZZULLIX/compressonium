@@ -144,12 +144,16 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
         if (!comm_done && splits > 1 && primer_mb != 0) {
             if (mcmcomm::encode_comm(comb, payload, splits, primer_mb)) {
                 comm_done = true;
-            } else if (primer_mb > 0) {
-                cerr << "communicating split encode failed\n";
+            } else {
+                cerr << "communicating split encode failed (split count=" << splits
+                     << "); refusing silent fallback to classic chunks\n";
                 system(("rm -rf \"" + dir + "\"").c_str());
                 return false;
             }
         }
+        // Only an explicit --primer-mb 0 (classic independent chunks) or
+        // splits == 1 may use the classic parallel payload. A failed
+        // communicating split must not silently change format/archive size.
         if (!comm_done && !mcm084p::encode_parallel(comb, payload, splits)) return false;
     }
     vector<uint8_t> arc;

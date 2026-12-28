@@ -17,9 +17,9 @@ enwik9 byte-exact (SHA-256
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
 | **Max — `N=1` default (NEI9 p3d)** | **125,878,430 B** | **447.36 s** | **364.72 s** | **10.50 / 8.42 GB** |
-| Max — `N=4` (`--splits 4`) | 126,803,021 B | 315.86 s | 236.21 s | 55.08 / 36.49 GB |
-| Max — `N=8` (`--splits 8`) | 127,318,817 B | 349.03 s | 280.58 s | 62.89 / 58.25 GB |
-| Max — `N=2` (`--splits 2`) | 127,319,085 B | 281.95 s | 214.20 s | 16.79 / 14.75 GB |
+| Max — `N=4` (`--splits 4`) | 126,801,248 B | 317.22 s | 235.76 s | 55.08 / 36.49 GB |
+| Max — `N=8` (`--splits 8`) | 127,308,035 B | 350.48 s | 277.98 s | 62.89 / 58.25 GB |
+| Max — `N=2` (`--splits 2`) | 127,316,599 B | 285.19 s | 213.62 s | 16.79 / 14.75 GB |
 | **Fast — `N=1` default (mode 40)** | **157,523,626 B** | **19.98 s** | **5.57 s** | **5.18 / 4.39 GB** |
 | Fast — `N=2` | 162,428,708 B | 17.22 s | 4.66 s | 5.33 / 4.54 GB |
 | Fast — `N=4` | 167,563,396 B | 13.85 s | 4.27 s | 5.49 / 4.70 GB |
@@ -55,11 +55,11 @@ enwik9 byte-exact (SHA-256
 
 ## Program sizes (decompressor-side assets)
 
-- Max wrapper: `build/compressonium.neif` — **283,468 B**
-- MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **880,052 B**
+- Max wrapper: `build/compressonium.neif` — **283,704 B**
+- MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **880,316 B**
 - Fast binary: `build/compressonium` — **1,860,072 B**
 
-Note: the page-reset `kTypeCMQzS3`/split p3d profile is used by the default `N=1` path and the communicating split body path (`CMS8`/`CMS9` for `N=2/4/8`). Legacy `CMS1`–`CMS7` split payloads decode with the old behavior. The p3d split rows trade about +0.39–0.94% decode time for 0.53–0.55% smaller archives versus the prior split rows, while staying far below the 600 s decode ceiling.
+Note: the page-reset profile is used by the default `N=1` path (`kTypeCMQzS3`) and the split-lite communicating body path (`CMSL`/`CMSM` for `N=2/4/8`). Split-lite uses `body_tuned=false`, `qz_v2=false`, `sse3_blend=8`, page reset, and dictionary page bypass; legacy `CMS1`–`CMS9` split payloads decode with their original behavior. Fast page-pattern scanning is bit-identical to the prior scan and legacy archives remain decodable. A failed communicating split now returns an error instead of silently falling back to classic chunks.
 
 ## Guardrails
 

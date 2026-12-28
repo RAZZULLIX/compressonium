@@ -35,6 +35,8 @@ static constexpr uint8_t kMagicBytesTunedQz[4] = {0x43u, 0x4Du, 0x53u, 0x36u}; /
 static constexpr uint8_t kMagicBytesV2Qz[4] = {0x43u, 0x4Du, 0x53u, 0x37u}; // "CMS7"
 static constexpr uint8_t kMagicBytesTunedQzP3[4] = {0x43u, 0x4Du, 0x53u, 0x38u}; // "CMS8"
 static constexpr uint8_t kMagicBytesV2QzP3[4] = {0x43u, 0x4Du, 0x53u, 0x39u}; // "CMS9"
+static constexpr uint8_t kMagicBytesSplitLite[4] = {0x43u, 0x4Du, 0x53u, 0x4Cu}; // "CMSL"
+static constexpr uint8_t kMagicBytesSplitLite4[4] = {0x43u, 0x4Du, 0x53u, 0x4Du}; // "CMSM"
 
 static inline void put_u32(vector<uint8_t>& o, uint32_t v) {
     for (int i = 0; i < 4; ++i) o.push_back((uint8_t)(v >> (8 * i)));
@@ -83,7 +85,7 @@ static inline bool write_slice(const string& path, const vector<uint8_t>& in, ui
     return f.good();
 }
 
-static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz = false, bool p3 = false);
+static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz = false, bool p3 = false, bool lite = false);
 
 // Wmax fork codec: T is encoded as a standalone primer archive; after the
 // master decodes T once, it forks three children on the same model state to
@@ -287,10 +289,11 @@ static inline bool decode_wfork(const vector<uint8_t>& payload, vector<uint8_t>&
     return true;
 }
 
-static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz, bool p3) {
+static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz, bool p3, bool lite) {
     string cmd = "cd \"" + dir + "\" && GLIBC_TUNABLES=glibc.malloc.hugetlb=1 ";
-    if (qz || p3) cmd += "MCM_BODY_QZ=1 ";
+    if (qz || p3 || lite) cmd += "MCM_BODY_QZ=1 ";
     if (p3) cmd += "MCM_BODY_P3=1 ";
+    if (lite) cmd += "MCM_BODY_SPLIT_LITE=1 ";
     cmd += "\"" + helper + "\"";
     for (const auto& a : args) cmd += " \"" + a + "\"";
     cmd += " >/dev/null 2>&1";
@@ -362,13 +365,13 @@ static inline bool encode_comm(const vector<uint8_t>& in, vector<uint8_t>& paylo
     if (pos != L) { cleanup(); return false; }
 
     // Generate shared dictionary text + binary header.
-    if (!run_helper(helper, dir, {"dictgen", "comb.raw", "dict.txt", "hdr.bin"}, false, true)) { cleanup(); return false; }
+    if (!run_helper(helper, dir, {"dictgen", "comb.raw", "dict.txt", "hdr.bin"}, false, false, true)) { cleanup(); return false; }
     uint64_t hdr_len = 0;
     if (!file_size(H("hdr.bin"), hdr_len)) { cleanup(); return false; }
 
     // Filter all chunk raw streams + T concurrently.
     auto filter_one = [&](const string& raw, const string& body, const string& hcheck) -> bool {
-        return run_helper(helper, dir, {"dictfilter", "dict.txt", raw, body, hcheck}, false, true);
+        return run_helper(helper, dir, {"dictfilter", "dict.txt", raw, body, hcheck}, false, false, true);
     };
     atomic<bool> filter_ok(true);
     vector<thread> fthreads;
@@ -424,7 +427,7 @@ static inline bool encode_comm(const vector<uint8_t>& in, vector<uint8_t>& paylo
 
     vector<uint64_t> body_filt_len(splits, 0), body_arc_len(splits, 0), chunk_arc_len(0);
     // Compress dictionary header archive.
-    if (!run_helper(helper, dir, {"bodyenc_tuned", "-", "hdr.bin", "hdr.arc"}, true, true)) { cleanup(); return false; }
+    if (!run_helper(helper, dir, {"bodyenc_tuned", "-", "hdr.bin", "hdr.arc"}, true, false, true)) { cleanup(); return false; }
     uint64_t hdr_arc_len = 0;
     if (!file_size(H("hdr.arc"), hdr_arc_len)) { cleanup(); return false; }
 
@@ -436,7 +439,7 @@ static inline bool encode_comm(const vector<uint8_t>& in, vector<uint8_t>& paylo
             string body = (i == 0) ? "b0.filtered" : ("c" + to_string(i) + ".filtered");
             string prime = (i == 0) ? "hdr.bin" : "prime_ht.bin";
             string arc = "a" + to_string(i) + ".arc";
-            if (!run_helper(helper, dir, {"bodyenc_tuned", prime, body, arc}, true, true)) { ok = false; return; }
+            if (!run_helper(helper, dir, {"bodyenc_tuned", prime, body, arc}, true, false, true)) { ok = false; return; }
             if (!file_size(H(body), body_filt_len[i]) || !file_size(H(arc), body_arc_len[i])) ok = false;
         });
     }
@@ -449,7 +452,7 @@ static inline bool encode_comm(const vector<uint8_t>& in, vector<uint8_t>& paylo
     if (total > (uint64_t)SIZE_MAX) { cleanup(); return false; }
     payload.clear();
     payload.reserve((size_t)total);
-    for (int i = 0; i < 4; ++i) payload.push_back((uint8_t)kMagicBytesTunedQzP3[i]);
+    for (int i = 0; i < 4; ++i) payload.push_back((uint8_t)kMagicBytesSplitLite[i]);
     put_u32(payload, splits);
     put_u64(payload, a0_len);
     put_u64(payload, W);
@@ -477,7 +480,7 @@ static inline bool encode_comm(const vector<uint8_t>& in, vector<uint8_t>& paylo
     return true;
 }
 
-static inline bool decode_comm4(const vector<uint8_t>& payload, vector<uint8_t>& out, bool qz = false, bool p3 = false);
+static inline bool decode_comm4(const vector<uint8_t>& payload, vector<uint8_t>& out, bool qz = false, bool p3 = false, bool lite = false);
 
 static inline bool is_comm_payload(const vector<uint8_t>& payload) {
     return payload.size() >= 8 &&
@@ -488,7 +491,9 @@ static inline bool is_comm_payload(const vector<uint8_t>& payload) {
             memcmp(payload.data(), kMagicWFork, 4) == 0 ||
             memcmp(payload.data(), kMagicBytesV2, 4) == 0 ||
             memcmp(payload.data(), kMagicBytesV2Qz, 4) == 0 ||
-            memcmp(payload.data(), kMagicBytesV2QzP3, 4) == 0);
+            memcmp(payload.data(), kMagicBytesV2QzP3, 4) == 0 ||
+            memcmp(payload.data(), kMagicBytesSplitLite, 4) == 0 ||
+            memcmp(payload.data(), kMagicBytesSplitLite4, 4) == 0);
 }
 
 static inline bool decode_comm(const vector<uint8_t>& payload, vector<uint8_t>& out) {
@@ -504,9 +509,13 @@ static inline bool decode_comm(const vector<uint8_t>& payload, vector<uint8_t>& 
     if (payload.size() >= 8 && memcmp(payload.data(), kMagicBytesV2QzP3, 4) == 0) {
         return decode_comm4(payload, out, true, true);
     }
+    if (payload.size() >= 8 && memcmp(payload.data(), kMagicBytesSplitLite4, 4) == 0) {
+        return decode_comm4(payload, out, true, false, true);
+    }
     size_t p = 0;
+    const bool lite = payload.size() >= 8 && memcmp(payload.data(), kMagicBytesSplitLite, 4) == 0;
     const bool p3 = payload.size() >= 8 && memcmp(payload.data(), kMagicBytesTunedQzP3, 4) == 0;
-    const bool qz = p3 || (payload.size() >= 8 && memcmp(payload.data(), kMagicBytesTunedQz, 4) == 0);
+    const bool qz = p3 || lite || (payload.size() >= 8 && memcmp(payload.data(), kMagicBytesTunedQz, 4) == 0);
     const bool tuned = qz || (payload.size() >= 8 && memcmp(payload.data(), kMagicBytesTuned, 4) == 0);
     if (payload.size() < 8 ||
         (!tuned && memcmp(payload.data(), kMagicBytes, 4) != 0)) return false;
@@ -565,7 +574,7 @@ static inline bool decode_comm(const vector<uint8_t>& payload, vector<uint8_t>& 
     if (off != payload.size()) { cleanup(); return false; }
 
     // Decode dictionary header.
-    if (!run_helper(helper, dir, {dec_mode, "-", "-", "0", "hdr.arc", "hdr.bin", to_string(hdr_len)}, qz, p3)) {
+    if (!run_helper(helper, dir, {dec_mode, "-", "-", "0", "hdr.arc", "hdr.bin", to_string(hdr_len)}, qz, p3, lite)) {
         cleanup(); return false;
     }
     // Decode and unfilter all chunks concurrently.  Chunk 0 archive also serves
@@ -579,7 +588,7 @@ static inline bool decode_comm(const vector<uint8_t>& payload, vector<uint8_t>& 
             string prefix = (i == 0) ? "0" : to_string(p_len);
             string filtered = "b" + to_string(i) + ".filtered";
             string raw = "r" + to_string(i) + ".raw";
-            if (!run_helper(helper, dir, {dec_mode, "hdr.bin", prev, prefix, arc, filtered, to_string(body_filt_len[i])}, qz, p3)) { ok = false; return; }
+            if (!run_helper(helper, dir, {dec_mode, "hdr.bin", prev, prefix, arc, filtered, to_string(body_filt_len[i])}, qz, p3, lite)) { ok = false; return; }
             if (!run_helper(helper, dir, {"dictunfilter", "hdr.bin", filtered, raw})) { ok = false; return; }
         });
     }
@@ -661,7 +670,7 @@ static inline bool encode_comm4(const vector<uint8_t>& in, vector<uint8_t>& payl
     if (!write_slice(H("C2.raw"), in, c1_off + c1_len, c2_len)) { cleanup(); return false; }
 
     string helper = helper_path();
-    if (!run_helper(helper, dir, {"dictgen", "comb.raw", "dict.txt", "hdr.bin"}, false, true)) { cleanup(); return false; }
+    if (!run_helper(helper, dir, {"dictgen", "comb.raw", "dict.txt", "hdr.bin"}, false, false, true)) { cleanup(); return false; }
     uint64_t hdr_len = 0;
     if (!file_size(H("hdr.bin"), hdr_len)) { cleanup(); return false; }
     atomic<bool> fok(true);
@@ -672,7 +681,7 @@ static inline bool encode_comm4(const vector<uint8_t>& in, vector<uint8_t>& payl
             string raw = string(segs[i]) + ".raw";
             string filt = string(segs[i]) + ".filtered";
             string hc = "h" + string(segs[i]) + ".bin";
-            if (!run_helper(helper, dir, {"dictfilter", "dict.txt", raw, filt, hc}, false, true)) fok = false;
+            if (!run_helper(helper, dir, {"dictfilter", "dict.txt", raw, filt, hc}, false, false, true)) fok = false;
         });
     }
     for (auto& th : fthreads) th.join();
@@ -738,19 +747,19 @@ static inline bool encode_comm4(const vector<uint8_t>& in, vector<uint8_t>& payl
             if (!pf.good()) { cleanup(); return false; }
         }
     }
-    if (!run_helper(helper, dir, {"bodyenc_tuned", "-", "hdr.bin", "hdr.arc"}, true, true)) { cleanup(); return false; }
+    if (!run_helper(helper, dir, {"bodyenc_tuned", "-", "hdr.bin", "hdr.arc"}, true, false, true)) { cleanup(); return false; }
     atomic<bool> eok(true);
     thread ta0([&] {
-        if (!run_helper(helper, dir, {"bodyenc_tuned", "hdr.bin", "chunk0.filtered", "a0.arc"}, true, true)) eok = false;
+        if (!run_helper(helper, dir, {"bodyenc_tuned", "hdr.bin", "chunk0.filtered", "a0.arc"}, true, false, true)) eok = false;
     });
     thread ta1([&] {
-        if (!run_helper(helper, dir, {"bodyenc_tuned", "prime_ht.bin", "C1.filtered", "a1.arc"}, true, true)) eok = false;
+        if (!run_helper(helper, dir, {"bodyenc_tuned", "prime_ht.bin", "C1.filtered", "a1.arc"}, true, false, true)) eok = false;
     });
     thread tfr([&] {
         vector<string> args = {"bodyenc_tuned_fork", "prime_htc1.bin", "4",
             "piece0.filtered", "a2_0.arc", "piece1.filtered", "a2_1.arc",
             "piece2.filtered", "a2_2.arc", "piece3.filtered", "a2_3.arc"};
-        if (!run_helper(helper, dir, args, true, true)) eok = false;
+        if (!run_helper(helper, dir, args, true, false, true)) eok = false;
     });
     ta0.join(); ta1.join(); tfr.join();
     if (!eok) { cleanup(); return false; }
@@ -761,7 +770,7 @@ static inline bool encode_comm4(const vector<uint8_t>& in, vector<uint8_t>& payl
         if (!file_size(H("a2_" + to_string(i) + ".arc"), piece_arc_lens[i])) { cleanup(); return false; }
 
     payload.clear();
-    for (int i = 0; i < 4; ++i) payload.push_back(kMagicBytesV2QzP3[i]);
+    for (int i = 0; i < 4; ++i) payload.push_back(kMagicBytesSplitLite4[i]);
     put_u32(payload, 1);
     put_u64(payload, a0_len); put_u64(payload, W); put_u64(payload, c1_len); put_u64(payload, c2_len);
     put_u64(payload, hdr_len); put_u64(payload, p_len);
@@ -785,7 +794,7 @@ static inline bool encode_comm4(const vector<uint8_t>& in, vector<uint8_t>& payl
     return true;
 }
 
-static inline bool decode_comm4(const vector<uint8_t>& payload, vector<uint8_t>& out, bool qz, bool p3) {
+static inline bool decode_comm4(const vector<uint8_t>& payload, vector<uint8_t>& out, bool qz, bool p3, bool lite) {
     size_t p = 4;
     uint32_t ver = 0;
     if (!get_u32(payload, p, ver) || ver != 1) return false;
@@ -838,12 +847,12 @@ static inline bool decode_comm4(const vector<uint8_t>& payload, vector<uint8_t>&
         if (!write_blob("a2_" + to_string(i) + ".arc", piece_arc_lens[i])) { cleanup(); return false; }
     if (p != payload.size()) { cleanup(); return false; }
 
-    if (!run_helper(helper, dir, {"bodydec_tuned", "-", "-", "0", "hdr.arc", "hdr.bin", to_string(hdr_len)}, qz, p3)) {
+    if (!run_helper(helper, dir, {"bodydec_tuned", "-", "-", "0", "hdr.arc", "hdr.bin", to_string(hdr_len)}, qz, p3, lite)) {
         cleanup(); return false;
     }
     atomic<bool> ok(true);
     thread tw0([&] {
-        if (!run_helper(helper, dir, {"bodydec_tuned", "hdr.bin", "-", "0", "a0.arc", "b0.filtered", to_string(b0_filt_len)}, qz, p3)) ok = false;
+        if (!run_helper(helper, dir, {"bodydec_tuned", "hdr.bin", "-", "0", "a0.arc", "b0.filtered", to_string(b0_filt_len)}, qz, p3, lite)) ok = false;
     });
     thread tm([&] {
         vector<string> args = {"bodydec_tuned_fork", "hdr.bin", "a0.arc", to_string(p_len),
@@ -852,7 +861,7 @@ static inline bool decode_comm4(const vector<uint8_t>& payload, vector<uint8_t>&
                                "a2_1.arc", "piece1.filtered", to_string(piece_filt_lens[1]),
                                "a2_2.arc", "piece2.filtered", to_string(piece_filt_lens[2]),
                                "a2_3.arc", "piece3.filtered", to_string(piece_filt_lens[3])};
-        if (!run_helper(helper, dir, args, qz, p3)) ok = false;
+        if (!run_helper(helper, dir, args, qz, p3, lite)) ok = false;
     });
     tw0.join(); tm.join();
     if (!ok) { cleanup(); return false; }

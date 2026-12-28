@@ -87,7 +87,7 @@ static inline bool mcm_load_dict_text(const std::string& path, Dict::CodeWordSet
 }
 
 static inline int mcm_dictgen(const char* input, const char* dict_path, const char* header_path) {
-  const bool p3 = mcm_env_flag("MCM_BODY_P3");
+  const bool p3 = mcm_env_flag("MCM_BODY_P3") || mcm_env_flag("MCM_BODY_SPLIT_LITE");
   FILE* fi = fopen(input, "rb");
   if (!fi) return 1;
   MCMFileReadStream in(fi);
@@ -119,7 +119,7 @@ static inline int mcm_dictgen(const char* input, const char* dict_path, const ch
 }
 
 static inline int mcm_dictfilter(const char* dict_path, const char* input, const char* body_path, const char* header_path) {
-  const bool p3 = mcm_env_flag("MCM_BODY_P3");
+  const bool p3 = mcm_env_flag("MCM_BODY_P3") || mcm_env_flag("MCM_BODY_SPLIT_LITE");
   Dict::CodeWordSet cw;
   if (!mcm_load_dict_text(dict_path, cw)) return 1;
   FILE* fi = fopen(input, "rb");
@@ -182,6 +182,8 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
   static size_t opts[256] = {};
   cm->setOpts(opts);
   cm->setPrimeBytes(prime);
+  const bool lite = mcm_env_flag("MCM_BODY_SPLIT_LITE");
+  if (lite) { tuned = false; qz = true; }
   cm->setBodyTuned(tuned);
   const bool p3 = mcm_env_flag("MCM_BODY_P3");
   if (const char* e = getenv("MCM_BODY_QZ")) {
@@ -195,6 +197,10 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
       cm->qz_v2_ = true;
       cm->setPageReset(true);
     }
+  }
+  if (lite) {
+    cm->qz_v2_ = false;
+    cm->setPageReset(true);
   }
   return cm;
 }

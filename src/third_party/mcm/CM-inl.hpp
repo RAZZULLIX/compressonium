@@ -159,7 +159,6 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   if (qz_ind_on_) {
     memset(qz_ind1_, 0, sizeof(qz_ind1_));
     qz_dirty_count_ = 0;
-    page_pat_state_ = 0;
   }
   // Binary model.
   size_t binary_mm_order = 6;
