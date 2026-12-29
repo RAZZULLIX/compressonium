@@ -42,7 +42,10 @@ static bool bsc_encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     int initrc = bsc_init(lb_features);
     if (initrc != LIBBSC_NO_ERROR) { cerr << "libbsc init failed: " << initrc << "\n"; exit(1); }
     const uint32_t block_sz = CMP_BSC_BLOCK;
-    const int lzp_hash = LIBBSC_DEFAULT_LZPHASHSIZE;
+    // Fast-path LZP parameters tuned on full enwik9: hash 20 and min 240
+    // preserve all incompressible runs for BWT and yield a smaller archive
+    // than the library defaults (15 / 72) with identical exact output.
+    const int lzp_hash = 20;
     // Fast-path LZP threshold tuned on full enwik9: 240 preserves all
     // incompressible runs for BWT and yields a smaller archive than the
     // library default (72) with identical exact output.

@@ -34,8 +34,8 @@ path (`c --no-wrt`) remains **125,878,430 bytes** in **422.92 s** encode /
 `--wrt --splits 4 --primer-mb 224` path produces **125,665,957 bytes** in
 **360.49 s** encode / **305.83 s** decode. All rows are exact.
 
-The fast path spans **157,324,222 bytes** (21.21 s encode / 5.88 s decode, one
-chunk) down to **172,762,452 bytes** (14.62 s / 4.15 s, eight parallel chunks)
+The fast path spans **157,318,364 bytes** (21.27 s encode / 5.85 s decode, one
+chunk) down to **172,759,208 bytes** (14.79 s / 4.27 s, eight parallel chunks)
 on the full 1,000,000,000-byte input.
 
 > This repository is a working research codebase, not a product fork. The
@@ -70,10 +70,10 @@ byte-exact: SHA-256
 | Max — `N=4` (`--splits 4`) | 126,801,248 B | 314.18 s | 234.94 s | 57.76 / 38.29 GB |
 | Max — `N=8` (`--splits 8`) | 127,308,035 B | 344.81 s | 283.58 s | 65.89 / 61.02 GB |
 | Max — `N=2` (`--splits 2`) | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
-| Fast — `N=1` | **157,324,222 B** | 21.21 s | 5.88 s | 5.18 / 4.39 GB |
-| Fast — `N=2` | **162,233,062 B** | 19.56 s | 4.84 s | 5.33 / 4.54 GB |
-| Fast — `N=4` | **167,389,386 B** | 15.49 s | 4.42 s | 5.49 / 4.70 GB |
-| Fast — `N=8` | **172,762,452 B** | 14.62 s | 4.15 s | 5.53 / 4.79 GB |
+| Fast — `N=1` | **157,318,364 B** | 21.27 s | 5.85 s | 5.43 / 4.53 GB |
+| Fast — `N=2` | **162,228,800 B** | 19.93 s | 4.95 s | 5.33 / 4.54 GB |
+| Fast — `N=4` | **167,385,708 B** | 16.45 s | 4.55 s | 5.49 / 4.70 GB |
+| Fast — `N=8` | **172,759,208 B** | 14.79 s | 4.27 s | 5.53 / 4.79 GB |
 
 Compressed size excludes decompressor program files. For anyone adding them
 separately: the Max WRS6 path uses the NEI9 wrapper (**290,720 B**), the MCM
@@ -368,8 +368,8 @@ Current version: **WRS6 STACK (default `c`)** — best archive
 decode **357.74 s**; optional fast-max `--splits 4 --wrt` archive
 **125,981,046 B**, encode **311.62 s**, decode **251.21 s**;
 `--wrt --splits 4 --primer-mb 224` archive **125,665,957 B**, encode
-**360.49 s**, decode **305.83 s**; fast mode 40 archive **157,324,222 B**,
-encode **21.21 s**, decode **5.88 s**; exact enwik9 SHA-256.
+**360.49 s**, decode **305.83 s**; fast mode 40 archive **157,318,364 B**,
+encode **21.27 s**, decode **5.85 s**; exact enwik9 SHA-256.
 The open research target is **≤110 MB compressed enwik9 with ≤600 s
 decompression**; closing the remaining gap requires a materially stronger model
 or backend. See `research/` for the complete experiment trail.
