@@ -28,50 +28,29 @@ The full table of profiles, split modes, timings, RAM, and assets is in [At a gl
 
 ## At a glance
 
-Latest full-enwik9 measurements on the current build, 1,000,000,000 bytes each,
-ordered by compressed size with the smallest first. Every row restored enwik9
-byte-exact: SHA-256
+Only the best-ratio and fastest configurations for Max and Fast are shown; the
+full profile and split table is in
+[research/current-baseline.md](research/current-baseline.md). Every row restored
+enwik9 byte-exact: SHA-256
 `159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc`.
 
-| Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
-|---|---:|---:|---:|---:|
-| **Max — `N=1` (`--profile 6`: WRS6 word-label + active mixer init + induction cache)** | **123,458,285 B** | **577.16 s** | **517.50 s** | **~7.97 / ~7.97 GB** |
-| Max — `N=1` (`--profile 5`: WRS6 word-label model) | 123,581,139 B | 564.18 s | 502.34 s | ~7.97 / ~7.97 GB |
-| Max — `N=4` + `--wrt --primer-mb 224` (`--profile 6`, CWR3) | 124,189,446 B | 441.25 s | 394.06 s | ~8.24 / ~7.78 GB |
-| Max — `N=4` + `--wrt` (`--profile 6`, CWR3) | 124,497,212 B | 392.92 s | 337.32 s | ~8.09 / ~7.74 GB |
-| Max — `N=1` default (WRS6 profile 4: profile 3 + markup SSE3 + SCOWL dict + prec13 + warm prime) | 124,599,712 B | 449.21 s | 395.53 s | ~10.2 / ~8.1 GB |
-| Max — `N=8` + `--wrt` (`--profile 6`, CWR3) | 124,700,273 B | 443.81 s | 400.97 s | ~8.17 / ~7.74 GB |
-| Max — `N=2` + `--wrt` (`--profile 6`, CWR3) | 124,814,923 B | 371.06 s | 306.87 s | ~7.78 / ~7.74 GB |
-| Max — `N=1` (`--no-candc`, WRS4 profile 3) | 124,882,776 B | 457.06 s | 380.78 s | 10.68 / 8.22 GB |
-| Max — `N=4` + `--wrt --primer-mb 224` (profile 4) | 125,665,957 B | 360.49 s | 305.83 s | 34.82 / 30.87 GB |
-| Max — `N=1` (`--no-wrt`, NEI9 p3d) | 125,878,430 B | 422.92 s | 357.74 s | 10.50 / 8.42 GB |
-| Max — `N=4` + `--wrt` (profile 4, fast max) | 125,981,046 B | 311.62 s | 251.21 s | 34.32 / 30.71 GB |
-| Max — `N=4` (`--splits 4`) | 126,801,248 B | 314.18 s | 234.94 s | 57.76 / 38.29 GB |
-| Max — `N=8` (`--splits 8`) | 127,308,035 B | 344.81 s | 283.58 s | 65.89 / 61.02 GB |
-| Max — `N=2` (`--splits 2`) | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
-| Fast — `N=1` | **157,318,364 B** | 21.27 s | 5.85 s | 5.43 / 4.53 GB |
-| Fast — `N=2` | **162,228,800 B** | 19.93 s | 4.95 s | 5.33 / 4.54 GB |
-| Fast — `N=4` | **167,385,708 B** | 16.45 s | 4.55 s | 5.49 / 4.70 GB |
-| Fast — `N=8` | **172,759,208 B** | 14.79 s | 4.27 s | 5.53 / 4.79 GB |
+| Target | Parameters | Compressed size | Encode | Decode | Max RAM (enc / dec) |
+|---|---|---:|---:|---:|---:|
+| **Max best ratio** | `N=1 --profile 6` | **123,458,285 B** | **577.16 s** | **517.50 s** | **~7.97 / ~7.97 GB** |
+| **Max fastest** | `N=2 --splits 2` | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
+| **Fast best ratio** | `N=1` | 157,318,364 B | 21.27 s | 5.85 s | 5.43 / 4.53 GB |
+| **Fast fastest** | `N=8` | 172,759,208 B | 14.79 s | 4.27 s | 5.53 / 4.79 GB |
 
 Compressed size excludes decompressor program files. Current Max shipped
 assets are the NEI9 wrapper (**291,332 B**), the MCM 0.84 helper
 (**901,380 B**), and the MCM-packed WRT dictionary asset (**163,880 B**) =
-**1,356,592 B**; the Fast path binary is **1,893,616 B**. The new best profile 6
+**1,356,592 B**; the Fast path binary is **1,893,616 B**. Best-ratio Max
 accounting total is **124,814,877 B** (123,458,285 B archive + 1,356,592 B
 assets), compared with the historical profile 4 total of **125,944,900 B**
 (124,599,712 B archive + 290,348 B wrapper + 890,960 B helper + 163,880 B
-dictionary), a net **-1,130,023 B**. Profile 5 archive+current-assets total is
-**124,937,731 B**. Profile 6 WRT split archive+current-assets totals are
-**125,546,038 B** (`N=4 --primer-mb 224`), **125,853,804 B** (`N=4`),
-**126,056,865 B** (`N=8`), and **126,171,515 B** (`N=2`).
-Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
-during the full run; the WRS6 profile 4 helper single-process peak is
-**7.85 / 7.85 GB** (encode / decode). For profile 5/6 rows, RAM is the observed wrapper/helper maxrss converted to GB
-(KB/1e6, the same convention as the profile 6 rows); for split rows this is not
-a process-tree sum, and tree peaks were not separately sampled. For the profile 4
-`N=4 --primer-mb 224` row, encode tree RSS is from a same-build run; the encode
-single-process peak was 8.12 GB. Fast-path
+dictionary), a net **-1,130,023 B**.
+Max best-ratio RAM is observed wrapper/helper maxrss converted to GB
+(KB/1e6); Max fastest and Fast rows use peak live process-tree RSS. Fast-path
 rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers with the
 thread budget split across them. Max `N>1` uses the
@@ -401,23 +380,12 @@ here.
 
 ## Status
 
-Current **best archive: WRS6 profile 6 (`c --profile 6`)** — **123,458,285 B**,
-full encode **577.16 s**, full decode **517.50 s**;
-`c --profile 5` (word-label only) **123,581,139 B**, encode **564.18 s**,
-decode **502.34 s**. Profile 6 WRT splits: `--splits 4 --wrt --primer-mb 224`
-**124,189,446 B** (441.25 s / 394.06 s), `--splits 4 --wrt`
-**124,497,212 B** (392.92 s / 337.32 s), `--splits 8 --wrt`
-**124,700,273 B** (443.81 s / 400.97 s), and `--splits 2 --wrt`
-**124,814,923 B** (371.06 s / 306.87 s), all exact. The default single-stream
-`c` remains **WRS6 profile 4**
-for fastest max decode: **124,599,712 B**, encode **449.21 s**, decode
-**395.53 s**; `c --no-candc` (WRS4 profile 3) **124,882,776 B**, encode
-**457.06 s**, decode **380.78 s**; `c --no-wrt` (NEI9 p3d) **125,878,430 B**,
-encode **422.92 s**, decode **357.74 s**; optional fast-max `--splits 4 --wrt`
-archive **125,981,046 B**, encode **311.62 s**, decode **251.21 s**;
-`--wrt --splits 4 --primer-mb 224` archive **125,665,957 B**, encode
-**360.49 s**, decode **305.83 s**; fast mode 40 archive **157,318,364 B**,
-encode **21.27 s**, decode **5.85 s**; exact enwik9 SHA-256.
+- **Max best ratio** (`N=1 --profile 6`): **123,458,285 B**, encode **577.16 s**, decode **517.50 s**
+- **Max fastest** (`N=2 --splits 2`): **127,316,599 B**, encode **276.04 s**, decode **210.92 s**
+- **Fast best ratio** (`N=1`): **157,318,364 B**, encode **21.27 s**, decode **5.85 s**
+- **Fast fastest** (`N=8`): **172,759,208 B**, encode **14.79 s**, decode **4.27 s**
+All exact enwik9 SHA-256. The default single-stream `c` remains WRS6 profile 4;
+the full profile and split table is in `research/current-baseline.md`.
 This repository is a working research codebase, not a product fork. The open
 research target is **≤110 MB compressed enwik9 with ≤600 s decompression**;
 closing the remaining gap requires a materially stronger model or backend. See
