@@ -109,9 +109,12 @@ public:
     w_[index] = weight;
   }
 
-  void Init(int prob_shift, int extra = 0) {
-    for (auto& cw : w_) {
-      cw = static_cast<T>(((16 + extra) << prob_shift) / kWeights / 16);
+  void Init(int prob_shift, int extra = 0, int active_weights = 0) {
+    const int aw = active_weights > 0 ? active_weights : static_cast<int>(kWeights);
+    for (uint32_t i = 0; i < kWeights; ++i) {
+      w_[i] = i < static_cast<uint32_t>(aw)
+          ? static_cast<T>(((16 + extra) << prob_shift) / aw / 16)
+          : static_cast<T>(0);
     }
     // Last weight is skew.
     skew_ = 0;

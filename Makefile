@@ -41,7 +41,10 @@ LIBBSC_OBJS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIBBSC_CXX_SRCS)) \
 	$(patsubst %.c,$(BUILD)/obj/%.o,$(LIBBSC_C_SRCS))
 
 MCM_SRCS := Archive Huffman MCM Memory Util Compressor File LZ Tests
-MCM_OBJS := $(patsubst %,$(BUILD)/obj/mcm/%.o,$(MCM_SRCS))
+MCM_OBJS := $(patsubst %,$(BUILD)/obj/mcm/%.o,$(MCM_SRCS)) \
+	$(BUILD)/obj/mcm/WordLabelModel.o
+WORDLABEL_AVX2 ?= 1
+WORDLABEL_LOWBYTE ?= 1
 MCM_CXXFLAGS := -O3 -march=native -std=c++11 -msse2 -DNDEBUG -D_FILE_OFFSET_BITS=64 -fpermissive -w -I$(MCM)
 FX2WRT_SRCS := $(FX2WRT)/preprocessor.cpp $(FX2WRT)/dictionary.cpp
 FX2WRT_OBJS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(FX2WRT_SRCS))
@@ -49,7 +52,7 @@ FX2WRT_OBJS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(FX2WRT_SRCS))
 CPPFLAGS_LIBBSC := -I$(LIBBSC) -I$(LIBSAIS) -fopenmp -DLIBBSC_OPENMP_SUPPORT -DLIBSAIS_OPENMP
 CFLAGS_LIBBSC := -I$(LIBBSC)/platform -I$(LIBSAIS) -fopenmp -DLIBSAIS_OPENMP
 
-.PHONY: all max neif clean test test-legacy test-wrs6
+.PHONY: all max neif clean test test-legacy test-wrs6 test-wordlabel-cross
 
 all: $(BIN)
 
@@ -94,6 +97,17 @@ $(BUILD)/obj/mcm/%.o: $(MCM)/%.cpp | $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CXX) $(MCM_CXXFLAGS) -c $< -o $@
 
+# word_label: strict-FP translation unit (same policy as upstream cmix-neif).
+# WORDLABEL_AVX2/WORDLABEL_LOWBYTE mirror build.sh env toggles; all four
+# combinations use the same fixed Forward reduction order and identical
+# profile5 archives (tests/check_wordlabel_cross.sh).
+$(BUILD)/obj/mcm/WordLabelModel.o: $(MCM)/WordLabelModel.cpp $(MCM)/WordLabelModel.h | $(BUILD)
+	@mkdir -p $(dir $@)
+	$(CXX) -O3 -march=native -std=gnu++11 -msse2 -DNDEBUG -D_FILE_OFFSET_BITS=64 -fpermissive -w -I$(MCM) \
+		-ffp-contract=off -fno-math-errno -fno-builtin \
+		-DWL_AVX2=$(WORDLABEL_AVX2) -DWL_LOWBYTE=$(WORDLABEL_LOWBYTE) \
+		-c $< -o $@
+
 $(BUILD)/obj/mcm/MCM.o: $(MCM)/MCM.cpp | $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CXX) $(MCM_CXXFLAGS) -Dmain=mcm_main -c $< -o $@
@@ -118,6 +132,9 @@ test-wrs6: $(WRS6BIN)
 	@test -x src/third_party/mcm084/mcm-text || (echo "build src/third_party/mcm084/mcm-text first (bash src/third_party/mcm084/build.sh)"; exit 1)
 	@test -f src/third_party/fx2wrt/english.dic.mcm -o -n "$$COMPRESSONIUM_FX2_DICT" || (echo "english.dic.mcm asset missing"; exit 1)
 	@COMPRESSONIUM_MCM084=$$(realpath src/third_party/mcm084/mcm-text) $(WRS6BIN)
+
+test-wordlabel-cross:
+	@bash tests/check_wordlabel_cross.sh
 
 test: $(BIN)
 	@echo "Round-trip smoke test on generated 256KiB text sample:"

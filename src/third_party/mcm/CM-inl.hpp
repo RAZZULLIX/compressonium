@@ -36,6 +36,24 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
     const char* pe = getenv("MCM_PREC13");
     prec13_ = (pe != nullptr && *pe != '\0' && *pe != '0');
   }
+  {
+    const char* wl = getenv("MCM_WORD_LABEL");
+    if (wl == nullptr) wl = getenv("MCM_WORDLABEL");
+    wl_enabled_ = (wl != nullptr && *wl != '\0' && *wl != '0');
+    const char* wl2 = getenv("MCM_WORDLABEL_V2");
+    wl_v2_ = wl_enabled_ && wl2 != nullptr && *wl2 != '\0' && *wl2 != '0';
+    if (wl_state_ != nullptr) {
+      word_label::Destroy(wl_state_);
+      wl_state_ = nullptr;
+    }
+    wl_byte_high_ = false;
+    wl_advanced_ = false;
+    if (wl_enabled_) {
+      wl_state_ = word_label::Create();
+      word_label::ResetContext(wl_state_);
+      word_label::SetV2(wl_state_, wl_v2_);
+    }
+  }
   // Simple model.
   {
     size_t idx = 0;
@@ -214,7 +232,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
 
   const size_t extra_mixer_bits = 4 + mem_level_;
   const size_t mixer_bits = kMixerBits;
-  mixers_[0].Init(0x100 << extra_mixer_bits, mixer_bits, 25);
+  mixers_[0].Init(0x100 << extra_mixer_bits, mixer_bits, 25, kInputs + (wl_v2_ ? 1 : 0));
 
   for (auto& c : mixer_text_learn_) c = 9;
   for (auto& c : mixer_binary_learn_) c = 7;
@@ -304,6 +322,12 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
     // if (opts_) text_reorder[i] = opts_[i];
     text_reorder_[i] = kUseReorder ? text_reorder[i] : i;
     binary_reorder_[i] = kUseReorder ? binary_reorder[i] : i;
+  }
+  if (wl_enabled_) {
+    // High bytes are WRT codeword bytes (0x80..0xFF) and candC does not touch
+    // them.  Make the coded symbol equal the raw WRT byte in this half so the
+    // bit-tree predictor aligns directly with word_label's codeword trie.
+    for (int i = 128; i < 256; ++i) text_reorder_[i] = static_cast<uint8_t>(i);
   }
   uint8_t binary_mask_map[] = { 15,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,6,12,12,12,12,12,13,12,12,12,12,12,12,12,12,12,12,12,12,12,12,10,12,12,12,12,12,12,12,12,12,12,12,12,12,9,9,9,12,9,9,9,9,9,9,9,12,9,9,9,9,9,9,9,12,9,9,9,12,9,9,9,12,9,9,9,12,7,7,8,12,7,11,7,7,7,14,7,12,7,7,7,12,7,7,7,7,7,7,7,12,7,7,7,12,7,7,7,1,5,5,14,5,5,5,5,5,4,5,3,1,2,5,5,1,5,1,1,1,5,5,5,1,1,1,1,1,1,1,1,1,7,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,5,1,1,10,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,7,1,1,10,10,1,1,1,1,1,1,0,1,1,1,1,1,1,1,1,0, };
   uint8_t small_text_mask[] = { 7,7,7,1,4,7,3,7,7,6,7,6,6,6,6,3,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,4,6,5,5,0,2,5,7,2,5,5,7,5,4,3,3,3,3,3,3,3,3,3,3,3,3,5,7,4,1,4,0,2,2,2,2,2,2,2,2,2,2,0,2,2,2,2,2,2,2,2,2,2,2,2,1,2,2,2,2,2,2,5,6,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,7,7,7,5,7,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, };

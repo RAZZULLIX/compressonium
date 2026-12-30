@@ -107,7 +107,7 @@ static inline bool write_slice_candc(const string& path, const vector<uint8_t>& 
     return f.good();
 }
 
-static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz = false, bool p3 = false, bool lite = false, const string& page_pat_file = "", bool order1_off = false, bool role = false, bool role_wrt = false, bool prec13 = false, bool markup = false);
+static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz = false, bool p3 = false, bool lite = false, const string& page_pat_file = "", bool order1_off = false, bool role = false, bool role_wrt = false, bool prec13 = false, bool markup = false, bool wordlabel = false, bool wordlabel_v2 = false);
 
 // Wmax fork codec: T is encoded as a standalone primer archive; after the
 // master decodes T once, it forks three children on the same model state to
@@ -322,8 +322,8 @@ static inline bool decode_wfork(const vector<uint8_t>& payload, vector<uint8_t>&
     return true;
 }
 
-static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz, bool p3, bool lite, const string& page_pat_file, bool order1_off, bool role, bool role_wrt, bool prec13, bool markup) {
-    string cmd = "cd \"" + dir + "\" && GLIBC_TUNABLES=glibc.malloc.hugetlb=1 ";
+static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz, bool p3, bool lite, const string& page_pat_file, bool order1_off, bool role, bool role_wrt, bool prec13, bool markup, bool wordlabel, bool wordlabel_v2) {
+    string cmd = "cd \"" + dir + "\" && env -u MCM_WORDLABEL -u MCM_WORD_LABEL -u MCM_WORDLABEL_V2 GLIBC_TUNABLES=glibc.malloc.hugetlb=1 ";
     if (qz || p3 || lite) cmd += "MCM_BODY_QZ=1 ";
     if (p3) cmd += "MCM_BODY_P3=1 ";
     if (lite) cmd += "MCM_BODY_SPLIT_LITE=1 ";
@@ -332,6 +332,8 @@ static inline bool run_helper(const string& helper, const string& dir, const vec
     if (role_wrt) cmd += "MCM_BODY_ROLE_WRT=1 ";
     if (prec13) cmd += "MCM_PREC13=1 ";
     if (markup) cmd += "MCM_BODY_MARKUP=1 ";
+    if (wordlabel) cmd += "MCM_WORDLABEL=1 MCM_WORD_LABEL=1 ";
+    if (wordlabel_v2) cmd += "MCM_WORDLABEL_V2=1 ";
     if (!page_pat_file.empty()) cmd += "MCM_PAGE_PATTERN_FILE=\"" + page_pat_file + "\" ";
     cmd += "\"" + helper + "\"";
     for (const auto& a : args) cmd += " \"" + a + "\"";
@@ -944,6 +946,7 @@ static constexpr uint8_t kMagicWRS5[4] = {0x57u, 0x52u, 0x53u, 0x35u}; // "WRS5"
 static constexpr uint8_t kMagicWRS6[4] = {0x57u, 0x52u, 0x53u, 0x36u}; // "WRS6" candC+stack container
 static constexpr uint8_t kMagicCWR1[4] = {0x43u, 0x57u, 0x52u, 0x31u}; // "CWR1"
 static constexpr uint8_t kMagicCWR2[4] = {0x43u, 0x57u, 0x52u, 0x32u}; // "CWR2"
+static constexpr uint8_t kMagicCWR3[4] = {0x43u, 0x57u, 0x52u, 0x33u}; // "CWR3" profile-5/6 WRT split
 // Profile IDs shared by WRS4 (legacy WRT) and WRS5 (candC WRT):
 //  0 canonical p3d; 1 p3d + Order1-off; 2 M4b role; 3 M4b role + Order1-off.
 static constexpr uint8_t kWrs4ProfileCanonical = 0;
@@ -953,6 +956,11 @@ static constexpr uint8_t kWrs4ProfileRoleOrder1Off = 3;
 static constexpr uint8_t kWrs5ProfileCanonical = kWrs4ProfileCanonical;
 // WRS6 stack profile 4: profile 3 plus markup-aware SSE3 context.
 static constexpr uint8_t kWrs6ProfileStackMarkup = 4;
+// WRS6 stack profile 5: profile 4 plus the online log-bilinear word-label model.
+static constexpr uint8_t kWrs6ProfileStackWordLabel = 5;
+// WRS6 stack profile 6: profile 5 plus active-label mixer init and the
+// deterministic content-addressed word induction cache.
+static constexpr uint8_t kWrs6ProfileStackWordLabelV2 = 6;
 
 static inline bool is_wrt_payload(const vector<uint8_t>& payload) {
     return payload.size() >= 16 &&
@@ -963,7 +971,8 @@ static inline bool is_wrt_payload(const vector<uint8_t>& payload) {
             memcmp(payload.data(), kMagicWRS5, 4) == 0 ||
             memcmp(payload.data(), kMagicWRS6, 4) == 0 ||
             memcmp(payload.data(), kMagicCWR1, 4) == 0 ||
-            memcmp(payload.data(), kMagicCWR2, 4) == 0);
+            memcmp(payload.data(), kMagicCWR2, 4) == 0 ||
+            memcmp(payload.data(), kMagicCWR3, 4) == 0);
 }
 
 static inline bool encode_wrt_single(const vector<uint8_t>& stream, vector<uint8_t>& payload,
@@ -975,9 +984,10 @@ static inline bool encode_wrt_single(const vector<uint8_t>& stream, vector<uint8
     if (candc && !cwr2) return false;
     if (stack && (prime_path.empty() || !candc)) return false;
     if (candc && profile_id < 0) profile_id = kWrs5ProfileCanonical;
-    if (profile_id > kWrs6ProfileStackMarkup) return false;
-    if (profile_id == kWrs6ProfileStackMarkup && (!stack || !candc || !cwr2)) return false;
-    if (profile_id >= 0 && (!cwr2 || (profile_id > kWrs4ProfileRoleOrder1Off && profile_id != kWrs6ProfileStackMarkup))) return false;
+    const bool is_wrs6_profile = (profile_id == kWrs6ProfileStackMarkup || profile_id == kWrs6ProfileStackWordLabel || profile_id == kWrs6ProfileStackWordLabelV2);
+    if (profile_id > kWrs6ProfileStackWordLabelV2) return false;
+    if (is_wrs6_profile && (!stack || !candc || !cwr2)) return false;
+    if (profile_id >= 0 && (!cwr2 || (profile_id > kWrs4ProfileRoleOrder1Off && !is_wrs6_profile))) return false;
     char tmpl[] = "/tmp/cmpwrsXXXXXX";
     char* td = mkdtemp(tmpl);
     if (!td) return false;
@@ -992,11 +1002,13 @@ static inline bool encode_wrt_single(const vector<uint8_t>& stream, vector<uint8
         if (!write_slice(page_pat_file, page_pat, 0, page_pat.size())) { cleanup(); return false; }
     }
     string helper = helper_path();
-    const bool markup = (profile_id == kWrs6ProfileStackMarkup);
+    const bool markup = (profile_id == kWrs6ProfileStackMarkup || profile_id == kWrs6ProfileStackWordLabel || profile_id == kWrs6ProfileStackWordLabelV2);
+    const bool wordlabel = (profile_id == kWrs6ProfileStackWordLabel || profile_id == kWrs6ProfileStackWordLabelV2);
+    const bool wordlabel_v2 = (profile_id == kWrs6ProfileStackWordLabelV2);
     const bool order1_off = (profile_id == kWrs4ProfileOrder1Off || profile_id == kWrs4ProfileRoleOrder1Off || markup);
     const bool role = (profile_id == kWrs4ProfileRole || profile_id == kWrs4ProfileRoleOrder1Off || markup);
     bool ok = cwr2
-        ? run_helper(helper, dir, {"bodyenc", stack ? prime_path : string("-"), "in.bin", "out.arc"}, false, true, false, page_pat_file, order1_off, role, role, stack, markup)
+        ? run_helper(helper, dir, {"bodyenc", stack ? prime_path : string("-"), "in.bin", "out.arc"}, false, true, false, page_pat_file, order1_off, role, role, stack, markup, wordlabel, wordlabel_v2)
         : run_helper(helper, dir, {"bodyenc_qz", "-", "in.bin", "out.arc"});
     if (!ok) { cleanup(); return false; }
     vector<uint8_t> arc;
@@ -1032,8 +1044,8 @@ static inline bool decode_wrt_single(const vector<uint8_t>& payload, vector<uint
     if (is_wrs4 || is_wrs5 || is_wrs6) {
         if (p >= payload.size()) return false;
         profile_id = payload[p++];
-        if (profile_id > kWrs6ProfileStackMarkup) return false;
-        if (profile_id == kWrs6ProfileStackMarkup && !is_wrs6) return false;
+        if (profile_id > kWrs6ProfileStackWordLabelV2) return false;
+        if ((profile_id == kWrs6ProfileStackMarkup || profile_id == kWrs6ProfileStackWordLabel || profile_id == kWrs6ProfileStackWordLabelV2) && !is_wrs6) return false;
     }
     vector<uint8_t> arc(payload.begin() + p, payload.end());
     if (arc.empty()) return false;
@@ -1051,13 +1063,15 @@ static inline bool decode_wrt_single(const vector<uint8_t>& payload, vector<uint
         if (!write_slice(page_pat_file, page_pat, 0, page_pat.size())) { cleanup(); return false; }
     }
     const char* dec_mode = is_wrs2 ? "bodydec_qz" : "bodydec";
-    const bool markup = (profile_id == kWrs6ProfileStackMarkup);
+    const bool markup = (profile_id == kWrs6ProfileStackMarkup || profile_id == kWrs6ProfileStackWordLabel || profile_id == kWrs6ProfileStackWordLabelV2);
+    const bool wordlabel = (profile_id == kWrs6ProfileStackWordLabel || profile_id == kWrs6ProfileStackWordLabelV2);
+    const bool wordlabel_v2 = (profile_id == kWrs6ProfileStackWordLabelV2);
     const bool order1_off = (is_wrs4 || is_wrs5 || is_wrs6) &&
         (profile_id == kWrs4ProfileOrder1Off || profile_id == kWrs4ProfileRoleOrder1Off || markup);
     const bool role = (is_wrs4 || is_wrs5 || is_wrs6) &&
         (profile_id == kWrs4ProfileRole || profile_id == kWrs4ProfileRoleOrder1Off || markup);
     bool ok = (is_wrs3 || is_wrs4 || is_wrs5 || is_wrs6)
-        ? run_helper(helper, dir, {dec_mode, is_wrs6 ? prime_path : string("-"), "-", "0", "in.arc", "out.raw", to_string(raw_len)}, false, true, false, page_pat_file, order1_off, role, role, is_wrs6, markup)
+        ? run_helper(helper, dir, {dec_mode, is_wrs6 ? prime_path : string("-"), "-", "0", "in.arc", "out.raw", to_string(raw_len)}, false, true, false, page_pat_file, order1_off, role, role, is_wrs6, markup, wordlabel, wordlabel_v2)
         : run_helper(helper, dir, {dec_mode, "-", "-", "0", "in.arc", "out.raw", to_string(raw_len)});
     if (!ok) { cleanup(); return false; }
     if (!read_file_vec(H("out.raw"), out)) { cleanup(); return false; }
@@ -1068,8 +1082,19 @@ static inline bool decode_wrt_single(const vector<uint8_t>& payload, vector<uint
 
 static inline bool encode_comm_raw(const vector<uint8_t>& in, vector<uint8_t>& payload,
                                    uint32_t splits, int64_t primer_mb,
-                                   const vector<uint8_t>& page_pat = {}) {
+                                   const vector<uint8_t>& page_pat = {},
+                                   int8_t profile_id = -1) {
     if (splits < 2 || primer_mb == 0) return false;
+    if (profile_id >= 0 &&
+        profile_id != kWrs6ProfileStackWordLabel &&
+        profile_id != kWrs6ProfileStackWordLabelV2) return false;
+    const bool wl_profile = (profile_id >= 0);
+    const bool wordlabel = wl_profile;
+    const bool wordlabel_v2 = (profile_id == kWrs6ProfileStackWordLabelV2);
+    const bool markup = wl_profile;
+    const bool prec13 = wl_profile;
+    const bool order1_off = wl_profile;
+    const bool role = wl_profile;
     const uint64_t L = (uint64_t)in.size();
     if (L < 1024 * 1024) return false;
     uint64_t W = 0;
@@ -1125,23 +1150,25 @@ static inline bool encode_comm_raw(const vector<uint8_t>& in, vector<uint8_t>& p
     vector<uint64_t> body_arc_len(splits, 0);
     vector<thread> threads;
     threads.emplace_back([&] {
-        if (!run_helper(helper, dir, {"bodyenc", "-", "body0.raw", "a0.arc"}, false, true, false, page_pat_file)) { ok = false; return; }
+        if (!run_helper(helper, dir, {"bodyenc", "-", "body0.raw", "a0.arc"}, false, true, false, page_pat_file, order1_off, role, role, prec13, markup, wordlabel, wordlabel_v2)) { ok = false; return; }
         if (!file_size(H("a0.arc"), body_arc_len[0])) ok = false;
     });
     for (uint32_t i = 1; i < splits; ++i) {
         threads.emplace_back([&, i] {
-            if (!run_helper(helper, dir, {"bodyenc", "T.raw", "c" + to_string(i) + ".raw", "a" + to_string(i) + ".arc"}, false, true, false, page_pat_file)) { ok = false; return; }
+            if (!run_helper(helper, dir, {"bodyenc", "T.raw", "c" + to_string(i) + ".raw", "a" + to_string(i) + ".arc"}, false, true, false, page_pat_file, order1_off, role, role, prec13, markup, wordlabel, wordlabel_v2)) { ok = false; return; }
             if (!file_size(H("a" + to_string(i) + ".arc"), body_arc_len[i])) ok = false;
         });
     }
     for (auto& t : threads) t.join();
     if (!ok) { cleanup(); return false; }
 
-    uint64_t total = 4 + 4 + 8 * (2 + (splits - 1) + splits);
+    uint64_t total = 4 + (wl_profile ? 1 : 0) + 4 + 8 * (2 + (splits - 1) + splits);
     for (auto x : body_arc_len) total += x;
     payload.clear();
     payload.reserve((size_t)total);
-    for (int i = 0; i < 4; ++i) payload.push_back(kMagicCWR2[i]);
+    const uint8_t* magic = wl_profile ? kMagicCWR3 : kMagicCWR2;
+    for (int i = 0; i < 4; ++i) payload.push_back(magic[i]);
+    if (wl_profile) payload.push_back(static_cast<uint8_t>(profile_id));
     put_u32(payload, splits);
     put_u64(payload, a0_len);
     put_u64(payload, W);
@@ -1160,10 +1187,25 @@ static inline bool decode_comm_raw(const vector<uint8_t>& payload, vector<uint8_
                                    const vector<uint8_t>& page_pat = {}) {
     if (payload.size() < 16 ||
         (memcmp(payload.data(), kMagicCWR1, 4) != 0 &&
-         memcmp(payload.data(), kMagicCWR2, 4) != 0)) return false;
-    const bool p3 = memcmp(payload.data(), kMagicCWR2, 4) == 0;
+         memcmp(payload.data(), kMagicCWR2, 4) != 0 &&
+         memcmp(payload.data(), kMagicCWR3, 4) != 0)) return false;
+    const bool is_cwr3 = memcmp(payload.data(), kMagicCWR3, 4) == 0;
+    const bool p3 = memcmp(payload.data(), kMagicCWR2, 4) == 0 || is_cwr3;
     if (p3 && (page_pat.empty() || page_pat.size() > 8)) return false;
     size_t p = 4;
+    int8_t profile_id = -1;
+    if (is_cwr3) {
+        if (p >= payload.size()) return false;
+        profile_id = static_cast<int8_t>(payload[p++]);
+        if (profile_id != kWrs6ProfileStackWordLabel &&
+            profile_id != kWrs6ProfileStackWordLabelV2) return false;
+    }
+    const bool wordlabel = is_cwr3;
+    const bool wordlabel_v2 = (profile_id == kWrs6ProfileStackWordLabelV2);
+    const bool markup = is_cwr3;
+    const bool prec13 = is_cwr3;
+    const bool order1_off = is_cwr3;
+    const bool role = is_cwr3;
     uint32_t splits = 0;
     if (!get_u32(payload, p, splits) || splits < 2 || splits > mcm084p::kMaxSplits) return false;
     uint64_t a0_len = 0, W = 0;
@@ -1208,11 +1250,11 @@ static inline bool decode_comm_raw(const vector<uint8_t>& payload, vector<uint8_
     atomic<bool> ok(true);
     vector<thread> threads;
     threads.emplace_back([&] {
-        if (!run_helper(helper, dir, {"bodydec", "-", "-", "0", "a0.arc", "r0.raw", to_string(W + a0_len)}, false, p3, false, page_pat_file)) ok = false;
+        if (!run_helper(helper, dir, {"bodydec", "-", "-", "0", "a0.arc", "r0.raw", to_string(W + a0_len)}, false, p3, false, page_pat_file, order1_off, role, role, prec13, markup, wordlabel, wordlabel_v2)) ok = false;
     });
     for (uint32_t i = 1; i < splits; ++i) {
         threads.emplace_back([&, i] {
-            if (!run_helper(helper, dir, {"bodydec", "-", "a0.arc", to_string(W), "a" + to_string(i) + ".arc", "r" + to_string(i) + ".raw", to_string(c_lens[i - 1])}, false, p3, false, page_pat_file)) ok = false;
+            if (!run_helper(helper, dir, {"bodydec", "-", "a0.arc", to_string(W), "a" + to_string(i) + ".arc", "r" + to_string(i) + ".raw", to_string(c_lens[i - 1])}, false, p3, false, page_pat_file, order1_off, role, role, prec13, markup, wordlabel, wordlabel_v2)) ok = false;
         });
     }
     for (auto& t : threads) t.join();
@@ -1244,7 +1286,8 @@ static inline bool decode_wrt_payload(const vector<uint8_t>& payload, vector<uin
         memcmp(payload.data(), kMagicWRS5, 4) == 0 ||
         memcmp(payload.data(), kMagicWRS6, 4) == 0) return decode_wrt_single(payload, out, page_pat, prime_path);
     if (memcmp(payload.data(), kMagicCWR1, 4) == 0 ||
-        memcmp(payload.data(), kMagicCWR2, 4) == 0) return decode_comm_raw(payload, out, page_pat);
+        memcmp(payload.data(), kMagicCWR2, 4) == 0 ||
+        memcmp(payload.data(), kMagicCWR3, 4) == 0) return decode_comm_raw(payload, out, page_pat);
     return false;
 }
 

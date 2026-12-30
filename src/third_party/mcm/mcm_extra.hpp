@@ -260,6 +260,13 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
 
 static inline int mcm_bodyenc(const char* prime_path, const char* input, const char* output,
                               bool tuned = false, bool qz = false) {
+    if (tuned || qz) {
+      // Dictionary/other qz/tuned archives are canonical profile-4 payloads;
+      // never let an inherited profile-5 word-label environment alter them.
+      ::unsetenv("MCM_WORD_LABEL");
+      ::unsetenv("MCM_WORDLABEL");
+      ::unsetenv("MCM_WORDLABEL_V2");
+    }
   std::vector<uint8_t> prime;
   if (std::strcmp(prime_path, "-") != 0 && !mcm_read_file(prime_path, prime)) return 1;
   FILE* fi = fopen(input, "rb");
@@ -280,6 +287,13 @@ static inline int mcm_bodyenc(const char* prime_path, const char* input, const c
 static inline int mcm_bodydec(const char* prime_path, const char* prev_path, uint64_t prefix_count,
                               const char* input, const char* output, uint64_t out_count,
                               bool tuned = false, bool qz = false) {
+    if (tuned || qz) {
+      // Dictionary/other qz/tuned archives are canonical profile-4 payloads;
+      // never let an inherited profile-5 word-label environment alter them.
+      ::unsetenv("MCM_WORD_LABEL");
+      ::unsetenv("MCM_WORDLABEL");
+      ::unsetenv("MCM_WORDLABEL_V2");
+    }
   std::vector<uint8_t> prime;
   if (std::strcmp(prime_path, "-") != 0 && !mcm_read_file(prime_path, prime)) return 1;
   FILE* fp = nullptr;

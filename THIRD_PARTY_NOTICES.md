@@ -147,6 +147,25 @@ combined work.
   provenance are in `src/third_party/fx2wrt/provenance/`; no Norvig/Google/LDC
   frequency data is included.
 
+## word_label model (WRS6 profiles 5 and 6)
+
+- **Origin:** zmix 1.0 by James Byrne, build option `wordlbl` (tied-decay
+  variant), GPL-3.0-or-later. Log-bilinear and hierarchical-softmax model
+  ideas cited by the upstream source: Mnih and Hinton 2007, "Three New
+  Graphical Models for Statistical Language Modelling"; Morin and Bengio 2005,
+  "Hierarchical Probabilistic Neural Network Language Model".
+- **Location:** `src/third_party/mcm/WordLabelModel.cpp`,
+  `src/third_party/mcm/WordLabelModel.h`, and the profile-5/6 integration in
+  `src/third_party/mcm/CM.hpp`, `CM-inl.hpp`, `Mixer.hpp`, and `mcm_extra.hpp`.
+- **License:** GPL-3.0-or-later (compatible with the repository GPL).
+- **Compressonium changes:** ported to the 65,360-word four-band WRT
+  dictionary geometry; strict-FP separate translation unit; AVX2 and low-byte
+  fast paths with scalar/AVX identical fixed reduction order; WRS6 profile 5
+  env/self-describing integration; profile 6 active 14-input mixer
+  initialization and deterministic 64K-entry content-addressed induction
+  cache. The original model mechanism and hyper-parameters are attributed;
+  Compressonium modifications are released under GPL-3.0-or-later.
+
 ## libbsc, libsais, and libcubwt
 
 **Upstream:** bsc / libbsc by Ilya Grebnov and contributors. See

@@ -48,6 +48,7 @@
 #include "StateMap.hpp"
 #include "Util.hpp"
 #include "WordModel.hpp"
+#include "WordLabelModel.h"
 #include "SSE.hpp"
 
 // Selected gating variant: skip the text-profile Order7 hash lookup on
@@ -237,6 +238,12 @@ namespace cm {
   template <size_t kInputs, bool kUseSSE, typename HistoryType = VoidHistoryWriter>
   class CM : public Compressor {
   public:
+    ~CM() {
+      if (wl_state_ != nullptr) {
+        word_label::Destroy(wl_state_);
+        wl_state_ = nullptr;
+      }
+    }
     // Internal set of special profiles.
     enum DataProfile {
       kProfileText,
@@ -321,7 +328,7 @@ namespace cm {
     uint64_t interval2_mask_ = 0;
 
     // Mixers
-    typedef Mixer<int, kInputs> CMMixer;
+    typedef Mixer<int, kInputs + 1> CMMixer;
     static constexpr size_t kNumMixers = 1;
     static constexpr size_t kMixerBits16 = 15;
     static constexpr size_t kMixerBits32 = 17;
@@ -365,6 +372,12 @@ namespace cm {
     bool qz_v2_ = false;
     bool prec13_ = false;
     bool order1_off_ = false;
+    // WRS6 word-label input (upstream cmix-neif log-bilinear WRT word model).
+    bool wl_enabled_ = false;
+    bool wl_v2_ = false;
+    bool wl_byte_high_ = false;
+    bool wl_advanced_ = false;
+    word_label::State* wl_state_ = nullptr;
     // WRS6 profile 4: SSE3 context bit 1 splits markup depth instead of
     // long-match length (markup vs body text), keeping all legacy profiles
     // bit-identical when disabled.
@@ -818,6 +831,19 @@ namespace cm {
 				if (kInputs > 13) p13 = stp_maps[13][s13];
 				if (kInputs > 14) p14 = stp_maps[14][s14];
 				if (kInputs > 15) p15 = stp_maps[15][s15];
+        if (wl_enabled_ && kBits == kBitsPerByte && kBitType != kBitTypeLZP && wl_byte_high_) {
+          const float zl = word_label::Forward(wl_state_);
+          const bool wl_live = word_label::Live(wl_state_);
+          if (wl_live && zl != 0.0f) {
+            const float pp = word_label::LastLiveProbability(wl_state_);
+            int q = static_cast<int>(pp * 4095.0f + 0.5f);
+            if (q < 1) q = 1;
+            else if (q > 4095) q = 4095;
+            p13 = table_.st(static_cast<uint32_t>(q));
+          } else {
+            p13 = 0;
+          }
+        }
 				int m0p, m1p, m2p, stage2p;
 				CMMixer* m0 = mixer_base + mixer_ctx;
 				m0p = m0->P(kMixerBits, p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15);
@@ -908,6 +934,17 @@ namespace cm {
 					}
 				}
 				dcheck(bit < 2);
+				if (wl_enabled_ && kBits == kBitsPerByte && kBitType != kBitTypeLZP) {
+					if (bits == kBitsPerByte) {
+						if (bit) {
+							wl_byte_high_ = true;
+							wl_advanced_ = true;
+							word_label::Perceive(wl_state_, 1);
+						}
+					} else if (wl_byte_high_) {
+						word_label::Perceive(wl_state_, static_cast<int>(bit));
+					}
+				}
 
 				const size_t kLimit = kMaxLearn - 1;
 				const size_t kDelta = 5;
@@ -1270,6 +1307,8 @@ namespace cm {
 
     template <const bool decode, typename TStream>
     size_t processByte(TStream& stream, uint32_t c = 0) {
+      wl_byte_high_ = false;
+      wl_advanced_ = false;
       size_t base_contexts[kInputs] = {};
       auto* ctx_ptr = base_contexts;
 
@@ -1548,7 +1587,27 @@ namespace cm {
       if (role_gating_) role_model_.ResetPage();
     }
 
+    static ALWAYS_INLINE uint8_t WlUndoCandC(uint8_t b) {
+      if (b == 0x3du) return 0x40u;
+      if (b == 0x40u) return 0x3du;
+      if (b == 0x3fu) return 0x0cu;
+      if (b == 0x0cu) return 0x3fu;
+      if (b == 0x3au) return 0x07u;
+      if (b == 0x07u) return 0x3au;
+      return b;
+    }
+
     void update(uint32_t c) {
+      if (wl_enabled_ && !wl_advanced_) {
+                const uint8_t raw_in = static_cast<uint8_t>(reorder_.Backward(c));
+                const uint8_t wrt = WlUndoCandC(raw_in);
+                if (!word_label::ObserveNonLive(wl_state_, static_cast<int>(wrt))) {
+                    for (int bi = 7; bi >= 0; --bi) {
+                        word_label::Forward(wl_state_);
+                        word_label::Perceive(wl_state_, (wrt >> bi) & 1);
+                    }
+                }
+      }
       if (role_gating_) role_model_.Update(static_cast<uint8_t>(c));
       if (c == reorder_['['] || c == reorder_['{'] || c == reorder_['<']) {
         ++markup_depth_;
