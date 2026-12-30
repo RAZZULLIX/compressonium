@@ -35,15 +35,15 @@ byte-exact: SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` (`--profile 6`: WRS6 word-label + active mixer init + induction cache)** | **123,458,285 B** | **577.16 s** | **517.50 s** | **~7.97 / ~7.97 GB†** |
-| Max — `N=1` (`--profile 5`: WRS6 word-label model) | 123,581,139 B | 564.18 s | 502.34 s | ~7.97 / ~7.97 GB† |
-| Max — `N=4` + `--wrt --primer-mb 224` (`--profile 6`, CWR3) | 124,189,446 B | 441.25 s | 394.06 s | ~8.24 / ~7.78 GB† |
-| Max — `N=4` + `--wrt` (`--profile 6`, CWR3) | 124,497,212 B | 392.92 s | 337.32 s | ~8.09 / ~7.74 GB† |
+| **Max — `N=1` (`--profile 6`: WRS6 word-label + active mixer init + induction cache)** | **123,458,285 B** | **577.16 s** | **517.50 s** | **~7.97 / ~7.97 GB** |
+| Max — `N=1` (`--profile 5`: WRS6 word-label model) | 123,581,139 B | 564.18 s | 502.34 s | ~7.97 / ~7.97 GB |
+| Max — `N=4` + `--wrt --primer-mb 224` (`--profile 6`, CWR3) | 124,189,446 B | 441.25 s | 394.06 s | ~8.24 / ~7.78 GB |
+| Max — `N=4` + `--wrt` (`--profile 6`, CWR3) | 124,497,212 B | 392.92 s | 337.32 s | ~8.09 / ~7.74 GB |
 | Max — `N=1` default (WRS6 profile 4: profile 3 + markup SSE3 + SCOWL dict + prec13 + warm prime) | 124,599,712 B | 449.21 s | 395.53 s | ~10.2 / ~8.1 GB |
-| Max — `N=8` + `--wrt` (`--profile 6`, CWR3) | 124,700,273 B | 443.81 s | 400.97 s | ~8.17 / ~7.74 GB† |
-| Max — `N=2` + `--wrt` (`--profile 6`, CWR3) | 124,814,923 B | 371.06 s | 306.87 s | ~7.78 / ~7.74 GB† |
+| Max — `N=8` + `--wrt` (`--profile 6`, CWR3) | 124,700,273 B | 443.81 s | 400.97 s | ~8.17 / ~7.74 GB |
+| Max — `N=2` + `--wrt` (`--profile 6`, CWR3) | 124,814,923 B | 371.06 s | 306.87 s | ~7.78 / ~7.74 GB |
 | Max — `N=1` (`--no-candc`, WRS4 profile 3) | 124,882,776 B | 457.06 s | 380.78 s | 10.68 / 8.22 GB |
-| Max — `N=4` + `--wrt --primer-mb 224` (profile 4) | 125,665,957 B | 360.49 s | 305.83 s | 34.82* / 30.87 GB |
+| Max — `N=4` + `--wrt --primer-mb 224` (profile 4) | 125,665,957 B | 360.49 s | 305.83 s | 34.82 / 30.87 GB |
 | Max — `N=1` (`--no-wrt`, NEI9 p3d) | 125,878,430 B | 422.92 s | 357.74 s | 10.50 / 8.42 GB |
 | Max — `N=4` + `--wrt` (profile 4, fast max) | 125,981,046 B | 311.62 s | 251.21 s | 34.32 / 30.71 GB |
 | Max — `N=4` (`--splits 4`) | 126,801,248 B | 314.18 s | 234.94 s | 57.76 / 38.29 GB |
@@ -67,10 +67,10 @@ dictionary), a net **-1,130,023 B**. Profile 5 archive+current-assets total is
 **126,056,865 B** (`N=8`), and **126,171,515 B** (`N=2`).
 Max RAM is the peak live process-tree RSS (wrapper plus all workers), sampled
 during the full run; the WRS6 profile 4 helper single-process peak is
-**7.85 / 7.85 GB** (encode / decode). †Profile 5/6 RAM is the observed wrapper/helper maxrss converted to GB
+**7.85 / 7.85 GB** (encode / decode). For profile 5/6 rows, RAM is the observed wrapper/helper maxrss converted to GB
 (KB/1e6, the same convention as the profile 6 rows); for split rows this is not
-a process-tree sum, and tree peaks were not separately sampled. *The profile 4
-`N=4 --primer-mb 224` encode tree RSS is from a same-build run; the encode
+a process-tree sum, and tree peaks were not separately sampled. For the profile 4
+`N=4 --primer-mb 224` row, encode tree RSS is from a same-build run; the encode
 single-process peak was 8.12 GB. Fast-path
 rows are full-enwik9 runs of
 `build/compressonium` with external chunk splits: `N` parallel workers with the
