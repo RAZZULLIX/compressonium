@@ -15,6 +15,11 @@ BUILD := build
 BIN := $(BUILD)/compressonium
 MAXBIN := $(BUILD)/compressonium.max
 NEIFBIN := $(BUILD)/compressonium.neif
+RAWBIN := $(BUILD)/compressonium.neif.raw
+XZLAUNCH := $(BUILD)/xzlaunch
+HELPER := src/third_party/mcm084/mcm-text
+HELPER_RAW := $(BUILD)/mcm-text.raw
+PACK_DISPATCH := $(BUILD)/mcm084/mcm-text
 LEGACYBIN := $(BUILD)/check_legacy_fixtures
 WRS6BIN := $(BUILD)/check_wrs6_stack
 LIBBSC := src/third_party/libbsc
@@ -63,16 +68,31 @@ release: $(BIN)
 
 max: $(MAXBIN)
 
-neif: $(NEIFBIN)
+neif: $(NEIFBIN) $(PACK_DISPATCH)
 
 NEIF_FLAGS := -O2 -march=native -ffp-contract=off -fno-exceptions -fno-rtti -fno-math-errno -fno-builtin -std=c++17 -w -I src -I src/third_party/cmixneif -I src/third_party/cmixneif/readalike_prepr -I src/third_party/cmixneif/preprocess
 
-$(NEIFBIN): src/compressonium_neif.cpp src/preproc_transforms.hpp src/mcm084_par.hpp src/mcm_comm.hpp src/wrt_preproc.hpp src/wrt_candc.hpp src/repo_paths.hpp src/third_party/cmixneif/preprocess/dict_derive.cpp src/third_party/cmixneif/detmath.cpp $(SFS_OBJ) $(FX2WRT_OBJS) | $(BUILD)
+$(RAWBIN): src/compressonium_neif.cpp src/preproc_transforms.hpp src/mcm084_par.hpp src/mcm_comm.hpp src/wrt_preproc.hpp src/wrt_candc.hpp src/repo_paths.hpp src/third_party/cmixneif/preprocess/dict_derive.cpp src/third_party/cmixneif/detmath.cpp $(SFS_OBJ) $(FX2WRT_OBJS) | $(BUILD)
 	$(NEIF_CXX) $(NEIF_FLAGS) -c src/compressonium_neif.cpp -o $(BUILD)/neif_wrap.o
 	$(NEIF_CXX) $(NEIF_FLAGS) -c src/third_party/cmixneif/preprocess/dict_derive.cpp -o $(BUILD)/neif_dictderive.o
 	$(NEIF_CXX) -O2 -march=native -ffp-contract=off -fno-math-errno -fno-builtin -std=c++17 -w -c src/third_party/cmixneif/detmath.cpp -o $(BUILD)/neif_detmath.o
 	$(NEIF_CXX) -o $@ $(BUILD)/neif_wrap.o $(BUILD)/neif_dictderive.o $(BUILD)/neif_detmath.o $(SFS_OBJ) $(FX2WRT_OBJS) -lpthread -lz
-	@if command -v upx >/dev/null 2>&1; then upx --best -q $@ >/dev/null; else echo "upx not found; leaving $@ uncompressed"; fi
+
+$(XZLAUNCH): scripts/asset_pack/xzlaunch.c | $(BUILD)
+	gcc -Os -s -fno-asynchronous-unwind-tables -fno-stack-protector -fno-ident -Wl,--build-id=none -Wl,--gc-sections -o $@ $< -llzma
+
+$(HELPER_RAW): $(HELPER) | $(BUILD)
+	@if command -v upx >/dev/null 2>&1 && upx -t $(HELPER) >/dev/null 2>&1; then upx -d -q -o $@ $(HELPER) >/dev/null; else cp -a $(HELPER) $@; fi
+
+$(NEIFBIN): $(RAWBIN) $(HELPER_RAW) $(XZLAUNCH) scripts/asset_pack/pack_dual.sh | $(BUILD)
+	@cp -a $(RAWBIN) $(BUILD)/neif_wrapper.stripped
+	@strip -s $(BUILD)/neif_wrapper.stripped
+	@bash scripts/asset_pack/pack_dual.sh $(XZLAUNCH) $(BUILD)/neif_wrapper.stripped $(HELPER_RAW) $@ >/dev/null
+
+$(PACK_DISPATCH): scripts/asset_pack/mcm-text.dispatch.sh | $(BUILD)
+	@mkdir -p $(BUILD)/mcm084
+	@cp scripts/asset_pack/mcm-text.dispatch.sh $@
+	@chmod +x $@
 
 $(MAXBIN): src/compressonium_max.cpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/mcm084_par.hpp src/repo_paths.hpp | $(BUILD)
 	$(CXX) -O2 -std=c++17 -s src/compressonium_max.cpp -o $@ -lpthread

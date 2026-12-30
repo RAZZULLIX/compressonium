@@ -20,7 +20,14 @@
 namespace mcm084p {
 
 static inline string path() {
-    return repo_paths::find_executable("COMPRESSONIUM_MCM084",
+    const char* env = getenv("COMPRESSONIUM_MCM084");
+    if (env && *env) return string(env);
+    // Packed wrapper layout: helper dispatch lives beside the wrapper binary.
+    for (const auto& root : repo_paths::search_roots()) {
+        string packed = root + "/mcm084/mcm-text";
+        if (repo_paths::is_executable(packed)) return packed;
+    }
+    return repo_paths::find_executable(nullptr,
         {"src/third_party/mcm084/mcm-text",
          "../src/third_party/mcm084/mcm-text",
          "mcm084/mcm-text"},

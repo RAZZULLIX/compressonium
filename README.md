@@ -35,11 +35,11 @@ arguments are passed to `build/compressonium c`. Both `--splits` values are
 built-in program arguments.
 
 Compressed size excludes decompressor assets. Current Max shipped assets are the
-NEI9 wrapper (**291,884 B**), the MCM profile 7 helper (**962,860 B**), and
-the MCM-packed WRT dictionary (**163,880 B**) = **1,418,624 B**; the Fast path
-binary is **1,926,696 B**. Best-ratio Max archive plus assets is
-**124,673,756 B**. Max best-ratio RAM is wrapper/helper maxrss in GB; Max
-path fastest and Fast path rows use peak process-tree RSS.
+packed NEI9 wrapper with embedded profile 7 helper (**1,022,048 B**), the helper
+dispatch script (**203 B**), and the MCM-packed WRT dictionary (**163,880 B**) =
+**1,186,131 B**; the Fast path binary is **1,926,696 B**. Best-ratio Max archive
+plus assets is **124,441,263 B**. Max best-ratio RAM is wrapper/helper maxrss in
+GB; Max path fastest and Fast path rows use peak process-tree RSS.
 
 **Timing convention.** **Encode** is the complete end-to-end wall time from the
 uncompressed **1,000,000,000-byte enwik9 input** to the final
@@ -55,8 +55,9 @@ labeled as stage times and never appear as Encode or Decode.
 General build and runtime requirements:
 
 - Linux x86-64; `g++`/`gcc`, `make`, and a C++17-capable wrapper compiler
-  (`clang++` if present; `NEIF_CXX=...` overrides); `zlib1g-dev`/`libz`; `upx`
-  optional; `python3` for the benchmark harness.
+  (`clang++` if present; `NEIF_CXX=...` overrides); `zlib1g-dev`/`libz`;
+  `liblzma-dev` and `upx` for the packed max wrapper assets; system
+  `liblzma.so.5` at runtime; `python3` for the benchmark harness.
 - Max path preprocessing helper: the bundled `cmix_stream` requires AVX2 + FMA
   and glibc >= 2.34; rebuild it from `src/third_party/cmixneif/upstream/` on
   older systems. The current MCM profile 7 helper is built with
