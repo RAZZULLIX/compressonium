@@ -63,6 +63,11 @@
 #include "mcm084_par.hpp"
 #include "wrt_preproc.hpp"
 #include "header_tokenize.hpp"
+#include <filesystem>
+#include <fstream>
+#include <thread>
+#include <unistd.h>
+#include <sys/wait.h>
 #if defined(__linux__)
 #include <sys/mman.h>
 #endif
@@ -656,14 +661,231 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
     if (out.size() != orig) { cerr << "size mismatch\n"; exit(1); }
 }
 
+static const uint32_t kMaxFastSplits = 64;
+
+static int fast_total_threads() {
+    const char* e = getenv("OMP_NUM_THREADS");
+    if (e && *e) {
+        char* end = nullptr;
+        long v = strtol(e, &end, 10);
+        if (end != e && *end == '\0' && v > 0) return (int)v;
+    }
+    unsigned hc = std::thread::hardware_concurrency();
+    if (hc) return (int)hc;
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int)n : 1;
+}
+
+static void fast_put_u32(vector<uint8_t>& o, uint32_t v) {
+    for (int i = 0; i < 4; ++i) o.push_back((uint8_t)(v >> (8 * i)));
+}
+
+static void fast_put_u64(vector<uint8_t>& o, uint64_t v) {
+    for (int i = 0; i < 8; ++i) o.push_back((uint8_t)(v >> (8 * i)));
+}
+
+static bool fast_get_u32(const vector<uint8_t>& b, size_t& p, uint32_t& v) {
+    if (p + 4 > b.size()) return false;
+    v = 0;
+    for (int i = 0; i < 4; ++i) v |= (uint32_t)b[p + i] << (8 * i);
+    p += 4;
+    return true;
+}
+
+static bool fast_get_u64(const vector<uint8_t>& b, size_t& p, uint64_t& v) {
+    if (p + 8 > b.size()) return false;
+    v = 0;
+    for (int i = 0; i < 8; ++i) v |= (uint64_t)b[p + i] << (8 * i);
+    p += 8;
+    return true;
+}
+
+struct FastJob {
+    string mode;
+    string input;
+    string output;
+};
+
+static bool fast_run_self_jobs(const vector<FastJob>& jobs, int total_threads) {
+    int per = std::max(1, total_threads / (int)jobs.size());
+    const string threads_str = to_string(per);
+    fflush(nullptr);
+    vector<pid_t> pids;
+    pids.reserve(jobs.size());
+    for (const auto& j : jobs) {
+        pid_t pid = fork();
+        if (pid < 0) {
+            cerr << "fast split: fork failed: " << strerror(errno) << "\n";
+            for (pid_t p : pids) { int st; waitpid(p, &st, 0); }
+            return false;
+        }
+        if (pid == 0) {
+            setenv("OMP_NUM_THREADS", threads_str.c_str(), 1);
+            execl("/proc/self/exe", "compressonium", j.mode.c_str(), j.input.c_str(), j.output.c_str(), (char*)nullptr);
+            _exit(127);
+        }
+        pids.push_back(pid);
+    }
+    bool ok = true;
+    for (size_t i = 0; i < pids.size(); ++i) {
+        int st = 0;
+        if (waitpid(pids[i], &st, 0) < 0) {
+            cerr << "fast split: waitpid failed: " << strerror(errno) << "\n";
+            ok = false;
+        } else if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+            cerr << "fast split: worker " << i << " failed\n";
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static string fast_make_tempdir() {
+    char tmpl[] = "/tmp/cmpfastXXXXXX";
+    char* td = mkdtemp(tmpl);
+    if (!td) {
+        cerr << "fast split: mkdtemp failed: " << strerror(errno) << "\n";
+        exit(1);
+    }
+    return string(td);
+}
+
+static void fast_remove_dir(const string& dir) {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+static void encode_fast_split(const vector<uint8_t>& in, vector<uint8_t>& out, uint32_t splits) {
+    if (splits < 2 || splits > kMaxFastSplits) {
+        cerr << "fast split: splits must be 1.." << kMaxFastSplits << "\n";
+        exit(2);
+    }
+    if (in.size() < splits) {
+        cerr << "fast split: input smaller than split count\n";
+        exit(1);
+    }
+    const string dir = fast_make_tempdir();
+    vector<string> parts(splits), arcs(splits);
+    size_t off = 0;
+    const size_t nbytes = in.size();
+    for (uint32_t i = 0; i < splits; ++i) {
+        size_t sz = nbytes / splits + (i < nbytes % splits ? 1 : 0);
+        parts[i] = dir + "/part_" + to_string(i);
+        ofstream f(parts[i], ios::binary);
+        if (!f) { cerr << "fast split: cannot write chunk\n"; fast_remove_dir(dir); exit(1); }
+        if (sz) f.write(reinterpret_cast<const char*>(in.data() + off), (streamsize)sz);
+        if (!f) { cerr << "fast split: chunk write failed\n"; fast_remove_dir(dir); exit(1); }
+        off += sz;
+        arcs[i] = dir + "/part_" + to_string(i) + ".cmp";
+    }
+    vector<FastJob> jobs;
+    jobs.reserve(splits);
+    for (uint32_t i = 0; i < splits; ++i) jobs.push_back({"c", parts[i], arcs[i]});
+    if (!fast_run_self_jobs(jobs, fast_total_threads())) {
+        fast_remove_dir(dir);
+        exit(1);
+    }
+    vector<vector<uint8_t>> arc_data(splits);
+    vector<uint64_t> lens(splits);
+    for (uint32_t i = 0; i < splits; ++i) {
+        arc_data[i] = read_all(arcs[i]);
+        lens[i] = (uint64_t)arc_data[i].size();
+    }
+    out.clear();
+    out.insert(out.end(), {'C', 'M', 'P', '4'});
+    fast_put_u32(out, splits);
+    for (uint64_t len : lens) fast_put_u64(out, len);
+    for (const auto& d : arc_data) out.insert(out.end(), d.begin(), d.end());
+    fast_remove_dir(dir);
+}
+
+static void decode_fast_split(const vector<uint8_t>& in, vector<uint8_t>& out) {
+    size_t p = 4;
+    uint32_t splits = 0;
+    if (!fast_get_u32(in, p, splits) || splits < 2 || splits > kMaxFastSplits) {
+        cerr << "fast split: bad archive header\n";
+        exit(1);
+    }
+    vector<uint64_t> lens(splits);
+    for (uint32_t i = 0; i < splits; ++i) {
+        if (!fast_get_u64(in, p, lens[i])) {
+            cerr << "fast split: truncated archive lengths\n";
+            exit(1);
+        }
+    }
+    size_t total = p;
+    for (uint32_t i = 0; i < splits; ++i) {
+        if (lens[i] > in.size() - total) {
+            cerr << "fast split: truncated archive lengths\n";
+            exit(1);
+        }
+        total += (size_t)lens[i];
+    }
+    if (total != in.size()) {
+        cerr << "fast split: trailing or missing archive data\n";
+        exit(1);
+    }
+    const string dir = fast_make_tempdir();
+    vector<string> arcs(splits), raws(splits);
+    size_t off = p;
+    for (uint32_t i = 0; i < splits; ++i) {
+        arcs[i] = dir + "/part_" + to_string(i) + ".cmp";
+        raws[i] = dir + "/part_" + to_string(i) + ".out";
+        ofstream f(arcs[i], ios::binary);
+        if (!f) { cerr << "fast split: cannot write chunk archive\n"; fast_remove_dir(dir); exit(1); }
+        f.write(reinterpret_cast<const char*>(in.data() + off), (streamsize)lens[i]);
+        if (!f) { cerr << "fast split: chunk archive write failed\n"; fast_remove_dir(dir); exit(1); }
+        off += (size_t)lens[i];
+    }
+    vector<FastJob> jobs;
+    jobs.reserve(splits);
+    for (uint32_t i = 0; i < splits; ++i) jobs.push_back({"d", arcs[i], raws[i]});
+    if (!fast_run_self_jobs(jobs, fast_total_threads())) {
+        fast_remove_dir(dir);
+        exit(1);
+    }
+    out.clear();
+    for (uint32_t i = 0; i < splits; ++i) {
+        vector<uint8_t> part = read_all(raws[i]);
+        out.insert(out.end(), part.begin(), part.end());
+    }
+    fast_remove_dir(dir);
+}
+
 int main(int argc, char **argv) {
-    if (argc != 4) {
-        cerr << "usage: compressonium c|cbwt|clzp|cdedup|cword|cppm|ccm|clogmix|cmtf|cmcm|cmcmh|cwiki|cwiki-title|cwiki-link|d in out\n";
+    string mode, in_path, out_path;
+    uint32_t fast_splits = 1;
+    if (argc == 4) {
+        mode = argv[1];
+        in_path = argv[2];
+        out_path = argv[3];
+    } else if (argc == 6 && string(argv[1]) == "c" && string(argv[2]) == "--splits") {
+        char* end = nullptr;
+        long v = strtol(argv[3], &end, 10);
+        if (!end || *end || v < 1 || v > (long)kMaxFastSplits) {
+            cerr << "invalid --splits (expected 1.." << kMaxFastSplits << ")\n";
+            return 2;
+        }
+        fast_splits = (uint32_t)v;
+        mode = "c"; in_path = argv[4]; out_path = argv[5];
+    } else if (argc == 5 && string(argv[1]) == "c" && string(argv[2]).rfind("--splits=", 0) == 0) {
+        char* end = nullptr;
+        long v = strtol(argv[2] + 9, &end, 10);
+        if (!end || *end || v < 1 || v > (long)kMaxFastSplits) {
+            cerr << "invalid --splits (expected 1.." << kMaxFastSplits << ")\n";
+            return 2;
+        }
+        fast_splits = (uint32_t)v;
+        mode = "c"; in_path = argv[3]; out_path = argv[4];
+    } else {
+        cerr << "usage: compressonium c [--splits N]|cbwt|clzp|cdedup|cword|cppm|ccm|clogmix|cmtf|cmcm|cmcmh|cwiki|cwiki-title|cwiki-link|d in out\n";
         return 2;
     }
-    string mode = argv[1];
-    vector<uint8_t> in = read_all(argv[2]), out;
-    if (mode == "c") encode(in, out, 0, true);
+    vector<uint8_t> in = read_all(in_path), out;
+    if (mode == "c") {
+        if (fast_splits == 1) encode(in, out, 0, true);
+        else encode_fast_split(in, out, fast_splits);
+    }
     else if (mode == "cbwt") encode(in, out, 0, false);
     else if (mode == "clzp") encode(in, out, 4, false);
     else if (mode == "cdedup") encode(in, out, 5, false);
@@ -678,15 +900,18 @@ int main(int argc, char **argv) {
     else if (mode == "cwiki-title") encode(in, out, 14, false);
     else if (mode == "cwiki-link") encode(in, out, 15, false);
     else if (mode == "cwrt") encode(in, out, 16, false);
- else if (mode == "cwrtwiki") encode(in, out, 17, false);
- else if (mode == "cwrtwikinumeric") encode(in, out, 27, false);
- else if (mode == "cwrtwikinumericcensus") encode(in, out, 29, false);
- else if (mode == "cwrtwikinumericcensusrev") encode(in, out, 30, false);
- else if (mode == "cmcm083") encode(in, out, 31, false);
- else if (mode == "cmcm083fl") encode(in, out, 33, false);
- else if (mode == "cmcm084fl") encode(in, out, 35, false);
- else if (mode == "d") decode(in, out);
+    else if (mode == "cwrtwiki") encode(in, out, 17, false);
+    else if (mode == "cwrtwikinumeric") encode(in, out, 27, false);
+    else if (mode == "cwrtwikinumericcensus") encode(in, out, 29, false);
+    else if (mode == "cwrtwikinumericcensusrev") encode(in, out, 30, false);
+    else if (mode == "cmcm083") encode(in, out, 31, false);
+    else if (mode == "cmcm083fl") encode(in, out, 33, false);
+    else if (mode == "cmcm084fl") encode(in, out, 35, false);
+    else if (mode == "d") {
+        if (in.size() >= 4 && memcmp(in.data(), "CMP4", 4) == 0) decode_fast_split(in, out);
+        else decode(in, out);
+    }
     else return 2;
-    write_all(argv[3], out);
+    write_all(out_path, out);
     return 0;
 }

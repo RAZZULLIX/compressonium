@@ -31,10 +31,8 @@ enwik9 byte-exact (SHA-256
 | Max path — `N=4` (`--splits 4`) | 126,801,248 B | 314.18 s | 234.94 s | 57.76 / 38.29 GB |
 | Max path — `N=8` (`--splits 8`) | 127,308,035 B | 344.81 s | 283.58 s | 65.89 / 61.02 GB |
 | Max path — `N=2` (`--splits 2`) | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
-| **Fast path — `N=1` default (mode 40)** | **157,318,364 B** | **21.27 s** | **5.85 s** | **5.43 / 4.53 GB** |
-| Fast path — `N=2` | **162,228,800 B** | 19.93 s | 4.95 s | 5.33 / 4.54 GB |
-| Fast path — `N=4` | **167,385,708 B** | 16.45 s | 4.55 s | 5.49 / 4.70 GB |
-| Fast path — `N=8` | **172,759,208 B** | 14.79 s | 4.27 s | 5.53 / 4.79 GB |
+| **Fast path — `N=1` (`--splits 1`, single chunk)** | **157,318,364 B** | **21.77 s** | **5.90 s** | **5.36 / 4.52 GB** |
+| **Fast path — `N=8` (`--splits 8`, built-in chunks)** | **172,759,280 B** | **16.17 s** | **5.18 s** | **6.41 / 4.21 GB** |
 
 ## Included components
 
@@ -97,7 +95,7 @@ enwik9 byte-exact (SHA-256
 - Max wrapper: `build/compressonium.neif` — **291,332 B** (current; profiles up to 6 + CWR3 split support; historical profile-4 wrapper 290,348 B)
 - MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **901,380 B** (historical profile-4 helper 890,960 B)
 - WRT dictionary asset: `src/third_party/fx2wrt/english.dic.mcm` — **163,880 B**
-- Fast binary: `build/compressonium` — **1,893,616 B**
+- Fast binary: `build/compressonium` — **1,921,560 B** (built-in `--splits N` fast chunking; CMP4 container for N>1)
 
 Accounting: current shipped max assets = 1,356,592 B. New best profile 6
 archive+assets = **124,814,877 B** vs historical profile 4 accounting total

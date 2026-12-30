@@ -38,25 +38,27 @@ enwik9 byte-exact: SHA-256
 |---|---|---:|---:|---:|---:|
 | **Max path best ratio** | `--profile 6` | **123,458,285 B** | **577.16 s** | **517.50 s** | **~7.97 / ~7.97 GB** |
 | **Max path fastest** | `--splits 2` | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
-| **Fast path best ratio** | `none` | 157,318,364 B | 21.27 s | 5.85 s | 5.43 / 4.53 GB |
-| **Fast path fastest** | `none` | 172,759,208 B | 14.79 s | 4.27 s | 5.53 / 4.79 GB |
+| **Fast path best ratio** | `--splits 1` | 157,318,364 B | 21.77 s | 5.90 s | 5.36 / 4.52 GB |
+| **Fast path fastest** | `--splits 8` | 172,759,280 B | 16.17 s | 5.18 s | 6.41 / 4.21 GB |
 
-Fast path fastest uses eight external chunk workers; the program itself takes no
-split argument.
+Max path arguments are passed to `build/compressonium.neif c`; Fast path
+arguments are passed to `build/compressonium c`. Both `--splits` values are
+built-in program arguments.
 
 Compressed size excludes decompressor program files. Current Max shipped
 assets are the NEI9 wrapper (**291,332 B**), the MCM 0.84 helper
 (**901,380 B**), and the MCM-packed WRT dictionary asset (**163,880 B**) =
-**1,356,592 B**; the Fast path binary is **1,893,616 B**. Best-ratio Max
+**1,356,592 B**; the Fast path binary is **1,921,560 B**. Best-ratio Max
 accounting total is **124,814,877 B** (123,458,285 B archive + 1,356,592 B
 assets), compared with the historical profile 4 total of **125,944,900 B**
 (124,599,712 B archive + 290,348 B wrapper + 890,960 B helper + 163,880 B
 dictionary), a net **-1,130,023 B**.
 Max best-ratio RAM is observed wrapper/helper maxrss converted to GB
-(KB/1e6); Max fastest and Fast rows use peak live process-tree RSS. Fast-path
-rows are full-enwik9 runs of
-`build/compressonium` with external chunk splits: `N` parallel workers with the
-thread budget split across them. Max `N>1` uses the
+(KB/1e6); Max path fastest and Fast path rows use peak live process-tree RSS.
+Fast path rows use the built-in `--splits N` mode of `build/compressonium`:
+the program splits the input into N equal chunks, runs N worker processes with
+the thread budget split across them, and writes one CMP4 container; the decoder
+reads N from the archive. N=1 emits the single-chunk CMP3 archive. Max `N>1` uses the
 communicating split payload selected with `--splits N`; the decoder reads `N`
 from the archive. Max `N=2/4/8` use the split-lite page-reset body path
 (CMSL for N=2/8, CMSM for N=4), and `--wrt` uses WRT page-pattern CWR2 for
@@ -192,8 +194,10 @@ explicit primer; `--primer-mb 0` restores classic independent chunks.
 
 ### 4. Fast path (`compressonium c`)
 
-`build/compressonium` is the separate fast multi-mode binary. For wiki-like
-input it selects mode 40: reversible page-ID delta coding, extended title echo
+`build/compressonium` is the separate fast multi-mode binary. `--splits N` is
+built in: the program splits the input into N equal chunks, runs N worker
+processes with the thread budget split across them, and stores one CMP4
+container. For wiki-like input it selects mode 40: reversible page-ID delta coding, extended title echo
 with disambiguation-base markers, normalized link-relation coding, title-word
 echo (all alphabetic title words length ≥4 with exact/lower/Title/UPPER case
 variants), the numeric tokenizer (URL tokens are disabled after full-enwik9
@@ -205,9 +209,9 @@ allocations/page faults, decode uses direct destination spans, BWT uses the
 tuned 16-thread cap, and QLFC block count is capped at `2 × threads` for
 better block/ratio balance. Page-ID decode reserves the exact output size
 before expansion. Legacy modes 13–15 and 36–39 remain decodable. On full
-enwik9, the fast path spans **157,318,364 bytes** (21.27 s encode / 5.85 s
-decode, one chunk) down to **172,759,208 bytes** (14.79 s / 4.27 s, eight
-parallel chunks). It is intentionally separate from the max path; do not
+enwik9, the fast path spans **157,318,364 bytes** (21.77 s encode / 5.90 s
+decode, `--splits 1`) down to **172,759,280 bytes** (16.17 s / 5.18 s,
+`--splits 8`). It is intentionally separate from the max path; do not
 compare its ratio to the NEIF path without noting the time budget difference.
 
 ### Profile selection
@@ -259,9 +263,13 @@ g++ -O3 -std=c++17 -pthread -Isrc scripts/split_stream.cpp -o build/split_stream
 ```
 
 ```bash
-# Fast path
-./build/compressonium c input.bin archive.cmp
+# Fast path, best ratio (single chunk)
+./build/compressonium c --splits 1 input.bin archive.cmp
 ./build/compressonium d archive.cmp restored.bin
+
+# Fast path, fastest (eight built-in chunks)
+./build/compressonium c --splits 8 input.bin archive8.cmp
+./build/compressonium d archive8.cmp restored8.bin
 
 # Max path, default single stream (WRS6 profile 4)
 ./build/compressonium.neif c /path/to/enwik9 archive.neif
@@ -385,8 +393,8 @@ here.
 
 - **Max path best ratio** (`--profile 6`): **123,458,285 B**, encode **577.16 s**, decode **517.50 s**
 - **Max path fastest** (`--splits 2`): **127,316,599 B**, encode **276.04 s**, decode **210.92 s**
-- **Fast path best ratio** (`none`): **157,318,364 B**, encode **21.27 s**, decode **5.85 s**
-- **Fast path fastest** (`none`, eight external chunks): **172,759,208 B**, encode **14.79 s**, decode **4.27 s**
+- **Fast path best ratio** (`--splits 1`): **157,318,364 B**, encode **21.77 s**, decode **5.90 s**
+- **Fast path fastest** (`--splits 8`): **172,759,280 B**, encode **16.17 s**, decode **5.18 s**
 All exact enwik9 SHA-256. The default single-stream `c` remains WRS6 profile 4;
 the full profile and split table is in `research/current-baseline.md`.
 This repository is a working research codebase, not a product fork. The open
