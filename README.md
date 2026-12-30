@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/enwik9-123%2C458%2C285%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/max%20path-577.16%20s%20encode%20%2F%20517.50%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
+  <img src="https://img.shields.io/badge/enwik9-123%2C255%2C132%20B-0b7285?style=flat-square" alt="enwik9 archive size">
+  <img src="https://img.shields.io/badge/max%20path-606.44%20s%20encode%20%2F%20548.85%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
 </p>
 
 # Compressonium
