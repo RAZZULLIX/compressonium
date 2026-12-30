@@ -17,24 +17,24 @@ enwik9 byte-exact (SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max — `N=1` (`--profile 6`: WRS6 word-label + active mixer init + induction cache)** | **123,458,285 B** | **577.16 s** | **517.50 s** | **~7.97 / ~7.97 GB** |
-| Max — `N=1` (`--profile 5`: WRS6 word-label model) | 123,581,139 B | 564.18 s | 502.34 s | ~7.97 / ~7.97 GB |
-| Max — `N=4` + `--wrt --primer-mb 224` (`--profile 6`, CWR3) | 124,189,446 B | 441.25 s | 394.06 s | ~8.24 / ~7.78 GB |
-| Max — `N=4` + `--wrt` (`--profile 6`, CWR3) | 124,497,212 B | 392.92 s | 337.32 s | ~8.09 / ~7.74 GB |
-| Max — `N=1` default (WRS6 profile 4: profile 3 + markup SSE3 + SCOWL dict + prec13 + warm prime) | 124,599,712 B | 449.21 s | 395.53 s | ~10.2 / ~8.1 GB |
-| Max — `N=8` + `--wrt` (`--profile 6`, CWR3) | 124,700,273 B | 443.81 s | 400.97 s | ~8.17 / ~7.74 GB |
-| Max — `N=2` + `--wrt` (`--profile 6`, CWR3) | 124,814,923 B | 371.06 s | 306.87 s | ~7.78 / ~7.74 GB |
-| Max — `N=1` (`--no-candc`, WRS4 profile 3) | 124,882,776 B | 457.06 s | 380.78 s | 10.68 / 8.22 GB |
-| Max — `N=4` + `--wrt --primer-mb 224` (profile 4) | 125,665,957 B | 360.49 s | 305.83 s | 34.82 / 30.87 GB |
-| Max — `N=1` (`--no-wrt`, NEI9 p3d) | 125,878,430 B | 422.92 s | 357.74 s | 10.50 / 8.42 GB |
-| Max — `N=4` + `--wrt` (profile 4, fast max) | 125,981,046 B | 311.62 s | 251.21 s | 34.32 / 30.71 GB |
-| Max — `N=4` (`--splits 4`) | 126,801,248 B | 314.18 s | 234.94 s | 57.76 / 38.29 GB |
-| Max — `N=8` (`--splits 8`) | 127,308,035 B | 344.81 s | 283.58 s | 65.89 / 61.02 GB |
-| Max — `N=2` (`--splits 2`) | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
-| **Fast — `N=1` default (mode 40)** | **157,318,364 B** | **21.27 s** | **5.85 s** | **5.43 / 4.53 GB** |
-| Fast — `N=2` | **162,228,800 B** | 19.93 s | 4.95 s | 5.33 / 4.54 GB |
-| Fast — `N=4` | **167,385,708 B** | 16.45 s | 4.55 s | 5.49 / 4.70 GB |
-| Fast — `N=8` | **172,759,208 B** | 14.79 s | 4.27 s | 5.53 / 4.79 GB |
+| **Max path — `N=1` (`--profile 6`: WRS6 word-label + active mixer init + induction cache)** | **123,458,285 B** | **577.16 s** | **517.50 s** | **~7.97 / ~7.97 GB** |
+| Max path — `N=1` (`--profile 5`: WRS6 word-label model) | 123,581,139 B | 564.18 s | 502.34 s | ~7.97 / ~7.97 GB |
+| Max path — `N=4` + `--wrt --primer-mb 224` (`--profile 6`, CWR3) | 124,189,446 B | 441.25 s | 394.06 s | ~8.24 / ~7.78 GB |
+| Max path — `N=4` + `--wrt` (`--profile 6`, CWR3) | 124,497,212 B | 392.92 s | 337.32 s | ~8.09 / ~7.74 GB |
+| Max path — `N=1` default (WRS6 profile 4: profile 3 + markup SSE3 + SCOWL dict + prec13 + warm prime) | 124,599,712 B | 449.21 s | 395.53 s | ~10.2 / ~8.1 GB |
+| Max path — `N=8` + `--wrt` (`--profile 6`, CWR3) | 124,700,273 B | 443.81 s | 400.97 s | ~8.17 / ~7.74 GB |
+| Max path — `N=2` + `--wrt` (`--profile 6`, CWR3) | 124,814,923 B | 371.06 s | 306.87 s | ~7.78 / ~7.74 GB |
+| Max path — `N=1` (`--no-candc`, WRS4 profile 3) | 124,882,776 B | 457.06 s | 380.78 s | 10.68 / 8.22 GB |
+| Max path — `N=4` + `--wrt --primer-mb 224` (profile 4) | 125,665,957 B | 360.49 s | 305.83 s | 34.82 / 30.87 GB |
+| Max path — `N=1` (`--no-wrt`, NEI9 p3d) | 125,878,430 B | 422.92 s | 357.74 s | 10.50 / 8.42 GB |
+| Max path — `N=4` + `--wrt` (profile 4, fast max) | 125,981,046 B | 311.62 s | 251.21 s | 34.32 / 30.71 GB |
+| Max path — `N=4` (`--splits 4`) | 126,801,248 B | 314.18 s | 234.94 s | 57.76 / 38.29 GB |
+| Max path — `N=8` (`--splits 8`) | 127,308,035 B | 344.81 s | 283.58 s | 65.89 / 61.02 GB |
+| Max path — `N=2` (`--splits 2`) | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
+| **Fast path — `N=1` default (mode 40)** | **157,318,364 B** | **21.27 s** | **5.85 s** | **5.43 / 4.53 GB** |
+| Fast path — `N=2` | **162,228,800 B** | 19.93 s | 4.95 s | 5.33 / 4.54 GB |
+| Fast path — `N=4` | **167,385,708 B** | 16.45 s | 4.55 s | 5.49 / 4.70 GB |
+| Fast path — `N=8` | **172,759,208 B** | 14.79 s | 4.27 s | 5.53 / 4.79 GB |
 
 ## Included components
 

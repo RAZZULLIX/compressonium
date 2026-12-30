@@ -28,18 +28,18 @@ The full table of profiles, split modes, timings, RAM, and assets is in [At a gl
 
 ## At a glance
 
-Only the best-ratio and fastest configurations for Max and Fast are shown; the
-full profile and split table is in
+Only the best-ratio and fastest configurations for Max path and Fast path are
+shown; the full profile and split table is in
 [research/current-baseline.md](research/current-baseline.md). Every row restored
 enwik9 byte-exact: SHA-256
 `159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc`.
 
 | Target | Parameters | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---|---:|---:|---:|---:|
-| **Max best ratio** | `N=1 --profile 6` | **123,458,285 B** | **577.16 s** | **517.50 s** | **~7.97 / ~7.97 GB** |
-| **Max fastest** | `N=2 --splits 2` | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
-| **Fast best ratio** | `N=1` | 157,318,364 B | 21.27 s | 5.85 s | 5.43 / 4.53 GB |
-| **Fast fastest** | `N=8` | 172,759,208 B | 14.79 s | 4.27 s | 5.53 / 4.79 GB |
+| **Max path best ratio** | `N=1 --profile 6` | **123,458,285 B** | **577.16 s** | **517.50 s** | **~7.97 / ~7.97 GB** |
+| **Max path fastest** | `N=2 --splits 2` | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
+| **Fast path best ratio** | `N=1` | 157,318,364 B | 21.27 s | 5.85 s | 5.43 / 4.53 GB |
+| **Fast path fastest** | `N=8` | 172,759,208 B | 14.79 s | 4.27 s | 5.53 / 4.79 GB |
 
 Compressed size excludes decompressor program files. Current Max shipped
 assets are the NEI9 wrapper (**291,332 B**), the MCM 0.84 helper
@@ -380,10 +380,10 @@ here.
 
 ## Status
 
-- **Max best ratio** (`N=1 --profile 6`): **123,458,285 B**, encode **577.16 s**, decode **517.50 s**
-- **Max fastest** (`N=2 --splits 2`): **127,316,599 B**, encode **276.04 s**, decode **210.92 s**
-- **Fast best ratio** (`N=1`): **157,318,364 B**, encode **21.27 s**, decode **5.85 s**
-- **Fast fastest** (`N=8`): **172,759,208 B**, encode **14.79 s**, decode **4.27 s**
+- **Max path best ratio** (`N=1 --profile 6`): **123,458,285 B**, encode **577.16 s**, decode **517.50 s**
+- **Max path fastest** (`N=2 --splits 2`): **127,316,599 B**, encode **276.04 s**, decode **210.92 s**
+- **Fast path best ratio** (`N=1`): **157,318,364 B**, encode **21.27 s**, decode **5.85 s**
+- **Fast path fastest** (`N=8`): **172,759,208 B**, encode **14.79 s**, decode **4.27 s**
 All exact enwik9 SHA-256. The default single-stream `c` remains WRS6 profile 4;
 the full profile and split table is in `research/current-baseline.md`.
 This repository is a working research codebase, not a product fork. The open
