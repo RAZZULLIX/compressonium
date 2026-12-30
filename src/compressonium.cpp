@@ -853,6 +853,16 @@ static void decode_fast_split(const vector<uint8_t>& in, vector<uint8_t>& out) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        cout << "usage: compressonium c [--splits N] | d in out | legacy-mode in out\n"
+             << "  c: fast auto encoder (mode 40 for wiki-like input)\n"
+             << "  --splits N: built-in fast chunking, N=1..64 (N=1 single CMP3 stream; N>1 CMP4 container)\n"
+             << "  d: decode; reads mode and split count from the archive\n"
+             << "  legacy modes: cbwt clzp cdedup cword cppm ccm clogmix cmtf cmcm cmcmh cwiki cwiki-title cwiki-link\n"
+             << "                cwrt cwrtwiki cwrtwikinumeric cwrtwikinumericcensus cwrtwikinumericcensusrev cmcm083 cmcm083fl cmcm084fl\n"
+             << "  files: input output; OMP_NUM_THREADS controls the fast thread budget\n";
+        return 0;
+    }
     string mode, in_path, out_path;
     uint32_t fast_splits = 1;
     if (argc == 4) {

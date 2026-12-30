@@ -92,16 +92,16 @@ enwik9 byte-exact (SHA-256
 
 ## Program sizes (decompressor-side assets)
 
-- Max wrapper: `build/compressonium.neif` — **291,332 B** (current; profiles up to 6 + CWR3 split support; historical profile-4 wrapper 290,348 B)
+- Max wrapper: `build/compressonium.neif` — **291,804 B** (current; profiles up to 6 + CWR3 split support + --help; historical profile-4 wrapper 290,348 B)
 - MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **901,380 B** (historical profile-4 helper 890,960 B)
 - WRT dictionary asset: `src/third_party/fx2wrt/english.dic.mcm` — **163,880 B**
 - Fast binary: `build/compressonium` — **1,921,560 B** (built-in `--splits N` fast chunking; CMP4 container for N>1)
 
-Accounting: current shipped max assets = 1,356,592 B. New best profile 6
-archive+assets = **124,814,877 B** vs historical profile 4 accounting total
-125,944,900 B = **-1,130,023 B**. Profile 5 archive+current-assets total =
-124,937,731 B. Profile 6 WRT split archive+assets totals: N=4 + primer224
-125,546,038 B, N=4 125,853,804 B, N=8 126,056,865 B, N=2 126,171,515 B.
+Accounting: current shipped max assets = 1,357,064 B. New best profile 6
+archive+assets = **124,815,349 B** vs historical profile 4 accounting total
+125,944,900 B = **-1,129,551 B**. Profile 5 archive+current-assets total =
+124,938,203 B. Profile 6 WRT split archive+assets totals: N=4 + primer224
+125,546,510 B, N=4 125,854,276 B, N=8 126,057,337 B, N=2 126,171,987 B.
 
 For profile 5/6 rows, RAM values in the table are `/usr/bin/time` observed
 wrapper/helper maxrss converted to GB (KB/1e6, same convention as the table);

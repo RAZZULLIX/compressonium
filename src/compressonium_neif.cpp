@@ -346,6 +346,24 @@ static bool decode_comb_proto(const string& input, const string& output) {
     return write_file(output.c_str(), out);
 }
 int main(int argc, char** argv) {
+    if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        cout << "usage: compressonium.neif c [options] in out | d in out\n"
+             << "  c: encode; d: decode (profile and split count are read from the archive)\n"
+             << "  in/out: positional paths; decoder takes archive out\n"
+             << "options for c:\n"
+             << "  --splits N           encoder split count 1..64 (default 1)\n"
+             << "  --primer-mb MB       communicating-split primer size in MB (default auto; 0 classic chunks)\n"
+             << "  --wrt | --no-wrt      force/skip WRT preprocessing\n"
+             << "  --profile 0..6       explicit WRS/WRS6 profile (default single-stream profile 4; 5 word-label; 6 best ratio)\n"
+             << "  --role | --no-role    M4b role context toggle\n"
+             << "  --order1-off | --no-order1-off  order-1 toggle\n"
+             << "  --candc | --no-candc  reversible candC transform toggle\n"
+             << "  --legacy-wrs3         emit legacy WRS3 format\n"
+             << "  --profile 5|6 with --splits N requires --wrt (CWR3)\n"
+             << "  env: COMPRESSONIUM_SPLITS, COMPRESSONIUM_ORDER1_OFF, COMPRESSONIUM_ROLE, COMPRESSONIUM_CANDC, COMPRESSONIUM_WRT\n"
+             << "  subcommands: comb-c <side_len> <combined_in> <archive_out> | comb-d <archive_in> <combined_out>\n";
+        return 0;
+    }
     vector<string> pos;
     uint32_t splits = mcm084p::splits_from_env(1);
     int64_t primer_mb = -1; // <0: auto (communicating splits); 0: classic independent chunks
