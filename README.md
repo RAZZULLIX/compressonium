@@ -18,7 +18,7 @@ the benchmark harness, the negative results, and the winning path in one place.
 ## At a glance
 
 Only the best-ratio and fastest configurations for Max path and Fast path are
-shown; the full profile and split table is in
+shown; full measurements are in
 [research/current-baseline.md](research/current-baseline.md). Every row restored
 enwik9 byte-exact: SHA-256
 `159b85351e5f76e60cbe32e04c677847a9ecba3adc79addab6f4c6c7aa3744bc`.
@@ -34,33 +34,12 @@ Max path arguments are passed to `build/compressonium.neif c`; Fast path
 arguments are passed to `build/compressonium c`. Both `--splits` values are
 built-in program arguments.
 
-Compressed size excludes decompressor program files. Current Max shipped
-assets are the NEI9 wrapper (**291,884 B**), the MCM profile 7 helper
-(**962,860 B**), and the MCM-packed WRT dictionary asset (**163,880 B**) =
-**1,418,624 B**; the Fast path binary is **1,926,696 B**. Best-ratio Max
-accounting total is **124,673,756 B** (123,255,132 B archive + 1,418,624 B
-assets), compared with the historical profile 4 total of **125,944,900 B**
-(124,599,712 B archive + 290,348 B wrapper + 890,960 B helper + 163,880 B
-dictionary), a net **-1,271,144 B**.
-Max best-ratio RAM is observed wrapper/helper maxrss converted to GB
-(KB/1e6); Max path fastest and Fast path rows use peak live process-tree RSS.
-Fast path rows use the built-in `--splits N` mode of `build/compressonium`:
-the program splits the input into N equal chunks, runs N worker processes with
-the thread budget split across them, and writes one CMP4 container; the decoder
-reads N from the archive. N=1 emits the single-chunk CMP3 archive. Max `N>1` uses the
-communicating split payload selected with `--splits N`; the decoder reads `N`
-from the archive. Max `N=2/4/8` use the split-lite page-reset body path
-(CMSL for N=2/8, CMSM for N=4), and `--wrt` uses WRT page-pattern CWR2 for
-profile 4 or CWR3 for profiles 5/6;
-single-stream `c` emits WRS6 profile 4 (WRS5 profile 3 plus 13-bit precision,
-warm-start dictionary prime, SCOWL-extended MCM-packed WRT dictionary, and
-markup-aware SSE3 context); `--profile 5` adds the word-label model;
-`--profile 6` adds active mixer initialization plus the induction cache;
-`--profile 7` (MCM 0.85) adds the bitwise DMC state-graph input, upgraded
-induction cache, and match-slot pruning; `--profile 3` emits the prior WRS6
-stack; `--no-candc` emits WRS4 profile 3; `--legacy-wrs3` emits WRS3. WRT
-splits with `--profile 5|6` use CWR3; legacy CMS1-CMS9, CMSA, CWR1, CWR2,
-WRS3, WRS4, WRS5, CWR1/CWR2/CWR3, and WRS6 profiles 3-7 decode are preserved.
+Compressed size excludes decompressor assets. Current Max shipped assets are the
+NEI9 wrapper (**291,884 B**), the MCM profile 7 helper (**962,860 B**), and
+the MCM-packed WRT dictionary (**163,880 B**) = **1,418,624 B**; the Fast path
+binary is **1,926,696 B**. Best-ratio Max archive plus assets is
+**124,673,756 B**. Max best-ratio RAM is wrapper/helper maxrss in GB; Max
+path fastest and Fast path rows use peak process-tree RSS.
 
 **Timing convention.** **Encode** is the complete end-to-end wall time from the
 uncompressed **1,000,000,000-byte enwik9 input** to the final
@@ -94,11 +73,14 @@ enwik9 (1,000,000,000 B)
         combined transformed stream
                         │
                         ▼
-        MCM 0.84 helper — -q12
-        13 text contexts, memory level 12, SSE3
+        WRT + candC + WRS6 profile 7 stack
                         │
                         ▼
-        NEI9 container → 125,878,430 B
+        MCM profile 7 helper — -q12
+        13 text contexts + word_label + DMC, memory level 12, SSE3
+                        │
+                        ▼
+        WRS6 profile 7 archive → 123,255,132 B
 ```
 
 ### 1. NEIF/NEI9 preprocessing
@@ -123,16 +105,15 @@ applies the reversible transform stack in `src/preproc_transforms.hpp`:
 The transforms shrink and normalize the stream before the expensive context
 mixer runs and are inverted in reverse order during decode. The container is
 `NEI9` with a 12-byte header (magic + side-block length) followed by the MCM
-payload; `NEI8`, `NEI7`, `NEI6`, `NEI5`, `NEI4`, `NEI3`, `NEI2`, and legacy
-`NEIF` archives remain decodable.
+payload.
 
 The preprocessing assets (`src/third_party/cmixneif/pre/cmix_stream`, its
 dictionary and article-order files) are needed for encoding. Decoding an
 existing archive needs only the wrapper, the MCM helper, and the inverse chain.
 
-### 2. MCM 0.84 backend
+### 2. MCM profile 7 backend (MCM 0.85)
 
-The transformed combined stream is compressed by the pinned MCM 0.84 helper:
+The transformed combined stream is compressed by the pinned MCM profile 7 helper:
 
 ```text
 mcm-text -q12 data.bin archive.mcm
@@ -144,11 +125,12 @@ Current `-q12` profile:
 - 13 layer-0 context inputs, including Order-4/2/3/5, Bracket, Interval,
   Word-1, Interval-2, Order-1, QzInd1, QzWordSkip, and Order-7
   (plus `Ind0` in the current tuned profile)
-- WRS6 profiles 5/6 add a 14th mixer input from an online log-bilinear
-  `word_label` model over the 65,360-word WRT dictionary (D=96, 16-word
-  context, AVX2 + low-byte fixed-order fast paths); profile 6 also starts all
-  14 mixer weights balanced and adds a deterministic 64K-entry direct-mapped
-  word induction cache
+- online log-bilinear `word_label` input over the 65,360-word WRT dictionary
+  (D=96, 16-word context, AVX2 + low-byte fixed-order fast paths)
+- bitwise DMC state graph as an additional mixer input (2^21-node graph,
+  decaying fixed-point counts, proportional clone redistribution, prefetch)
+- active mixer initialization, deterministic 2^19 direct-mapped four-depth
+  word induction cache, and slot-preserving QzW1O2 match-slot pruning
 - match model order 7, LZP minimum length 32, match-probability cap 32
 - 8-state SSE3 calibration (blend 6), mixer update rates `(1800, 34)`
 - dictionary filter defaults: `dmin=5`, `n1=64`, `n2=32`
@@ -160,12 +142,13 @@ Current `-q12` profile:
 - decode prefetching: two-bit-ahead hash-line prefetch, 60-byte mixer
   second-cache-line prefetch, cached SSE3 base/blend values; encode uses
   two-bit-ahead predicted-path prefetch
+- lossless profile 7 speed work: compile-time DMC specialization, fused
+  induction-cache lookup/early exit, prefetch, THP, and 64 B mixer layout
 - helper built with `-march=native -fno-stack-protector` for the build host
-- legacy MCM archive types (`kTypeCMQzS2` and earlier) remain decodable
 
 The MCM helper is standalone, deterministic at decode time, has no external
 model asset, and does not use a GPU. Its source lives in
-`src/third_party/mcm/` (including `WordLabelModel.{h,cpp}` for profiles 5/6);
+`src/third_party/mcm/` (including `WordLabelModel.{h,cpp}` and `DmcModel.hpp`);
 the pinned binary is in `src/third_party/mcm084/mcm-text`.
 
 ### 3. Communicating splits (`--splits N`, optional)
@@ -196,32 +179,13 @@ header tokenization feed the libbsc/BWT/QLFC backend. Large allocations use
 2 MiB-aligned `MADV_HUGEPAGE` memory; marker/title/link scanners are
 AVX2/memchr accelerated, transform buffers are reused to avoid repeated 1 GB
 allocations/page faults, decode uses direct destination spans, BWT uses the
-tuned 16-thread cap, and QLFC block count is capped at `2 × threads` for
+tuned 16-thread cap, and QLFC block count is capped at the thread count for
 better block/ratio balance. Page-ID decode reserves the exact output size
-before expansion. Legacy modes 13–15 and 36–39 remain decodable. On full
-enwik9, the fast path spans **157,318,364 bytes** (21.77 s encode / 5.90 s
-decode, `--splits 1`) down to **172,759,280 bytes** (16.17 s / 5.18 s,
-`--splits 8`). It is intentionally separate from the max path; do not
-compare its ratio to the NEIF path without noting the time budget difference.
-
-### Profile selection
-
-Single-stream `c` defaults to **WRS6 profile 4**: an unsplit MCM stream over
-the **NEI9** pipeline with WRT preprocessing, the reversible candC code-byte
-transform, the tailored M4b RoleFSM post-preprocessor context, Order1-off
-profile selection, 13-bit probability precision, a warm-start dictionary
-prime, a SCOWL-extended MCM-packed WRT dictionary, Qz-style text contexts,
-memory level 12, markup-aware SSE3 calibration, page-boundary model resets on
-the 6-byte WRT page pattern, and the prefetch-optimized helper. `--profile 5`
-adds the online log-bilinear word-label model; `--profile 6` adds active
-14-input mixer initialization and the 64K word induction cache; `--profile 7`
-(MCM 0.85) adds the bitwise DMC state graph, upgraded induction cache, and
-match-slot pruning as the best-ratio single-stream profile. `--no-candc`
-selects WRS4 profile 3, `--legacy-wrs3` selects WRS3, and `--no-wrt` selects
-plain NEI9 p3d. Optional WRT splits are selected with `--wrt --splits N`
-(profile 4 uses CWR2; profile 5/6 use CWR3) or
-`--wrt --splits 4 --primer-mb 224`; the full detailed measurements are in
-`research/current-baseline.md`.
+before expansion. On full enwik9, the fast path spans **157,318,364 bytes**
+(21.77 s encode / 5.90 s decode, `--splits 1`) down to **172,759,280 bytes**
+(16.17 s / 5.18 s, `--splits 8`). It is intentionally separate from the max
+path; do not compare its ratio to the NEIF path without noting the time budget
+difference.
 
 ## Host requirements
 
@@ -229,7 +193,7 @@ General build and runtime requirements:
 
 - Linux x86-64. The bundled `cmix_stream` helper requires **AVX2 + FMA** and
   **glibc ≥ 2.34**; rebuild it from `src/third_party/cmixneif/upstream/` on
-  older systems. The current MCM 0.84 helper is built with
+  older systems. The current MCM profile 7 helper is built with
   `-march=native -fno-stack-protector`; rebuild it with
   `src/third_party/mcm084/build.sh` on another x86-64 host.
 - RAM: the single-stream max path uses roughly the peak workflow RSS listed in
