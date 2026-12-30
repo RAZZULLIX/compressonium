@@ -50,6 +50,60 @@ dictionary, and container step. **Decode** is the complete wall time from the
 preprocessing, postprocessing, and assembly. Single-stage measurements are
 labeled as stage times and never appear as Encode or Decode.
 
+## Host requirements
+
+General build and runtime requirements:
+
+- Linux x86-64; `g++`/`gcc`, `make`, and a C++17-capable wrapper compiler
+  (`clang++` if present; `NEIF_CXX=...` overrides); `zlib1g-dev`/`libz`; `upx`
+  optional; `python3` for the benchmark harness.
+- Max path preprocessing helper: the bundled `cmix_stream` requires AVX2 + FMA
+  and glibc >= 2.34; rebuild it from `src/third_party/cmixneif/upstream/` on
+  older systems. The current MCM profile 7 helper is built with
+  `-march=native -fno-stack-protector`; rebuild it with
+  `src/third_party/mcm084/build.sh` on another x86-64 host.
+- Fast path: `build/compressonium` uses libbsc BWT/QLFC with OpenMP.
+  `OMP_NUM_THREADS` controls the thread budget; built-in `--splits N` divides
+  that budget across workers.
+- RAM: the single-stream max path uses roughly the peak workflow RSS listed in
+  the table; multi-GB context tables dominate. Leave headroom when choosing
+  `N>1`.
+
+## Build and run
+
+```bash
+make
+make neif
+src/third_party/mcm084/build.sh
+```
+
+```bash
+# Max path, best ratio
+./build/compressonium.neif c --profile 7 /path/to/enwik9 archive.neif
+./build/compressonium.neif d archive.neif restored.enwik9
+
+# Max path, fastest
+./build/compressonium.neif c --splits 2 /path/to/enwik9 archive-fast.neif
+./build/compressonium.neif d archive-fast.neif restored-fast.enwik9
+
+# Fast path, best ratio
+./build/compressonium c --splits 1 input.bin archive.cmp
+./build/compressonium d archive.cmp restored.bin
+
+# Fast path, fastest
+./build/compressonium c --splits 8 input.bin archive8.cmp
+./build/compressonium d archive8.cmp restored8.bin
+```
+
+Run `./build/compressonium.neif --help` or `./build/compressonium --help` for
+all other options; full measurements live in `research/current-baseline.md`.
+
+The max wrapper auto-discovers preprocessing assets relative to the current
+directory, repository root, or executable directory with no hardcoded home
+path. Environment overrides: `COMPRESSONIUM_MCM084`,
+`COMPRESSONIUM_CMIX_PRE`, `COMPRESSONIUM_MCM083`, `COMPRESSONIUM_FX2_DICT`,
+`COMPRESSONIUM_SPLITS`.
+
 ## How the max path works
 
 ```text
@@ -165,77 +219,60 @@ each later chunk replays the shared prefix through its own model, then decodes
 its own archive. Workers do not wait for each other. `--primer-mb MB` sets an
 explicit primer; `--primer-mb 0` restores classic independent chunks.
 
-### 4. Fast path (`compressonium c`)
+## How the fast path works
 
-`build/compressonium` is the separate fast multi-mode binary. `--splits N` is
-built in: the program splits the input into N equal chunks, runs N worker
-processes with the thread budget split across them, and stores one CMP4
-container. For wiki-like input it selects mode 40: reversible page-ID delta coding, extended title echo
-with disambiguation-base markers, normalized link-relation coding, title-word
-echo (all alphabetic title words length ≥4 with exact/lower/Title/UPPER case
-variants), the numeric tokenizer (URL tokens are disabled after full-enwik9
+```text
+input
+        │
+        ▼
+mode selection
+wiki-like → mode 40 | record-like → mode 3 | otherwise → mode 2
+        │
+        ▼
+reversible fast-path transforms (mode 40)
+page-ID delta · extended title echo · link-relation coding
+title-word echo · numeric tokenizer · XML header tokenization
+        │
+        ▼
+libbsc BWT → QLFC
+huge-page buffers · AVX2/memchr scanners · reused 1 GB buffers
+BWT 16-thread cap · QLFC block count capped at thread count
+        │
+        ▼
+fast archive: CMP3 (N=1) or CMP4 container (--splits N)
+```
+
+### 1. Mode selection and reversible transforms
+
+`build/compressonium` is the fast multi-mode binary. For wiki-like input it
+selects mode 40. Mode 40 applies reversible page-ID delta coding, extended title
+echo with disambiguation-base markers, normalized link-relation coding,
+title-word echo for alphabetic title words length >=4 with exact/lower/Title/UPPER
+variants, numeric tokenization (URL tokens are disabled after full-enwik9
 ablation: deleting them improved both archive and speed), and reversible XML
-header tokenization feed the libbsc/BWT/QLFC backend. Large allocations use
-2 MiB-aligned `MADV_HUGEPAGE` memory; marker/title/link scanners are
-AVX2/memchr accelerated, transform buffers are reused to avoid repeated 1 GB
-allocations/page faults, decode uses direct destination spans, BWT uses the
-tuned 16-thread cap, and QLFC block count is capped at the thread count for
-better block/ratio balance. Page-ID decode reserves the exact output size
-before expansion. On full enwik9, the fast path spans **157,318,364 bytes**
-(21.77 s encode / 5.90 s decode, `--splits 1`) down to **172,759,280 bytes**
-(16.17 s / 5.18 s, `--splits 8`). It is intentionally separate from the max
-path; do not compare its ratio to the NEIF path without noting the time budget
-difference.
+header tokenization. Record-like input selects mode 3 with record filtering;
+other input selects mode 2 raw. The transforms invert in reverse order during
+decode; page-ID decode reserves the exact output size before expansion.
 
-## Host requirements
+### 2. libbsc BWT/QLFC backend
 
-General build and runtime requirements:
+The transformed stream feeds libbsc BWT/QLFC. Large allocations use 2 MiB-aligned
+`MADV_HUGEPAGE` memory; marker/title/link scanners use AVX2/memchr acceleration;
+transform buffers are reused to avoid repeated 1 GB allocations and page faults;
+decode writes directly into destination spans. BWT uses the tuned 16-thread cap,
+and QLFC block count is capped at the thread count for block/ratio balance.
+`OMP_NUM_THREADS` controls the fast-path thread budget.
 
-- Linux x86-64. The bundled `cmix_stream` helper requires **AVX2 + FMA** and
-  **glibc ≥ 2.34**; rebuild it from `src/third_party/cmixneif/upstream/` on
-  older systems. The current MCM profile 7 helper is built with
-  `-march=native -fno-stack-protector`; rebuild it with
-  `src/third_party/mcm084/build.sh` on another x86-64 host.
-- RAM: the single-stream max path uses roughly the peak workflow RSS listed in
-  the table; multi-GB context tables dominate. Leave headroom when choosing
-  `N>1`.
-- `g++`/`gcc`, `make`, and a C++17-capable wrapper compiler (`clang++` if
-  present; `NEIF_CXX=...` overrides); `zlib1g-dev`/`libz`; `upx` optional.
-- `python3` for the benchmark harness.
+### 3. Built-in chunk mode (`--splits N`)
 
-## Build and run
-
-```bash
-make
-make neif
-src/third_party/mcm084/build.sh
-```
-
-```bash
-# Max path, best ratio
-./build/compressonium.neif c --profile 7 /path/to/enwik9 archive.neif
-./build/compressonium.neif d archive.neif restored.enwik9
-
-# Max path, fastest
-./build/compressonium.neif c --splits 2 /path/to/enwik9 archive-fast.neif
-./build/compressonium.neif d archive-fast.neif restored-fast.enwik9
-
-# Fast path, best ratio
-./build/compressonium c --splits 1 input.bin archive.cmp
-./build/compressonium d archive.cmp restored.bin
-
-# Fast path, fastest
-./build/compressonium c --splits 8 input.bin archive8.cmp
-./build/compressonium d archive8.cmp restored8.bin
-```
-
-Run `./build/compressonium.neif --help` or `./build/compressonium --help` for all other options; full measurements live in `research/current-baseline.md`.
-
-The wrapper auto-discovers preprocessing assets relative to the current
-directory, repository root, or executable directory with no hardcoded home
-path. Environment overrides: `COMPRESSONIUM_MCM084`,
-`COMPRESSONIUM_CMIX_PRE`, `COMPRESSONIUM_MCM083`, `COMPRESSONIUM_FX2_DICT`,
-`COMPRESSONIUM_SPLITS`.
+`--splits N` is built into `build/compressonium` (N=1..64). N=1 emits the
+single-chunk CMP3 archive. N>1 splits the input into N equal chunks, runs N
+worker processes with the thread budget divided across them, and writes one
+CMP4 container; decoding reads N from the archive. On full enwik9 the current
+fast path spans **157,318,364 bytes** (21.77 s encode / 5.90 s decode,
+`--splits 1`) down to **172,759,280 bytes** (16.17 s / 5.18 s, `--splits 8`).
+It is intentionally separate from the max path; do not compare its ratio to the
+max path without noting the time budget difference.
 
 ## Research history and data
 
