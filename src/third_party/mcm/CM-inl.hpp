@@ -41,7 +41,10 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
     if (wl == nullptr) wl = getenv("MCM_WORDLABEL");
     wl_enabled_ = (wl != nullptr && *wl != '\0' && *wl != '0');
     const char* wl2 = getenv("MCM_WORDLABEL_V2");
-    wl_v2_ = wl_enabled_ && wl2 != nullptr && *wl2 != '\0' && *wl2 != '0';
+    bool wl_v2_flag = wl_enabled_ && wl2 != nullptr && *wl2 != '\0' && *wl2 != '0';
+    const char* wl3 = getenv("MCM_WORDLABEL_V3");
+    wl_v3_ = wl_enabled_ && wl3 != nullptr && *wl3 != '\0' && *wl3 != '0';
+    wl_v2_ = wl_v2_flag || wl_v3_;
     if (wl_state_ != nullptr) {
       word_label::Destroy(wl_state_);
       wl_state_ = nullptr;
@@ -51,7 +54,16 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
     if (wl_enabled_) {
       wl_state_ = word_label::Create();
       word_label::ResetContext(wl_state_);
-      word_label::SetV2(wl_state_, wl_v2_);
+      if (wl_v3_) word_label::SetV3(wl_state_);
+      else word_label::SetV2(wl_state_, wl_v2_);
+    }
+  }
+  {
+    const char* de = getenv("MCM_DMC");
+    dmc_enabled_ = (de != nullptr && *de != '\0' && *de != '0');
+    if (dmc_enabled_) {
+      dmc_.Configure(DmcHistModel::kDefaultNodeBits,
+                     DmcHistModel::kDefaultThreshold);
     }
   }
   // Simple model.
@@ -182,6 +194,11 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   qz_need_wordskip_ = text_profile_.ModelEnabled(kModelQzWordSkip) || text_match_profile_.ModelEnabled(kModelQzWordSkip);
   qz_need_ind1_ = text_profile_.ModelEnabled(kModelQzInd1) || text_match_profile_.ModelEnabled(kModelQzInd1);
   qz_need_w1o2_ = text_profile_.ModelEnabled(kModelQzW1O2) || text_match_profile_.ModelEnabled(kModelQzW1O2);
+  // Profile-7 slot-preserving drop of match-profile QzW1O2.
+  if (qz_v2_ && wl_v3_) {
+    drop_match_w1o2_ = true;
+    qz_need_w1o2_ = false;
+  }
   if (qz_ind_on_) {
     memset(qz_ind1_, 0, sizeof(qz_ind1_));
     qz_dirty_count_ = 0;
@@ -233,6 +250,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   const size_t extra_mixer_bits = 4 + mem_level_;
   const size_t mixer_bits = kMixerBits;
   mixers_[0].Init(0x100 << extra_mixer_bits, mixer_bits, 25, kInputs + (wl_v2_ ? 1 : 0));
+  mixer_learn_.assign(mixers_[0].Size(), 0);
 
   for (auto& c : mixer_text_learn_) c = 9;
   for (auto& c : mixer_binary_learn_) c = 7;
@@ -497,7 +515,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::compress(Stream* in_stream, Strea
           for (size_t j = 0; j < 256; ++j) {
             // Only mixers which have been used at least a few times.
             auto& m = mixers[i * 256 + j];
-            if (m.GetLearn() < 30) {
+            if (mixer_learn_[i * 256 + j] < 30) {
               if (j != 0) {
                 for (size_t k = 0; k < m.NumWeights(); ++k) {
                   // weights[k] += double(m.GetWeight(k)) / double(1 << m.shift());

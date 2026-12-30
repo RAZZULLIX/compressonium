@@ -15,7 +15,9 @@
 //     Morin and Bengio 2005, "Hierarchical Probabilistic Neural Network
 //       Language Model" (the hierarchical softmax over a word tree).
 //   Profile 6 adds the cheap content-addressed induction/last-occurrence cache
-//   as a deterministic extension; profile 5 keeps it disabled.
+//   as a deterministic extension; profile 5 keeps it disabled.  Profile 7
+//   upgrades that cache to 2^19 slots, 2-way/2-probe, four context depths
+//   (2/3/4-word keys with single-word fallback) and bias 2.5.
 //
 // ---------------------------------------------------------------------------
 // WHAT IT DOES, IN ONE PARAGRAPH
@@ -86,6 +88,8 @@ void ResetContext(State* s);
 // Select the profile-6 extended model: active-word-label mixer weighting and
 // the deterministically baked content-addressed induction cache.
 void SetV2(State* s, bool enabled);
+// Select the profile-7 cache geometry on top of the enabled model.
+void SetV3(State* s);
 
 // Hot: the MCM mixer input (p13) for THIS coded bit.  Returns the raw logit
 // on the payload bits (bits 6..0) of a WRT codeword byte and EXACTLY 0.0f on

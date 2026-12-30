@@ -18,7 +18,7 @@ Compressonium changes for the third-party material in this repository.
 
 | Component | Authors / origin | License | Repository location |
 |---|---|---|---|
-| **MCM / MCM 0.83 / MCM 0.84** | Mathieu Chartier, Google Inc. and MCM contributors | GPL-3.0-or-later | `src/third_party/mcm/`, `src/third_party/mcm083/`, `src/third_party/mcm084/` |
+| **MCM / MCM 0.83 / MCM 0.84 / profile 7 DMC** | Mathieu Chartier, Google Inc.; DMC mechanism from hook/ocamyd and paq8px lineage | GPL-3.0-or-later / GPL-3.0 | `src/third_party/mcm/`, `src/third_party/mcm083/`, `src/third_party/mcm084/` |
 | **cmix-neif 2.0 and lineage** | Marcus Wölk; cmix-lex (Ibrahim Marcouch); fx2-cmix (Kaido Orav, Byron Knoll); cmix (Byron Knoll); STARLIT (Artemiy Margaritov); phda9 (Alexander Rhatushnyak); paq8 family (Matt Mahoney, Alexander Rhatushnyak, Przemysław Skibiński and others) | GPL-3.0-or-later / GPL-3.0; inherited GPL-2.0-or-later components remain under their original terms | `src/third_party/cmixneif/`, `src/third_party/census/` |
 | **fx2 WRT preprocessor and dictionary** | fx2-cmix / fx2-cmix-transformer lineage; adapted from paq8l, paq8hp12any, paq8px | GPL-3.0-or-later / GPL-3.0 | `src/third_party/fx2wrt/` |
 | **libbsc / libsais / libcubwt** | Ilya Grebnov and contributors (see `AUTHORS`) | Apache-2.0 | `src/third_party/libbsc/` |
@@ -79,6 +79,18 @@ copyright notices retained in the source headers.
     the stream header).
   - MCM helper binaries are built from this GPL-3.0 source and are distributed
     under the same license.
+
+## DMC state-graph model (WRS6 profile 7)
+
+`src/third_party/mcm/DmcModel.hpp` implements the compact bitwise DMC state
+graph used as the extra profile-7 mixer input. The mechanism is ported from
+the hook/ocamyd DMC model and the paq8px `DmcModel` lineage (bytewise order-1
+state graph, decaying transition counts, proportional clone redistribution,
+ramping clone threshold). The Compressonium implementation is a counts-only
+port with node prefetch, bounded node table, and profile-7 fixed-parameter
+integration; it is distributed under GPL-3.0-or-later. No separate upstream
+binary is vendored; the source and modification provenance are recorded here
+and in the file header.
 
 ## cmix-neif 2.0 lineage
 

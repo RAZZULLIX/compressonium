@@ -3,8 +3,8 @@
 Reference machine: AMD Ryzen 9 5950X, 32 logical CPUs, 125 GB RAM, Linux x86-64.
 
 The **default** shipped baseline is **WRS6 profile 4 (NEI9 max)** and **fast mode 40**;
-the **best full-enwik9 archive** is **WRS6 profile 6** (`c --profile 6`). The full
-history and rejected arms are in [`experiment-log.tsv`](experiment-log.tsv).
+the **best full-enwik9 archive** is **WRS6 profile 7 optimized (MCM 0.85)** (`c --profile 7`).
+The full history and rejected arms are in [`experiment-log.tsv`](experiment-log.tsv).
 
 ## Authoritative full-pipeline results
 
@@ -17,7 +17,8 @@ enwik9 byte-exact (SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| **Max path — `N=1` (`--profile 6`: WRS6 word-label + active mixer init + induction cache)** | **123,458,285 B** | **577.16 s** | **517.50 s** | **~7.97 / ~7.97 GB** |
+| **Max path — `N=1` (`--profile 7` optimized MCM 0.85: DMC + V3 cache + QzW1O2 drop)** | **123,255,132 B** | **606.44 s** | **548.85 s** | **8.03 / 8.03 GB** |
+| Max path — `N=1` (`--profile 6`: WRS6 word-label + active mixer init + induction cache) | 123,458,285 B | 577.16 s | 517.50 s | ~7.97 / ~7.97 GB |
 | Max path — `N=1` (`--profile 5`: WRS6 word-label model) | 123,581,139 B | 564.18 s | 502.34 s | ~7.97 / ~7.97 GB |
 | Max path — `N=4` + `--wrt --primer-mb 224` (`--profile 6`, CWR3) | 124,189,446 B | 441.25 s | 394.06 s | ~8.24 / ~7.78 GB |
 | Max path — `N=4` + `--wrt` (`--profile 6`, CWR3) | 124,497,212 B | 392.92 s | 337.32 s | ~8.09 / ~7.74 GB |
@@ -83,6 +84,15 @@ enwik9 byte-exact (SHA-256
      (441.25 s / 394.06 s), N=4 124,497,212 B (392.92 s / 337.32 s), N=8
      124,700,273 B (443.81 s / 400.97 s), N=2 124,814,923 B (371.06 s / 306.87 s),
      all exact.
+   - **Profile 7 (`--profile 7`, MCM 0.85)** adds the bitwise DMC state graph as
+     the 14th active mixer input, a 2^19 direct-mapped four-depth induction cache,
+     slot-preserving QzW1O2 match removal, and lossless speed work (compile-time
+     DMC specialization, fused/early-exit lookup, prefetch, THP, 64 B mixer
+     layout): **123,255,132 B**, encode **606.44 s**, decode **548.85 s**,
+     exact. Local full decode is 51.15 s under the 600 s limit and the archive
+     is 203,153 B smaller than profile 6; speed overhead versus profile 6 is
+     5.07% encode and 6.06% decode. Profiles 3-6 remain bit-identical and
+     decode-compatible.
 6. **Fast mode 40:** page-ID delta, extended title echo with disambiguation
    base markers, normalized link-relation coding, title-word echo (CAP/UPPER
    variants), numeric tokenizer (URL tokens disabled after full-enwik9
@@ -92,24 +102,28 @@ enwik9 byte-exact (SHA-256
 
 ## Program sizes (decompressor-side assets)
 
-- Max wrapper: `build/compressonium.neif` — **291,804 B** (current; profiles up to 6 + CWR3 split support + --help; historical profile-4 wrapper 290,348 B)
-- MCM 0.84 helper: `src/third_party/mcm084/mcm-text` — **901,380 B** (historical profile-4 helper 890,960 B)
+- Max wrapper: `build/compressonium.neif` — **291,884 B** (current; profiles up to 7 + CWR3 split support + --help; historical profile-4 wrapper 290,348 B)
+- MCM helper: `src/third_party/mcm084/mcm-text` — **962,860 B** (profile 7 optimized; profile-6 helper was 901,380 B; historical profile-4 helper 890,960 B)
 - WRT dictionary asset: `src/third_party/fx2wrt/english.dic.mcm` — **163,880 B**
-- Fast binary: `build/compressonium` — **1,921,560 B** (built-in `--splits N` fast chunking; CMP4 container for N>1)
+- Fast binary: `build/compressonium` — **1,926,696 B** (built-in `--splits N` fast chunking; CMP4 container for N>1)
 
-Accounting: current shipped max assets = 1,357,064 B. New best profile 6
-archive+assets = **124,815,349 B** vs historical profile 4 accounting total
-125,944,900 B = **-1,129,551 B**. Profile 5 archive+current-assets total =
-124,938,203 B. Profile 6 WRT split archive+assets totals: N=4 + primer224
-125,546,510 B, N=4 125,854,276 B, N=8 126,057,337 B, N=2 126,171,987 B.
+Accounting: current shipped max assets = 1,418,624 B. Best profile 7
+archive+assets = **124,673,756 B** vs historical profile 4 accounting total
+125,944,900 B = **-1,271,144 B**. At equal current assets, profile 7 is
+203,153 B smaller than profile 6 (124,673,756 B versus 124,876,909 B). The
+previously published profile 6 accounting total was 124,815,349 B, so the
+shipped profile 7 result is a net 141,593 B saving despite helper growth.
+Profile 5 archive+current-assets total = 124,999,763 B. Profile 6 WRT split
+archive+assets totals with current assets: N=4 + primer224 125,608,070 B,
+N=4 125,915,836 B, N=8 126,118,897 B, N=2 126,233,547 B.
 
-For profile 5/6 rows, RAM values in the table are `/usr/bin/time` observed
+For profile 5/6/7 rows, RAM values in the table are `/usr/bin/time` observed
 wrapper/helper maxrss converted to GB (KB/1e6, same convention as the table);
 for split rows this is not a process-tree sum and tree peaks were not
 separately sampled. For the profile 4 `N=4 --primer-mb 224` row, encode tree
 RSS is from a same-build run; the encode single-process peak was 8.12 GB.
 
-Note: single-stream `c` defaults to **WRS6 profile 4** (WRS5 profile 3 base + SCOWL-extended MCM-packed WRT dictionary + 13-bit probability precision + warm-start dictionary prime + markup-aware SSE3); `--profile 5` adds word-label; `--profile 6` adds active mixer init + induction cache; `--profile 3` selects the prior WRS6 stack; `--no-candc` selects WRS4 profile 3; `--legacy-wrs3` selects WRS3; `--no-wrt` selects plain NEI9 p3d (`kTypeCMQzS3`). The page-reset profile is also used by split-lite `CMSL`/`CMSM` for `N=2/4/8`; `--wrt` splits use `CWR2` (profiles 3/4) or `CWR3` (profiles 5/6). WRS5/WRS4 use a versioned `WRS5`/`WRS4` + raw-length + profile-id header (profiles 0 p3d, 1 Order1-off, 2 M4b, 3 M4b+Order1-off); WRS5 additionally applies the reversible candC code-byte transform; WRS6 profiles 3-6 use the stacked profile-id header with `MCM_PREC13=1` precision and the appropriate profile flags; legacy archives remain decodable. WRS6 profile 4 full result on the reference machine (AMD Ryzen 9 5950X, 125 GB RAM): archive 124,599,712 B (-5,944 B vs WRS6 profile 3), encode 449.21 s, decode 395.53 s, helper single-process peak 7.85/7.85 GB, exact SHA `159b8535...3744bc`; assets: wrapper 290,348 + helper 890,960 + dict 163,880 = 1,345,188 B (-59,329 B vs prior assets). Legacy `CMS1`–`CMS9`, `CMSA`, `CWR1`, `CWR2`, `WRS3`, `WRS4`, and `WRS5` payloads decode with their original behavior. SCOWL dictionary provenance and license notices are in `src/third_party/fx2wrt/provenance/`; no Norvig/Google/LDC data is shipped. `make test-legacy` covers embedded CWR1/CWR2/CMS4/CMSA fixtures and pattern-length rejection; `make test-wrs6` covers WRS6 stack header/profile/prime/legacy WRS5 checks. Fast page-pattern scanning is bit-identical to the prior scan, a failed communicating split returns an error instead of silently falling back to classic chunks, and `N=4 --primer-mb 224` is a tighter fast-max option. Encode tree RSS for `N=4 --primer-mb 224` is from a same-build 12-thread/61 GB secondary test host; reference encode single-process peak was 8.12 GB.
+Note: single-stream `c` defaults to **WRS6 profile 4** (WRS5 profile 3 base + SCOWL-extended MCM-packed WRT dictionary + 13-bit probability precision + warm-start dictionary prime + markup-aware SSE3); `--profile 5` adds word-label; `--profile 6` adds active mixer init + induction cache; `--profile 7` adds DMC + upgraded cache + match-slot pruning; `--profile 3` selects the prior WRS6 stack; `--no-candc` selects WRS4 profile 3; `--legacy-wrs3` selects WRS3; `--no-wrt` selects plain NEI9 p3d (`kTypeCMQzS3`). The page-reset profile is also used by split-lite `CMSL`/`CMSM` for `N=2/4/8`; `--wrt` splits use `CWR2` (profiles 3/4) or `CWR3` (profiles 5/6). WRS5/WRS4 use a versioned `WRS5`/`WRS4` + raw-length + profile-id header (profiles 0 p3d, 1 Order1-off, 2 M4b, 3 M4b+Order1-off); WRS5 additionally applies the reversible candC code-byte transform; WRS6 profiles 3-6 use the stacked profile-id header with `MCM_PREC13=1` precision and the appropriate profile flags; legacy archives remain decodable. WRS6 profile 4 full result on the reference machine (AMD Ryzen 9 5950X, 125 GB RAM): archive 124,599,712 B (-5,944 B vs WRS6 profile 3), encode 449.21 s, decode 395.53 s, helper single-process peak 7.85/7.85 GB, exact SHA `159b8535...3744bc`; assets: wrapper 290,348 + helper 890,960 + dict 163,880 = 1,345,188 B (-59,329 B vs prior assets). Legacy `CMS1`–`CMS9`, `CMSA`, `CWR1`, `CWR2`, `WRS3`, `WRS4`, and `WRS5` payloads decode with their original behavior. SCOWL dictionary provenance and license notices are in `src/third_party/fx2wrt/provenance/`; no Norvig/Google/LDC data is shipped. `make test-legacy` covers embedded CWR1/CWR2/CMS4/CMSA fixtures and pattern-length rejection; `make test-wrs6` covers WRS6 stack header/profile/prime/legacy WRS5 checks. Fast page-pattern scanning is bit-identical to the prior scan, a failed communicating split returns an error instead of silently falling back to classic chunks, and `N=4 --primer-mb 224` is a tighter fast-max option. Encode tree RSS for `N=4 --primer-mb 224` is from a same-build 12-thread/61 GB secondary test host; reference encode single-process peak was 8.12 GB.
 
 ## Guardrails
 
@@ -117,6 +131,6 @@ Note: single-stream `c` defaults to **WRS6 profile 4** (WRS5 profile 3 base + SC
 - Do not regress default speed or ratio without an explicit user decision.
 - Official table timings are measured locally on the reference machine, one
   configuration at a time (no concurrent heavy jobs).
-- Keep decode under 600 s; profile 6 single-stream is at 517.50 s.
+- Keep decode under 600 s; profile 7 optimized single-stream is at 548.85 s.
 - Keep legacy archive decoding working (`NEIF`, `NEI2`–`NEI8`, WRS3–WRS6,
   CWR1–CWR3, fast modes 13–15 and 36–39).

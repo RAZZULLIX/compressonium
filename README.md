@@ -25,7 +25,7 @@ enwik9 byte-exact: SHA-256
 
 | Target | Arguments | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---|---:|---:|---:|---:|
-| **Max path best ratio** | `--profile 6` | **123,458,285 B** | **577.16 s** | **517.50 s** | **~7.97 / ~7.97 GB** |
+| **Max path best ratio** | `--profile 7` | **123,255,132 B** | **606.44 s** | **548.85 s** | **8.03 / 8.03 GB** |
 | **Max path fastest** | `--splits 2` | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
 | **Fast path best ratio** | `--splits 1` | 157,318,364 B | 21.77 s | 5.90 s | 5.36 / 4.52 GB |
 | **Fast path fastest** | `--splits 8` | 172,759,280 B | 16.17 s | 5.18 s | 6.41 / 4.21 GB |
@@ -35,13 +35,13 @@ arguments are passed to `build/compressonium c`. Both `--splits` values are
 built-in program arguments.
 
 Compressed size excludes decompressor program files. Current Max shipped
-assets are the NEI9 wrapper (**291,804 B**), the MCM 0.84 helper
-(**901,380 B**), and the MCM-packed WRT dictionary asset (**163,880 B**) =
-**1,357,064 B**; the Fast path binary is **1,921,560 B**. Best-ratio Max
-accounting total is **124,815,349 B** (123,458,285 B archive + 1,357,064 B
+assets are the NEI9 wrapper (**291,884 B**), the MCM profile 7 helper
+(**962,860 B**), and the MCM-packed WRT dictionary asset (**163,880 B**) =
+**1,418,624 B**; the Fast path binary is **1,926,696 B**. Best-ratio Max
+accounting total is **124,673,756 B** (123,255,132 B archive + 1,418,624 B
 assets), compared with the historical profile 4 total of **125,944,900 B**
 (124,599,712 B archive + 290,348 B wrapper + 890,960 B helper + 163,880 B
-dictionary), a net **-1,129,551 B**.
+dictionary), a net **-1,271,144 B**.
 Max best-ratio RAM is observed wrapper/helper maxrss converted to GB
 (KB/1e6); Max path fastest and Fast path rows use peak live process-tree RSS.
 Fast path rows use the built-in `--splits N` mode of `build/compressonium`:
@@ -54,12 +54,13 @@ from the archive. Max `N=2/4/8` use the split-lite page-reset body path
 profile 4 or CWR3 for profiles 5/6;
 single-stream `c` emits WRS6 profile 4 (WRS5 profile 3 plus 13-bit precision,
 warm-start dictionary prime, SCOWL-extended MCM-packed WRT dictionary, and
-markup-aware SSE3 context); `--profile 5` adds the word-label model and
+markup-aware SSE3 context); `--profile 5` adds the word-label model;
 `--profile 6` adds active mixer initialization plus the induction cache;
-`--profile 3` emits the prior WRS6 stack; `--no-candc` emits WRS4 profile 3;
-`--legacy-wrs3` emits WRS3. WRT splits with `--profile 5|6` use CWR3;
-legacy CMS1-CMS9, CMSA, CWR1, CWR2, WRS3, WRS4, WRS5, CWR1/CWR2/CWR3, and
-WRS6 profiles 3-6 decode are preserved.
+`--profile 7` (MCM 0.85) adds the bitwise DMC state-graph input, upgraded
+induction cache, and match-slot pruning; `--profile 3` emits the prior WRS6
+stack; `--no-candc` emits WRS4 profile 3; `--legacy-wrs3` emits WRS3. WRT
+splits with `--profile 5|6` use CWR3; legacy CMS1-CMS9, CMSA, CWR1, CWR2,
+WRS3, WRS4, WRS5, CWR1/CWR2/CWR3, and WRS6 profiles 3-7 decode are preserved.
 
 **Timing convention.** **Encode** is the complete end-to-end wall time from the
 uncompressed **1,000,000,000-byte enwik9 input** to the final
@@ -213,11 +214,14 @@ prime, a SCOWL-extended MCM-packed WRT dictionary, Qz-style text contexts,
 memory level 12, markup-aware SSE3 calibration, page-boundary model resets on
 the 6-byte WRT page pattern, and the prefetch-optimized helper. `--profile 5`
 adds the online log-bilinear word-label model; `--profile 6` adds active
-14-input mixer initialization and the 64K word induction cache. `--no-candc`
+14-input mixer initialization and the 64K word induction cache; `--profile 7`
+(MCM 0.85) adds the bitwise DMC state graph, upgraded induction cache, and
+match-slot pruning as the best-ratio single-stream profile. `--no-candc`
 selects WRS4 profile 3, `--legacy-wrs3` selects WRS3, and `--no-wrt` selects
-plain NEI9 p3d. Optional WRT splits are selected with `--wrt --splits N` (profile 4 uses CWR2;
-profile 5/6 use CWR3) or `--wrt --splits 4 --primer-mb 224`; exact measurements
-for every configuration are in [At a glance](#at-a-glance).
+plain NEI9 p3d. Optional WRT splits are selected with `--wrt --splits N`
+(profile 4 uses CWR2; profile 5/6 use CWR3) or
+`--wrt --splits 4 --primer-mb 224`; the full detailed measurements are in
+`research/current-baseline.md`.
 
 ## Host requirements
 
@@ -245,7 +249,7 @@ src/third_party/mcm084/build.sh
 
 ```bash
 # Max path, best ratio
-./build/compressonium.neif c --profile 6 /path/to/enwik9 archive.neif
+./build/compressonium.neif c --profile 7 /path/to/enwik9 archive.neif
 ./build/compressonium.neif d archive.neif restored.enwik9
 
 # Max path, fastest
@@ -331,12 +335,14 @@ Highlights:
 - **MCM / MCM 0.83 / MCM 0.84** — Mathieu Chartier, Google Inc. — GPL-3.0-or-later.
   Source for the modified MCM 0.84 tree is in `src/third_party/mcm/`;
   corresponding MCM 0.83 source is in `src/third_party/mcm083/upstream/`.
+  Profile-7 DMC state-graph mechanism is ported from the hook/ocamyd and
+  paq8px lineage in `src/third_party/mcm/DmcModel.hpp`.
 - **word_label model** — adapted from zmix 1.0 by James Byrne (GPL-3.0-or-later),
   with log-bilinear/hierarchical-softmax ideas from Mnih & Hinton and Morin &
   Bengio; ported to Compressonium's 65,360-word WRT geometry in
-  `src/third_party/mcm/WordLabelModel.{h,cpp}`. Profile 6 additionally uses our
-  active-weight initialization and a deterministic content-addressed induction
-  cache.
+  `src/third_party/mcm/WordLabelModel.{h,cpp}`. Profiles 6 and 7 additionally
+  use our active-weight initialization and deterministic induction cache; profile
+  7 uses the upgraded V3 cache geometry.
 - **cmix-neif lineage** — Marcus Wölk and the cmix-lex / fx2-cmix / cmix /
   STARLIT / phda9 / paq8 lineage — GPL-3.0-or-later / GPL-3.0. Preprocessing
   headers and assets are in `src/third_party/cmixneif/`; complete source snapshots

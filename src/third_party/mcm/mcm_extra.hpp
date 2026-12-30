@@ -266,6 +266,8 @@ static inline int mcm_bodyenc(const char* prime_path, const char* input, const c
       ::unsetenv("MCM_WORD_LABEL");
       ::unsetenv("MCM_WORDLABEL");
       ::unsetenv("MCM_WORDLABEL_V2");
+      ::unsetenv("MCM_WORDLABEL_V3");
+      ::unsetenv("MCM_DMC");
     }
   std::vector<uint8_t> prime;
   if (std::strcmp(prime_path, "-") != 0 && !mcm_read_file(prime_path, prime)) return 1;
@@ -293,6 +295,8 @@ static inline int mcm_bodydec(const char* prime_path, const char* prev_path, uin
       ::unsetenv("MCM_WORD_LABEL");
       ::unsetenv("MCM_WORDLABEL");
       ::unsetenv("MCM_WORDLABEL_V2");
+      ::unsetenv("MCM_WORDLABEL_V3");
+      ::unsetenv("MCM_DMC");
     }
   std::vector<uint8_t> prime;
   if (std::strcmp(prime_path, "-") != 0 && !mcm_read_file(prime_path, prime)) return 1;

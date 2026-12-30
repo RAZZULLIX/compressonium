@@ -62,6 +62,14 @@ int main() {
     check(mcmcomm::decode_wrt_payload(prof6, out6, pat, prime) && out6 == stream,
           "WRS6 profile 6 decode exact");
 
+    vector<uint8_t> prof7, out7;
+    bool enc7p = mcmcomm::encode_wrt_single(stream, prof7, true, pat, 7, true, prime, true);
+    check(enc7p && prof7.size() >= 13 && memcmp(prof7.data(), "WRS6", 4) == 0 &&
+          prof7[12] == mcmcomm::kWrs6ProfileStackWordLabelV3,
+          "WRS6 profile 7 encode header");
+    check(mcmcomm::decode_wrt_payload(prof7, out7, pat, prime) && out7 == stream,
+          "WRS6 profile 7 decode exact");
+
     auto bad = payload;
     bad.resize(10);
     check(!mcmcomm::decode_wrt_payload(bad, out, pat, prime),
@@ -71,7 +79,7 @@ int main() {
     check(!mcmcomm::decode_wrt_payload(bad, out, pat, prime),
           "WRS6 missing body rejected");
     bad = payload;
-    bad[12] = 7;
+    bad[12] = 8;
     check(!mcmcomm::decode_wrt_payload(bad, out, pat, prime),
           "WRS6 unknown profile rejected");
 

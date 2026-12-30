@@ -143,4 +143,9 @@ test: $(BIN)
 	@$(BIN) c $(BUILD)/smoke.in $(BUILD)/smoke.cmp
 	@$(BIN) d $(BUILD)/smoke.cmp $(BUILD)/smoke.out
 	@cmp $(BUILD)/smoke.in $(BUILD)/smoke.out
-	@echo "smoke OK"
+	@$(BIN) c --splits 4 $(BUILD)/smoke.in $(BUILD)/smoke_s4.cmp
+	@test "$$(head -c 4 $(BUILD)/smoke_s4.cmp)" = "CMP4"
+	@$(BIN) d $(BUILD)/smoke_s4.cmp $(BUILD)/smoke_s4.out
+	@cmp $(BUILD)/smoke.in $(BUILD)/smoke_s4.out
+	@$(BIN) --help >/dev/null
+	@echo "smoke OK (including built-in fast splits)"

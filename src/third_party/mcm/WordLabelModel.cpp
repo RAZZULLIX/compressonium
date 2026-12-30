@@ -16,6 +16,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 #if defined(__AVX2__)
 #include <immintrin.h>
 #endif
@@ -30,26 +33,66 @@
 namespace word_label {
 namespace {
 
-// Experimental cheap content-addressed induction/last-occurrence cache.
-// mode 1 = previous-word -> next-rank (bigram), 2 = two-word -> next-rank
-// (trigram), 3 = pair with single-word fallback.  Direct-mapped 64K slots;
+// Deterministic content-addressed induction/last-occurrence cache.
+// Profile 6: direct-mapped 64K slots, bigram/trigram with single-word
+// fallback, bias 3.0.  Profile 7: 2^19 slots per table, 2-way/2-probe,
+// bigram/trigram/3-word/4-word keys with fallback across depths, bias 2.5.
 // key compare prevents collision hits; val stores rank+1 (0 = empty).
-constexpr uint32_t kIndBits = 16;
-constexpr uint32_t kIndSize = 1u << kIndBits;
-constexpr uint32_t kIndMask = kIndSize - 1u;
-static uint32_t g_ind_key1[kIndSize];
-static uint32_t g_ind_val1[kIndSize];
-static uint32_t g_ind_key2[kIndSize];
-static uint32_t g_ind_val2[kIndSize];
+static uint32_t g_ind_bits = 16;
+static uint32_t g_ind_size = 1u << 16;
+static uint32_t g_ind_ways = 1;
+static uint32_t g_ind_probes = 1;
+static uint32_t g_ind_fallback = 0;
+static uint32_t g_ind_k3 = 0;
+static uint32_t g_ind_k4 = 0;
+static uint32_t g_ind_clock = 0;
+struct IndEntry {
+  uint32_t key;
+  uint32_t val;
+  uint32_t stamp;
+};
+static_assert(sizeof(IndEntry) == 12, "induction cache entry layout");
+static IndEntry* g_ind_tab1 = nullptr;
+static IndEntry* g_ind_tab2 = nullptr;
+static IndEntry* g_ind_tab3 = nullptr;
+static IndEntry* g_ind_tab4 = nullptr;
+struct IndEntry8 {
+  uint32_t key;
+  uint32_t val;
+};
+static_assert(sizeof(IndEntry8) == 8, "direct induction entry layout");
+static constexpr uint32_t kV3IndBits = 19;
+static constexpr uint32_t kV3IndSize = 1u << kV3IndBits;
+static constexpr uint32_t kV3IndMask = kV3IndSize - 1u;
+static IndEntry8* g_v3_tab1 = nullptr;
+static IndEntry8* g_v3_tab2 = nullptr;
+static IndEntry8* g_v3_tab3 = nullptr;
+static IndEntry8* g_v3_tab4 = nullptr;
+static bool g_ind_v3 = false;
 static int g_ind_mode = 0;
 static float g_ind_bias = 2.0f;
 
-static inline uint32_t IndHash(uint32_t x) {
+static inline void AdviseHuge(void* p, size_t bytes) {
+#if defined(__linux__)
+  if (!p || bytes < 2u * 1024u * 1024u) return;
+  uintptr_t a = reinterpret_cast<uintptr_t>(p);
+  uintptr_t start = (a + 4095u) & ~static_cast<uintptr_t>(4095u);
+  uintptr_t end = (a + bytes) & ~static_cast<uintptr_t>(4095u);
+  if (end > start) {
+    ::madvise(reinterpret_cast<void*>(start), end - start, MADV_HUGEPAGE);
+  }
+#else
+  (void)p;
+  (void)bytes;
+#endif
+}
+
+static inline uint32_t IndHash32(uint32_t x) {
   x *= 0x9E3779B1u;
   x ^= x >> 15;
   x *= 0x85EBCA6Bu;
   x ^= x >> 13;
-  return x & kIndMask;
+  return x;
 }
 
 static inline int RankToCode(uint32_t r, uint8_t b[3]) {
@@ -164,6 +207,12 @@ struct State {
   // word history
   uint32_t ring[kCtx];            // ring[0] = most recent
   float lampow[kCtx];             // lambda^s by iterated f32 multiply
+  // per-token induction cache: resolved once per ring state, reused per bit
+  uint8_t ind_code[4][3];
+  uint8_t ind_nb[4];
+  uint32_t ind_slot[4];
+  uint8_t ind_cand_n;
+  bool ind_ready;
 
   // per-token working state
   float topic[kD];
@@ -173,47 +222,221 @@ struct State {
   // glibc hands a large calloc out at mmap + 16; with sizeof(State) = 48 mod
   // 64 the node and embedding rows (384 B) start on a cache line: 6 lines per
   // row instead of 7.  Layout only, no value depends on it.
-  char pad_[48];
+  char pad_[12];
 };
 static_assert(sizeof(State) % 64 == 48, "rows on cache lines (see pad_)");
 
 namespace {
 
-static inline int IndLookup(const State* s) {
-  if (g_ind_mode == 2 || g_ind_mode == 3) {
-    const uint32_t k2 = (s->ring[0] << 16) | (s->ring[1] & 0xFFFFu);
-    const uint32_t idx = IndHash(k2);
-    const uint32_t v = g_ind_val2[idx];
-    if (v != 0 && g_ind_key2[idx] == k2) return static_cast<int>(v - 1u);
-  }
-  if (g_ind_mode == 1 || g_ind_mode == 3) {
-    const uint32_t k1 = s->ring[0];
-    const uint32_t idx = IndHash(k1);
-    const uint32_t v = g_ind_val1[idx];
-    if (v != 0 && g_ind_key1[idx] == k1) return static_cast<int>(v - 1u);
-  }
-  return -1;
+static inline IndEntry* IndTab(int which) {
+  if (which == 1) return g_ind_tab1;
+  if (which == 2) return g_ind_tab2;
+  if (which == 3) return g_ind_tab3;
+  return g_ind_tab4;
 }
 
-static inline void IndStore(const State* s, uint32_t rank) {
+static inline uint32_t IndKey3(const State* s) {
+  uint32_t h = s->ring[0] * 0x9E3779B1u;
+  h ^= s->ring[1] * 0x85EBCA6Bu + 0x7F4A7C15u;
+  h ^= (s->ring[2] * 0xC2B2AE35u) >> 7;
+  return h;
+}
+
+static inline uint32_t IndKey4(const State* s) {
+  uint32_t h = IndKey3(s);
+  h ^= (s->ring[3] * 0x27D4EB2Fu) + (h >> 11);
+  h *= 0x165667B1u;
+  return h ^ (h >> 15);
+}
+
+static inline uint32_t IndKeyFor(const State* s, int which) {
+  if (which == 1) return s->ring[0];
+  if (which == 2) return (s->ring[0] << 16) | (s->ring[1] & 0xFFFFu);
+  if (which == 3) return IndKey3(s);
+  return IndKey4(s);
+}
+
+static inline IndEntry8* V3Tab(int which) {
+  if (which == 1) return g_v3_tab1;
+  if (which == 2) return g_v3_tab2;
+  if (which == 3) return g_v3_tab3;
+  return g_v3_tab4;
+}
+
+static inline bool IndFindV3(State* s, int which, uint32_t& rank) {
+  const uint32_t key = IndKeyFor(s, which);
+  const uint32_t sl = IndHash32(key) & kV3IndMask;
+  s->ind_slot[which - 1] = sl;
+  const IndEntry8& e = V3Tab(which)[sl];
+  if (e.val != 0 && e.key == key) {
+    rank = e.val - 1u;
+    return true;
+  }
+  return false;
+}
+
+static inline uint32_t IndSetBase(uint32_t key, uint32_t probe, uint32_t sets) {
+  uint32_t h = (probe == 0) ? IndHash32(key)
+                            : IndHash32(key ^ (0x9E3779B9u * (probe + 1u)));
+  return (h & (sets - 1u)) * g_ind_ways;
+}
+
+// Find a key in one table and record the slot the next store will use.
+static inline bool IndFindAndSlot(State* s, int which, uint32_t& rank) {
+  const IndEntry* t = IndTab(which);
+  uint32_t key;
+  if (which == 1) key = s->ring[0];
+  else if (which == 2) key = (s->ring[0] << 16) | (s->ring[1] & 0xFFFFu);
+  else if (which == 3) key = IndKey3(s);
+  else key = IndKey4(s);
+  const uint32_t sets = g_ind_size / g_ind_ways;
+  if (g_ind_ways == 1 && g_ind_probes == 1) {
+    const uint32_t sl = IndSetBase(key, 0, sets);
+    s->ind_slot[which - 1] = sl;
+    const IndEntry& e = t[sl];
+    if (e.val != 0 && e.key == key) {
+      rank = e.val - 1u;
+      return true;
+    }
+    return false;
+  }
+  uint32_t empty = 0xFFFFFFFFu;
+  uint32_t victim = 0xFFFFFFFFu;
+  uint32_t victim_stamp = 0xFFFFFFFFu;
+  for (uint32_t p = 0; p < g_ind_probes; ++p) {
+    const uint32_t base = IndSetBase(key, p, sets);
+    for (uint32_t w = 0; w < g_ind_ways; ++w) {
+      const uint32_t sl = base + w;
+      const IndEntry& e = t[sl];
+      const uint32_t v0 = e.val;
+      if (v0 != 0 && e.key == key) {
+        s->ind_slot[which - 1] = sl;
+        rank = v0 - 1u;
+        return true;
+      }
+      if (v0 == 0 && empty == 0xFFFFFFFFu) {
+        empty = sl;
+      }
+      if (v0 != 0 && e.stamp < victim_stamp) {
+        victim_stamp = e.stamp;
+        victim = sl;
+      }
+    }
+  }
+  s->ind_slot[which - 1] = (empty != 0xFFFFFFFFu) ? empty : victim;
+  return false;
+}
+
+// Warm the hash slots for the current word history so the next Forward()
+// does not stall on the four induction tables.
+static inline void PrefetchInd(const State* s) {
+  if (g_ind_v3) {
+    for (int lv = 1; lv <= 4; ++lv) {
+      const uint32_t sl = IndHash32(IndKeyFor(s, lv)) & kV3IndMask;
+      __builtin_prefetch(&V3Tab(lv)[sl]);
+    }
+    return;
+  }
+  const uint32_t sets = g_ind_size / g_ind_ways;
+  const int start = g_ind_k4 ? 4 : (g_ind_k3 ? 3 : 2);
+  for (int lv = start; lv >= 1; --lv) {
+    const IndEntry* t = IndTab(lv);
+    uint32_t key;
+    if (lv == 1) key = s->ring[0];
+    else if (lv == 2) key = (s->ring[0] << 16) | (s->ring[1] & 0xFFFFu);
+    else if (lv == 3) key = IndKey3(s);
+    else key = IndKey4(s);
+    for (uint32_t p = 0; p < g_ind_probes; ++p) {
+      const uint32_t base = IndSetBase(key, p, sets);
+      __builtin_prefetch(&t[base]);
+      if (g_ind_ways > 1) __builtin_prefetch(&t[base + g_ind_ways - 1]);
+    }
+  }
+}
+
+// Resolve the ordered follower-rank candidates for the current word history.
+// The ring and tables are constant between TokenDone() calls, so this runs
+// once per token instead of on every coded bit.
+static inline void ResolveInd(State* s) {
+  s->ind_cand_n = 0;
+  s->ind_ready = true;
+  if (g_ind_v3) {
+    static const int v3order[4] = {4, 3, 2, 1};
+    for (int i = 0; i < 4; ++i) {
+      uint32_t rank = 0;
+      if (!IndFindV3(s, v3order[i], rank)) continue;
+      uint8_t b[3] = {0, 0, 0};
+      const int nb = RankToCode(rank, b);
+      const uint32_t ci = s->ind_cand_n++;
+      s->ind_nb[ci] = static_cast<uint8_t>(nb > 0 ? nb : 0);
+      if (nb > 0) {
+        s->ind_code[ci][0] = b[0];
+        if (nb > 1) s->ind_code[ci][1] = b[1];
+        if (nb > 2) s->ind_code[ci][2] = b[2];
+      }
+    }
+    return;
+  }
+  int order[4];
+  int n = 0;
+  if (g_ind_k3) {
+    if (g_ind_k4) order[n++] = 4;
+    order[n++] = 3;
+  }
+  order[n++] = 2;
+  order[n++] = 1;
+  bool matched_any = false;
+  uint32_t rank = 0;
+  for (int i = 0; i < n; ++i) {
+    const bool hit = IndFindAndSlot(s, order[i], rank);
+    if (hit && (g_ind_fallback || !matched_any)) {
+      uint8_t b[3] = {0, 0, 0};
+      const int nb = RankToCode(rank, b);
+      const uint32_t ci = s->ind_cand_n++;
+      s->ind_nb[ci] = static_cast<uint8_t>(nb > 0 ? nb : 0);
+      if (nb > 0) {
+        s->ind_code[ci][0] = b[0];
+        if (nb > 1) s->ind_code[ci][1] = b[1];
+        if (nb > 2) s->ind_code[ci][2] = b[2];
+      }
+      matched_any = true;
+    }
+  }
+}
+
+static inline void IndStore(State* s, uint32_t rank) {
+  if (g_ind_mode == 0) return;
+  if (!s->ind_ready) ResolveInd(s);
   const uint32_t v = rank + 1u;
-  if (g_ind_mode == 1 || g_ind_mode == 3) {
-    const uint32_t k1 = s->ring[0];
-    const uint32_t idx = IndHash(k1);
-    g_ind_key1[idx] = k1;
-    g_ind_val1[idx] = v;
+  if (g_ind_v3) {
+    for (int lv = 1; lv <= 4; ++lv) {
+      const uint32_t sl = s->ind_slot[lv - 1];
+      const uint32_t key = IndKeyFor(s, lv);
+      IndEntry8& e = V3Tab(lv)[sl];
+      e.key = key;
+      e.val = v;
+    }
+    return;
   }
-  if (g_ind_mode == 2 || g_ind_mode == 3) {
-    const uint32_t k2 = (s->ring[0] << 16) | (s->ring[1] & 0xFFFFu);
-    const uint32_t idx = IndHash(k2);
-    g_ind_key2[idx] = k2;
-    g_ind_val2[idx] = v;
+  for (int lv = 1; lv <= 4; ++lv) {
+    if (lv == 3 && !g_ind_k3) continue;
+    if (lv == 4 && !g_ind_k4) continue;
+    const uint32_t sl = s->ind_slot[lv - 1];
+    ++g_ind_clock;
+    if (sl == 0xFFFFFFFFu) continue;
+    IndEntry* t = IndTab(lv);
+    uint32_t key;
+    if (lv == 1) key = s->ring[0];
+    else if (lv == 2) key = (s->ring[0] << 16) | (s->ring[1] & 0xFFFFu);
+    else if (lv == 3) key = IndKey3(s);
+    else key = IndKey4(s);
+    t[sl].key = key;
+    t[sl].val = v;
+    t[sl].stamp = g_ind_clock;
   }
 }
 
-static inline int IndNextBit(const State* s, uint32_t r) {
-  uint8_t b[3];
-  const int nb = RankToCode(r, b);
+static inline int IndNextBitCode(const State* s, const uint8_t* b, int nb) {
   const int bp = s->expecting;
   if (nb == 0 || bp >= nb) return -1;
   if (bp == 1 && s->pfx0 != b[0]) return -1;
@@ -331,6 +554,8 @@ void TokenDone(State* s, uint32_t r) {
   if (g_ind_mode != 0) IndStore(s, static_cast<uint32_t>(ri));
   memmove(&s->ring[1], &s->ring[0], (kCtx - 1) * sizeof(s->ring[0]));
   s->ring[0] = (uint32_t)ri;
+  s->ind_ready = false;
+  if (g_ind_mode != 0) PrefetchInd(s);
   TokenEnde(s);   // also clears expecting, which nothing above reads
 }
 
@@ -395,6 +620,7 @@ State* Create() {
   constexpr size_t kBytes = sizeof(State) + (kNd + kE + kNodeCount) * sizeof(float);
   State* s = (State*)calloc(kBytes, 1);
   if (s == nullptr) abort();   // no 76 MB: a host fault, SIGABRT is loud
+  AdviseHuge(s, kBytes);
   float* t = (float*)(s + 1);
   s->nd = t;
   s->e1 = t + kNd;
@@ -416,20 +642,71 @@ State* Create() {
 
 void Destroy(State* s) { free(s); }
 
+static void ConfigureInd(uint32_t bits, uint32_t ways, uint32_t probes,
+                         uint32_t fallback, uint32_t k3, uint32_t k4,
+                         float bias) {
+  g_ind_bits = bits;
+  g_ind_size = 1u << bits;
+  g_ind_ways = ways;
+  g_ind_probes = probes;
+  g_ind_fallback = fallback;
+  g_ind_k3 = k3;
+  g_ind_k4 = k4;
+  g_ind_bias = bias;
+  g_ind_clock = 0;
+  free(g_ind_tab1); free(g_ind_tab2); free(g_ind_tab3); free(g_ind_tab4);
+  g_ind_tab1 = g_ind_tab2 = g_ind_tab3 = g_ind_tab4 = nullptr;
+  const size_t nslots = g_ind_size;
+  g_ind_tab1 = (IndEntry*)calloc(nslots, sizeof(IndEntry));
+  g_ind_tab2 = (IndEntry*)calloc(nslots, sizeof(IndEntry));
+  if (g_ind_k3) g_ind_tab3 = (IndEntry*)calloc(nslots, sizeof(IndEntry));
+  if (g_ind_k4) g_ind_tab4 = (IndEntry*)calloc(nslots, sizeof(IndEntry));
+  if (!g_ind_tab1 || !g_ind_tab2 ||
+      (g_ind_k3 && !g_ind_tab3) || (g_ind_k4 && !g_ind_tab4)) abort();
+  const size_t tbytes = nslots * sizeof(IndEntry);
+  AdviseHuge(g_ind_tab1, tbytes);
+  AdviseHuge(g_ind_tab2, tbytes);
+  if (g_ind_k3) AdviseHuge(g_ind_tab3, tbytes);
+  if (g_ind_k4) AdviseHuge(g_ind_tab4, tbytes);
+}
+
 void SetV2(State* s, bool enabled) {
   (void)s;
+  g_ind_v3 = false;
   g_ind_mode = enabled ? 3 : 0;
-  g_ind_bias = enabled ? 3.0f : 2.0f;
-  if (enabled) {
-    memset(g_ind_key1, 0, sizeof(g_ind_key1));
-    memset(g_ind_val1, 0, sizeof(g_ind_val1));
-    memset(g_ind_key2, 0, sizeof(g_ind_key2));
-    memset(g_ind_val2, 0, sizeof(g_ind_val2));
+  if (!enabled) {
+    g_ind_bias = 2.0f;
+    return;
   }
+  g_ind_mode = 3;
+  ConfigureInd(16, 1, 1, 0, 0, 0, 3.0f);
+}
+
+void SetV3(State* s) {
+  (void)s;
+  g_ind_v3 = true;
+  g_ind_mode = 3;
+  g_ind_bias = 2.5f;
+  free(g_ind_tab1); free(g_ind_tab2); free(g_ind_tab3); free(g_ind_tab4);
+  g_ind_tab1 = g_ind_tab2 = g_ind_tab3 = g_ind_tab4 = nullptr;
+  free(g_v3_tab1); free(g_v3_tab2); free(g_v3_tab3); free(g_v3_tab4);
+  g_v3_tab1 = g_v3_tab2 = g_v3_tab3 = g_v3_tab4 = nullptr;
+  const size_t bytes = static_cast<size_t>(kV3IndSize) * sizeof(IndEntry8);
+  g_v3_tab1 = (IndEntry8*)calloc(kV3IndSize, sizeof(IndEntry8));
+  g_v3_tab2 = (IndEntry8*)calloc(kV3IndSize, sizeof(IndEntry8));
+  g_v3_tab3 = (IndEntry8*)calloc(kV3IndSize, sizeof(IndEntry8));
+  g_v3_tab4 = (IndEntry8*)calloc(kV3IndSize, sizeof(IndEntry8));
+  if (!g_v3_tab1 || !g_v3_tab2 || !g_v3_tab3 || !g_v3_tab4) abort();
+  AdviseHuge(g_v3_tab1, bytes);
+  AdviseHuge(g_v3_tab2, bytes);
+  AdviseHuge(g_v3_tab3, bytes);
+  AdviseHuge(g_v3_tab4, bytes);
 }
 
 void ResetContext(State* s) {
   memset(s->ring, 0, sizeof(s->ring));
+  s->ind_ready = false;
+  s->ind_cand_n = 0;
   memset(s->topic, 0, sizeof(s->topic));
   memset(s->cvec, 0, sizeof(s->cvec));
   memset(s->gacc, 0, sizeof(s->gacc));
@@ -489,12 +766,14 @@ float Forward(State* s) {
   zl += ((((((tmp[0] + tmp[1]) + tmp[2]) + tmp[3]) + tmp[4]) + tmp[5]) + tmp[6]) + tmp[7];
 #endif
   if (g_ind_mode != 0) {
-    const int cr = IndLookup(s);
-    if (cr >= 0) {
-      const int pb = IndNextBit(s, static_cast<uint32_t>(cr));
-      if (pb == 0) zl -= g_ind_bias;
-      else if (pb == 1) zl += g_ind_bias;
+    if (!s->ind_ready) ResolveInd(s);
+    int pb = -1;
+    for (uint32_t i = 0; i < s->ind_cand_n; ++i) {
+      pb = IndNextBitCode(s, s->ind_code[i], s->ind_nb[i]);
+      if (pb >= 0) break;
     }
+    if (pb == 0) zl -= g_ind_bias;
+    else if (pb == 1) zl += g_ind_bias;
   }
   zl = zl > kLogitClamp ? kLogitClamp : zl;
   zl = zl < -kLogitClamp ? -kLogitClamp : zl;
@@ -534,7 +813,15 @@ void Perceive(State* s, int bit) {
   }
   if (s->breg == 1) s->first_bit = y;
   s->breg = (s->breg << 1) | (uint32_t)y;
-  if (s->breg < 256u) return;
+  if (s->breg < 256u) {
+    if (!s->escape_next && !(s->expecting == 0 && s->first_bit == 0)) {
+      const uint32_t nid = NodeId(s->expecting, s->pfx0, s->pfx1, s->nodeix);
+      const float* nv = s->nd + (size_t)nid * kD;
+      for (int k = 0; k < kD; k += 16) __builtin_prefetch(nv + k, 0, 1);
+      __builtin_prefetch(&s->nb[nid], 0, 1);
+    }
+    return;
+  }
   const uint32_t byte = s->breg & 0xFFu;
   s->breg = 1;
   s->nodeix = 1;

@@ -76,9 +76,6 @@ public:
 
   // Skew weight.
   int skew_;
-
-  // Current learn rate.
-  int learn_;
 public:
   Mixer() {
     Init(12);
@@ -86,17 +83,6 @@ public:
 
   ALWAYS_INLINE static uint32_t NumWeights() {
     return kWeights;
-  }
-
-  ALWAYS_INLINE int GetLearn() const {
-    return learn_;
-  }
-
-  ALWAYS_INLINE int NextLearn(size_t max_shift) {
-    auto before = learn_;
-    ++learn_;
-    learn_ -= learn_ >> max_shift;
-    return before;
   }
 
   ALWAYS_INLINE T GetWeight(uint32_t index) const {
@@ -118,10 +104,10 @@ public:
     }
     // Last weight is skew.
     skew_ = 0;
-    learn_ = 0;
   }
 
   // "Fast" version
+  template <bool kUseDmc = true>
   ALWAYS_INLINE int P(
     int prob_shift,
     int p0 = 0, int p1 = 0, int p2 = 0, int p3 = 0, int p4 = 0, int p5 = 0, int p6 = 0, int p7 = 0,
@@ -141,12 +127,13 @@ public:
     if (kWeights > 11) ptotal += p11 * static_cast<int>(GetWeight(11));
     if (kWeights > 12) ptotal += p12 * static_cast<int>(GetWeight(12));
     if (kWeights > 13) ptotal += p13 * static_cast<int>(GetWeight(13));
-    if (kWeights > 14) ptotal += p14 * static_cast<int>(GetWeight(14));
+    if (kUseDmc && kWeights > 14) ptotal += p14 * static_cast<int>(GetWeight(14));
     if (kWeights > 15) ptotal += p15 * static_cast<int>(GetWeight(15));
     return ptotal >> prob_shift;
   }
 
-  ALWAYS_INLINE bool Update(int pr, uint32_t bit,
+  template <bool kUseDmc = true>
+  ALWAYS_INLINE bool Update(int pr, uint32_t bit, uint8_t& learn,
     uint32_t prob_shift = 12, int limit = 24, int delta_round = 250, int skew_learn = 1,
     int learn_mult = 31, size_t shift = 16,
     int p0 = 0, int p1 = 0, int p2 = 0, int p3 = 0, int p4 = 0, int p5 = 0, int p6 = 0, int p7 = 0,
@@ -170,10 +157,10 @@ public:
       UpdateRec<11>(p11, err, shift);
       UpdateRec<12>(p12, err, shift);
       UpdateRec<13>(p13, err, shift);
-      UpdateRec<14>(p14, err, shift);
+      if (kUseDmc) UpdateRec<14>(p14, err, shift);
       UpdateRec<15>(p15, err, shift);
       skew_ += err << skew_learn;
-      learn_ += learn_ < limit;
+      learn += learn < limit;
     }
     return ret;
   }

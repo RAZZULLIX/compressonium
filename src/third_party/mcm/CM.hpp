@@ -49,6 +49,7 @@
 #include "Util.hpp"
 #include "WordModel.hpp"
 #include "WordLabelModel.h"
+#include "DmcModel.hpp"
 #include "SSE.hpp"
 
 // Selected gating variant: skip the text-profile Order7 hash lookup on
@@ -327,9 +328,11 @@ namespace cm {
     uint64_t interval_mask_ = 0;
     uint64_t interval2_mask_ = 0;
 
-    // Mixers
-    typedef Mixer<int, kInputs + 1> CMMixer;
+    // Mixers (extra weight slot p14 is the optional DMC input)
+    typedef Mixer<int, kInputs + 2> CMMixer;
     static constexpr size_t kNumMixers = 1;
+    // Per-mixer learn rate kept beside the 64-byte mixer arrays.
+    std::vector<uint8_t> mixer_learn_;
     static constexpr size_t kMixerBits16 = 15;
     static constexpr size_t kMixerBits32 = 17;
     static constexpr size_t kMixerBits = kMixerBits32;
@@ -375,15 +378,20 @@ namespace cm {
     // WRS6 word-label input (upstream cmix-neif log-bilinear WRT word model).
     bool wl_enabled_ = false;
     bool wl_v2_ = false;
+    bool wl_v3_ = false;
     bool wl_byte_high_ = false;
     bool wl_advanced_ = false;
     word_label::State* wl_state_ = nullptr;
+    // WRS6 profile 7: compact bitwise DMC state-graph input (mixer slot p14).
+    bool dmc_enabled_ = false;
+    DmcHistModel dmc_;
     // WRS6 profile 4: SSE3 context bit 1 splits markup depth instead of
     // long-match length (markup vs body text), keeping all legacy profiles
     // bit-identical when disabled.
     bool markup_mixer_ = false;
     bool page_reset_enabled_ = false;
     uint32_t page_reset_mask_ = 0x7Fu;
+    bool drop_match_w1o2_ = false;
     bool role_gating_ = false;
     bool role_dict_stream_ = false;
     bool role_wrt_ = false;
@@ -684,7 +692,7 @@ namespace cm {
 			return p * 2u;
 		}
 
-		template <const bool kDecode, BitType kBitType, size_t kBits, bool kSkipOrder7 = false, typename TStream>
+		template <const bool kDecode, BitType kBitType, size_t kBits, bool kSkipOrder7 = false, bool kDmc = false, bool kDropSlot10 = false, typename TStream>
 		size_t ProcessBits(TStream& stream, const size_t c, size_t* base_contexts, size_t ctx_add) {
 			uint32_t code = 0;
 			if (!kDecode) {
@@ -695,6 +703,8 @@ namespace cm {
       const size_t ctx_off = (kBits == kBitsPerByte) ? 0 : ctx_add;
       CMMixer* __restrict const mixer_base = mixers_[0].GetMixer();
       Prefetch(mixer_base);
+      const size_t mixer_learn_base = mixers_[0].GetContext();
+      __builtin_prefetch(&mixer_learn_[mixer_learn_base]);
       const size_t sse3_base = (last_bytes_ & 0xFF) << 11;
       const size_t sse3_word_flag = (word_model_.getLength() > 1) ? 4 : 0;
       constexpr uint32_t kSse3Div = 32;
@@ -711,6 +721,7 @@ namespace cm {
       uint32_t (* __restrict const prob_maps)[256] = &prob_p_[prob_ctx_add_];
       int16_t (* __restrict const stp_maps)[256] = &stp_p_[prob_ctx_add_];
       uint8_t* __restrict const learned = &learn_p_[prob_ctx_add_];
+      constexpr bool drop_slot10 = kDropSlot10;
 			do {
         const size_t mixer_ctx = cur_ctx;
         const size_t ctx = mixer_ctx + ctx_off;
@@ -735,6 +746,7 @@ namespace cm {
               }
               Prefetch(mixer_base + next_ctx);
               Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + next_ctx) + sizeof(CMMixer) - 1);
+              __builtin_prefetch(&mixer_learn_[mixer_learn_base + next_ctx]);
             }
             if (bits > 2) {
               const size_t next2_ctx = ctx_state_.Next(next_ctx, code >> (sizeof(uint32_t) * 8 - 1));
@@ -751,12 +763,16 @@ namespace cm {
               }
               Prefetch(mixer_base + next2_ctx);
               Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + next2_ctx) + sizeof(CMMixer) - 1);
+              __builtin_prefetch(&mixer_learn_[mixer_learn_base + next2_ctx]);
               // Line 0 (state < 64, first nibble) is already prefetched by
               // GetHashes for this byte; only prefetch nonzero hash lines.
               if ((next2_ctx >> 6) != 0) {
                 const size_t next2_off = next2_ctx + ctx_off;
-                for (size_t i = 0; i < kInputs; ++i) {
-                  Prefetch(hash_table_ + (base_contexts[i] ^ next2_off));
+                if (kDropSlot10) {
+                  for (size_t i = 0; i < kInputs && i < 10; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ next2_off));
+                  for (size_t i = 11; i < kInputs; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ next2_off));
+                } else {
+                  for (size_t i = 0; i < kInputs; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ next2_off));
                 }
               }
             }
@@ -809,7 +825,7 @@ namespace cm {
 				if (kInputs > 7) s7 = *(sp7 = &ht[base_contexts[7] ^ ctx_xor]);
 				if (kInputs > 8 && !kSkipOrder7) s8 = *(sp8 = &ht[base_contexts[8] ^ ctx_xor]);
 				if (kInputs > 9) s9 = *(sp9 = &ht[base_contexts[9] ^ ctx_xor]);
-				if (kInputs > 10) s10 = *(sp10 = &ht[base_contexts[10] ^ ctx_xor]);
+				if (kInputs > 10 && !drop_slot10) s10 = *(sp10 = &ht[base_contexts[10] ^ ctx_xor]);
 				if (kInputs > 11) s11 = *(sp11 = &ht[base_contexts[11] ^ ctx_xor]);
 				if (kInputs > 12) s12 = *(sp12 = &ht[base_contexts[12] ^ ctx_xor]);
 				if (kInputs > 13) s13 = *(sp13 = &ht[base_contexts[13] ^ ctx_xor]);
@@ -825,7 +841,7 @@ namespace cm {
 				if (kInputs > 7) p7 = stp_maps[7][s7];
 				if (kInputs > 8 && !kSkipOrder7) p8 = stp_maps[8][s8];
 				if (kInputs > 9) p9 = stp_maps[9][s9];
-				if (kInputs > 10) p10 = stp_maps[10][s10];
+				if (kInputs > 10 && !drop_slot10) p10 = stp_maps[10][s10];
 				if (kInputs > 11) p11 = stp_maps[11][s11];
 				if (kInputs > 12) p12 = stp_maps[12][s12];
 				if (kInputs > 13) p13 = stp_maps[13][s13];
@@ -844,9 +860,12 @@ namespace cm {
             p13 = 0;
           }
         }
+        if (kDmc && kBits == kBitsPerByte && kBitType != kBitTypeLZP) {
+          p14 = table_.st(static_cast<uint32_t>(dmc_.PredictP()));
+        }
 				int m0p, m1p, m2p, stage2p;
 				CMMixer* m0 = mixer_base + mixer_ctx;
-				m0p = m0->P(kMixerBits, p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15);
+				m0p = m0->template P<kDmc>(kMixerBits, p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15);
 				int stp = m0p;
 				int mixer_p = table_.sqfast(stp); // Mix probabilities.
 				p = mixer_p;
@@ -891,8 +910,10 @@ namespace cm {
 					const size_t c1 = ctx_state_.Next(cur_ctx, 1) + ctx_off;
 					Prefetch(mixer_base + c0);
 					Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + c0) + sizeof(CMMixer) - 1);
+					__builtin_prefetch(&mixer_learn_[mixer_learn_base + c0]);
 					Prefetch(mixer_base + c1);
 					Prefetch(reinterpret_cast<const uint8_t*>(mixer_base + c1) + sizeof(CMMixer) - 1);
+					__builtin_prefetch(&mixer_learn_[mixer_learn_base + c1]);
 					if (kUseSSE && kBitType == kBitTypeNormal) {
 						const size_t cur_mm = match_model_.getLength();
 						size_t len0 = 0, len1 = 0;
@@ -917,12 +938,28 @@ namespace cm {
 						const uint32_t cnt = pf2_cnt_[s];
 						if (cnt == 1) {
 							const size_t r0 = pf2_r0_[s];
-							for (size_t i = 0; i < kInputs; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ r0));
+							if (kDropSlot10) {
+								for (size_t i = 0; i < kInputs && i < 10; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ r0));
+								for (size_t i = 11; i < kInputs; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ r0));
+							} else {
+								for (size_t i = 0; i < kInputs; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ r0));
+							}
 						} else if (cnt >= 2) {
 							const size_t r0 = pf2_r0_[s], r1 = pf2_r1_[s];
-							for (size_t i = 0; i < kInputs; ++i) {
-								Prefetch(hash_table_ + (base_contexts[i] ^ r0));
-								Prefetch(hash_table_ + (base_contexts[i] ^ r1));
+							if (kDropSlot10) {
+								for (size_t i = 0; i < kInputs && i < 10; ++i) {
+									Prefetch(hash_table_ + (base_contexts[i] ^ r0));
+									Prefetch(hash_table_ + (base_contexts[i] ^ r1));
+								}
+								for (size_t i = 11; i < kInputs; ++i) {
+									Prefetch(hash_table_ + (base_contexts[i] ^ r0));
+									Prefetch(hash_table_ + (base_contexts[i] ^ r1));
+								}
+							} else {
+								for (size_t i = 0; i < kInputs; ++i) {
+									Prefetch(hash_table_ + (base_contexts[i] ^ r0));
+									Prefetch(hash_table_ + (base_contexts[i] ^ r1));
+								}
 							}
 						}
 					}
@@ -945,15 +982,18 @@ namespace cm {
 						word_label::Perceive(wl_state_, static_cast<int>(bit));
 					}
 				}
+				if (kDmc && kBits == kBitsPerByte && kBitType != kBitTypeLZP) {
+					dmc_.Update(static_cast<int>(bit));
+				}
 
 				const size_t kLimit = kMaxLearn - 1;
 				const size_t kDelta = 5;
+				uint8_t& learn_rate = mixer_learn_[mixer_learn_base + mixer_ctx];
 				// Returns false if we skipped the update due to a low error, should happen moderately frequently on highly compressible files.
-				bool ret = m0->Update(
-					mixer_p, bit,
+				bool ret = m0->template Update<kDmc>(
+					mixer_p, bit, learn_rate,
 					kShift, kLimit, 600, 1,
-					// mixer_update_rate_[m0->NextLearn(8)], 16,
-					mixer_update_rate_[m0->GetLearn()], 16,
+					mixer_update_rate_[learn_rate], 16,
 					p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15
 				);
 				// Only update the states / predictions if the mixer was far enough from the bounds, helps 60k on enwik8 and 1-2sec.
@@ -973,7 +1013,7 @@ namespace cm {
 					if (kInputs > 7) *sp7 = NextState(prob_maps[7], stp_maps[7], learned[7], trans, s7, updater, kOptP ? opts_[7] : 9);
 					if (kInputs > 8 && !kSkipOrder7) *sp8 = NextState(prob_maps[8], stp_maps[8], learned[8], trans, s8, updater, kOptP ? opts_[8] : 9);
 					if (kInputs > 9) *sp9 = NextState(prob_maps[9], stp_maps[9], learned[9], trans, s9, updater, kOptP ? opts_[9] : 9);
-					if (kInputs > 10) *sp10 = NextState(prob_maps[10], stp_maps[10], learned[10], trans, s10, updater, kOptP ? opts_[10] : 9);
+					if (kInputs > 10 && !drop_slot10) *sp10 = NextState(prob_maps[10], stp_maps[10], learned[10], trans, s10, updater, kOptP ? opts_[10] : 9);
 					if (kInputs > 11) *sp11 = NextState(prob_maps[11], stp_maps[11], learned[11], trans, s11, updater, kOptP ? opts_[11] : 9);
 					if (kInputs > 12) *sp12 = NextState(prob_maps[12], stp_maps[12], learned[12], trans, s12, updater, kOptP ? opts_[12] : 9);
 					if (kInputs > 13) *sp13 = NextState(prob_maps[13], stp_maps[13], learned[13], trans, s13, updater, kOptP ? opts_[13] : 9);
@@ -1157,7 +1197,9 @@ namespace cm {
       }
       if (cur.ModelEnabled(kModelQzW1O2, enabled)) {
         // previous word + order 2
-        if (qz_ind_on_ && qz_ctx_valid_) {
+        if (drop_match_w1o2_) {
+          *(ctx_ptr++) = 0;
+        } else if (qz_ind_on_ && qz_ctx_valid_) {
           *(ctx_ptr++) = qz_ctx_idx_[2];
         } else {
           *(ctx_ptr++) = HashLookup(HashFunc(last_bytes_ & 0xFFFF, word_model_.getPrevHash() * 7 + 0x6A09E667), do_prefetch);
@@ -1172,7 +1214,10 @@ namespace cm {
     ALWAYS_INLINE void PrefetchNextByteContexts() {
       const CMProfile& c0 = cur_profile_;
       const CMProfile& c1 = cur_match_profile_;
-      auto need = [&](ModelType m) { return c0.ModelEnabled(m) || c1.ModelEnabled(m); };
+      auto need = [&](ModelType m) {
+        if (drop_match_w1o2_ && m == kModelQzW1O2) return false;
+        return c0.ModelEnabled(m) || c1.ModelEnabled(m);
+      };
       const size_t bpos = buffer_.Pos();
       const size_t lb64 = last_bytes_;
       const uint8_t p0 = static_cast<uint8_t>(lb64 >> 0);
@@ -1337,7 +1382,7 @@ namespace cm {
           ++other_count_;
           ++miss_count_[std::min(kMaxMiss - 1, miss_len_ / 32)];
         }
-        if (miss_len_ >= cur_profile_.MissFastPath()) {
+        if (miss_len_ >= cur_profile_.MissFastPath() && !dmc_enabled_) {
           if (kStatistics) ++fast_bytes_;
 
           uint32_t mm_hash = h;
@@ -1432,7 +1477,10 @@ namespace cm {
           dcheck(mm_len >= match_model_.getMinMatch());
           size_t bit = decode ? 0 : expected_char == c;
           sse_ctx_ = 256 * (1 + expected_char);
-          bit = ProcessBits<decode, kBitTypeLZP, 1u>(stream, bit, base_contexts, expected_char ^ 256);
+          const bool drop_lzp = drop_match_w1o2_ && (mm_len != 0);
+          bit = drop_lzp ?
+            ProcessBits<decode, kBitTypeLZP, 1u, false, false, true>(stream, bit, base_contexts, expected_char ^ 256) :
+            ProcessBits<decode, kBitTypeLZP, 1u, false, false, false>(stream, bit, base_contexts, expected_char ^ 256);
           // CalcMixerBase(false);
           if (kStatistics) {
             const uint64_t after_pos = kStatistics ? stream.tell() : 0;
@@ -1441,6 +1489,7 @@ namespace cm {
             ++(bit ? match_hits_ : match_miss_)[mm_len + cur_profile_.MatchModelOrder() - 4];
           }
           if (bit) {
+            if (dmc_enabled_) dmc_.UpdateByte(static_cast<uint8_t>(expected_char));
             return expected_char;
           }
         }
@@ -1452,11 +1501,29 @@ namespace cm {
       // Non match, do normal encoding.
       const bool skip_text_order7 =
         (MCM_SKIP_TEXT_ORDER7 != 0) && body_tuned_ && mm_len == 0 && markup_depth_ == 0;
-      size_t n = (sse_ctx_ != 0) ?
-        ProcessBits<decode, kBitTypeNormalSSE, kBitsPerByte, false>(stream, c, base_contexts, 0) :
-        (skip_text_order7 ?
-          ProcessBits<decode, kBitTypeNormal, kBitsPerByte, true>(stream, c, base_contexts, 0) :
-          ProcessBits<decode, kBitTypeNormal, kBitsPerByte, false>(stream, c, base_contexts, 0));
+      const bool drop10 = drop_match_w1o2_ && (mm_len != 0);
+      size_t n;
+      if (dmc_enabled_) {
+        if (drop10) {
+          n = (sse_ctx_ != 0) ?
+            ProcessBits<decode, kBitTypeNormalSSE, kBitsPerByte, false, true, true>(stream, c, base_contexts, 0) :
+            (skip_text_order7 ?
+              ProcessBits<decode, kBitTypeNormal, kBitsPerByte, true, true, true>(stream, c, base_contexts, 0) :
+              ProcessBits<decode, kBitTypeNormal, kBitsPerByte, false, true, true>(stream, c, base_contexts, 0));
+        } else {
+          n = (sse_ctx_ != 0) ?
+            ProcessBits<decode, kBitTypeNormalSSE, kBitsPerByte, false, true, false>(stream, c, base_contexts, 0) :
+            (skip_text_order7 ?
+              ProcessBits<decode, kBitTypeNormal, kBitsPerByte, true, true, false>(stream, c, base_contexts, 0) :
+              ProcessBits<decode, kBitTypeNormal, kBitsPerByte, false, true, false>(stream, c, base_contexts, 0));
+        }
+      } else {
+        n = (sse_ctx_ != 0) ?
+          ProcessBits<decode, kBitTypeNormalSSE, kBitsPerByte, false, false, false>(stream, c, base_contexts, 0) :
+          (skip_text_order7 ?
+            ProcessBits<decode, kBitTypeNormal, kBitsPerByte, true, false, false>(stream, c, base_contexts, 0) :
+            ProcessBits<decode, kBitTypeNormal, kBitsPerByte, false, false, false>(stream, c, base_contexts, 0));
+      }
       if (decode) {
 				c = n;
       }
