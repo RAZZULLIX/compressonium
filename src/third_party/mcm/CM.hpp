@@ -365,6 +365,10 @@ namespace cm {
     bool qz_v2_ = false;
     bool prec13_ = false;
     bool order1_off_ = false;
+    // WRS6 profile 4: SSE3 context bit 1 splits markup depth instead of
+    // long-match length (markup vs body text), keeping all legacy profiles
+    // bit-identical when disabled.
+    bool markup_mixer_ = false;
     bool page_reset_enabled_ = false;
     uint32_t page_reset_mask_ = 0x7Fu;
     bool role_gating_ = false;
@@ -532,6 +536,9 @@ namespace cm {
     void setRoleWrt(bool v) {
       role_wrt_ = v;
     }
+    void setMarkupMixer(bool v) {
+      markup_mixer_ = v;
+    }
     bool setPagePattern(const uint8_t* pattern, size_t len) {
       if (pattern == nullptr || len == 0 || len > 8) return false;
       for (size_t i = 0; i < len; ++i) page_pat_bytes_[i] = pattern[i];
@@ -611,6 +618,9 @@ namespace cm {
           // S5: swap oldest 3 interval-class bits for 3-bit coarse page/field role.
           mixer_ctx = (mixer_ctx << 4) |
                       (static_cast<uint32_t>(role_model_.CoarseRole()) << 1) | flag;
+        } else if (markup_mixer_) {
+          mixer_ctx = (mixer_ctx << 2) |
+                      ((markup_depth_ != 0 ? 2u : 0u) | flag);
         } else {
           mixer_ctx = (mixer_ctx << 1) | flag;
         }
@@ -632,7 +642,10 @@ namespace cm {
     }
 
     ALWAYS_INLINE size_t Sse3Context(size_t mixer_ctx, size_t mml) const {
-      const size_t flags = (mml > 0 ? 1 : 0) | (mml >= 8 ? 2 : 0) | (word_model_.getLength() > 1 ? 4 : 0);
+      const size_t flags = markup_mixer_
+          ? ((mml > 0 ? 1u : 0u) | (markup_depth_ != 0 ? 2u : 0u) |
+             ((mml >= 8 || word_model_.getLength() > 1) ? 4u : 0u))
+          : ((mml > 0 ? 1 : 0) | (mml >= 8 ? 2 : 0) | (word_model_.getLength() > 1 ? 4 : 0));
       return ((((last_bytes_ & 0xFF) << 3) | flags) * 256) + mixer_ctx;
     }
 
@@ -676,7 +689,10 @@ namespace cm {
       const uint32_t sse3_unblend = kSse3Div - sse3_blend;
       if (kUseSSE && kBitType == kBitTypeNormal) {
         const size_t cur_len = match_model_.getLength();
-        const size_t flags = (cur_len > 0 ? 1 : 0) | (cur_len >= 8 ? 2 : 0) | sse3_word_flag;
+        const size_t flags = markup_mixer_
+            ? ((cur_len > 0 ? 1u : 0u) | (markup_depth_ != 0 ? 2u : 0u) |
+               (cur_len >= 8 ? 4u : 0u) | sse3_word_flag)
+            : ((cur_len > 0 ? 1 : 0) | (cur_len >= 8 ? 2 : 0) | sse3_word_flag);
         sse3_.prefetchContext(sse3_base + (flags << 8));
       }
       uint32_t (* __restrict const prob_maps)[256] = &prob_p_[prob_ctx_add_];
@@ -698,7 +714,10 @@ namespace cm {
             if (bits == kBitsPerByte) {
               if (kUseSSE && kBitType == kBitTypeNormal) {
                 const size_t next_len = (cur_len > 0 && bit == match_model_.GetExpectedBit()) ? cur_len : 0;
-                const size_t flags = (next_len > 0 ? 1 : 0) | (next_len >= 8 ? 2 : 0) | sse3_word_flag;
+                const size_t flags = markup_mixer_
+                    ? ((next_len > 0 ? 1u : 0u) | (markup_depth_ != 0 ? 2u : 0u) |
+                       (next_len >= 8 ? 4u : 0u) | sse3_word_flag)
+                    : ((next_len > 0 ? 1 : 0) | (next_len >= 8 ? 2 : 0) | sse3_word_flag);
                 sse3_.prefetchContext(sse3_base + (flags << 8) + next_ctx);
               }
               Prefetch(mixer_base + next_ctx);
@@ -711,7 +730,10 @@ namespace cm {
                 const size_t b0 = bit;
                 const size_t b1 = code >> (sizeof(uint32_t) * 8 - 1);
                 const size_t next2_len = (cur_len > 0 && b0 == (ep >> 1) && b1 == (ep & 1)) ? cur_len : 0;
-                const size_t flags2 = (next2_len > 0 ? 1 : 0) | (next2_len >= 8 ? 2 : 0) | sse3_word_flag;
+                const size_t flags2 = markup_mixer_
+                    ? ((next2_len > 0 ? 1u : 0u) | (markup_depth_ != 0 ? 2u : 0u) |
+                       (next2_len >= 8 ? 4u : 0u) | sse3_word_flag)
+                    : ((next2_len > 0 ? 1 : 0) | (next2_len >= 8 ? 2 : 0) | sse3_word_flag);
                 sse3_.prefetchContext(sse3_base + (flags2 << 8) + next2_ctx);
               }
               Prefetch(mixer_base + next2_ctx);
@@ -816,7 +838,10 @@ namespace cm {
             } else if (kUseSSE) {
               stp = Clamp(stp, kMinST, kMaxST - 1);
               int input_p = stp + kMaxValue / 2;
-							const size_t flags = (mm_l > 0 ? 1 : 0) | (mm_l >= 8 ? 2 : 0) | sse3_word_flag;
+							const size_t flags = markup_mixer_
+								? ((mm_l > 0 ? 1u : 0u) | (markup_depth_ != 0 ? 2u : 0u) |
+								   (mm_l >= 8 ? 4u : 0u) | sse3_word_flag)
+								: ((mm_l > 0 ? 1 : 0) | (mm_l >= 8 ? 2 : 0) | sse3_word_flag);
 							p = (p * sse3_blend + sse3_.p(input_p, sse3_base + (flags << 8) + mixer_ctx) * sse3_unblend) / kSse3Div;
 							// p = (p * opt_var_ + sse3_.p(stp + kMaxValue / 2, (interval_model_ & 0xFF) * 256 + mixer_ctx) * (kDiv - opt_var_)) / kDiv;
 							// p = sse3_.p(stp + kMaxValue / 2, (interval_model_ & 0xFF) * 256 + mixer_ctx);
@@ -849,8 +874,14 @@ namespace cm {
 							if (match_model_.GetExpectedBit() == 0) len0 = cur_mm;
 							else len1 = cur_mm;
 						}
-						const size_t flags0 = (len0 > 0 ? 1 : 0) | (len0 >= 8 ? 2 : 0) | sse3_word_flag;
-						const size_t flags1 = (len1 > 0 ? 1 : 0) | (len1 >= 8 ? 2 : 0) | sse3_word_flag;
+						const size_t flags0 = markup_mixer_
+							? ((len0 > 0 ? 1u : 0u) | (markup_depth_ != 0 ? 2u : 0u) |
+							   (len0 >= 8 ? 4u : 0u) | sse3_word_flag)
+							: ((len0 > 0 ? 1 : 0) | (len0 >= 8 ? 2 : 0) | sse3_word_flag);
+						const size_t flags1 = markup_mixer_
+							? ((len1 > 0 ? 1u : 0u) | (markup_depth_ != 0 ? 2u : 0u) |
+							   (len1 >= 8 ? 4u : 0u) | sse3_word_flag)
+							: ((len1 > 0 ? 1 : 0) | (len1 >= 8 ? 2 : 0) | sse3_word_flag);
 						sse3_.prefetchContext(sse3_base + (flags0 << 8) + c0);
 						sse3_.prefetchContext(sse3_base + (flags1 << 8) + c1);
 					}
@@ -1441,7 +1472,9 @@ namespace cm {
         cur_profile_ = text_profile_;
         break;
       case kProfileText:
-        interval_mixer_mask_ = role_gating_ ? (mixer_n_ctx / 16 - 1) : (mixer_n_ctx / 2 - 1);
+        interval_mixer_mask_ = role_gating_
+            ? (mixer_n_ctx / 16 - 1)
+            : ((markup_mixer_ ? mixer_n_ctx / 4 : mixer_n_ctx / 2) - 1);
         cur_profile_ = text_profile_;
         cur_match_profile_ = text_match_profile_;
         current_interval_map_ = text_interval_map_;

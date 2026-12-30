@@ -121,7 +121,7 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
         wrt_encode(comb, wcomb);
         bool wrt_ok = false;
         vector<uint8_t> page_pat = wrt_page_boundary_pattern();
-        const bool stack = (splits == 1 && profile_id == 3 && use_candc);
+        const bool stack = (splits == 1 && (profile_id == 3 || profile_id == 4) && use_candc);
         string prime_path;
         if (stack) prime_path = wrt_dict_cached_path();
         if (splits == 1) {
@@ -444,8 +444,8 @@ int main(int argc, char** argv) {
             if (i + 1 >= argc) { cerr << "missing value for --profile\n"; return 2; }
             char* end = nullptr;
             long v = strtol(argv[++i], &end, 10);
-            if (!end || *end || v < 0 || v > 3) {
-                cerr << "invalid --profile (expected 0..3)\n";
+            if (!end || *end || v < 0 || v > 4) {
+                cerr << "invalid --profile (expected 0..4)\n";
                 return 2;
             }
             profile_id = (int)v;
@@ -453,8 +453,8 @@ int main(int argc, char** argv) {
         } else if (a.rfind("--profile=", 0) == 0) {
             char* end = nullptr;
             long v = strtol(a.substr(10).c_str(), &end, 10);
-            if (!end || *end || v < 0 || v > 3) {
-                cerr << "invalid --profile (expected 0..3)\n";
+            if (!end || *end || v < 0 || v > 4) {
+                cerr << "invalid --profile (expected 0..4)\n";
                 return 2;
             }
             profile_id = (int)v;
@@ -478,6 +478,11 @@ int main(int argc, char** argv) {
         return 2;
     }
     int eff_profile = legacy_wrs3 ? -1 : (profile_cli ? profile_id : ((use_role ? 2 : 0) + (order1_off ? 1 : 0)));
+    // Default single-stream ratio-first path upgrades WRS6 stack profile 3
+    // to profile 4 (markup-aware SSE3). Explicit --profile 0..3 keeps the
+    // legacy model; --no-candc stays on the WRS4 channel.
+    if (!legacy_wrs3 && !profile_cli && eff_profile == 3 && use_candc && splits == 1 && use_wrt)
+        eff_profile = 4;
     bool eff_candc = legacy_wrs3 ? false : use_candc;
     if (!use_wrt && any_profile_cli) {
         cerr << "--profile/--role/--order1-off/--candc/--legacy-wrs3 require the WRT/WRS path\n";
@@ -505,8 +510,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (pos.size() != 3) {
-        cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] [--wrt|--no-wrt] [--profile 0..3] [--role|--no-role] [--order1-off|--no-order1-off] [--candc|--no-candc] [--legacy-wrs3] in out | d in out\n"
-                "       (single-stream c defaults to WRS5 profile 3: candC + M4b role + Order1-off; --no-candc selects WRS4; --profile 0..3 explicit profile; --no-wrt NEI9 p3d; --legacy-wrs3 legacy WRS3 encode)\n";
+        cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] [--wrt|--no-wrt] [--profile 0..4] [--role|--no-role] [--order1-off|--no-order1-off] [--candc|--no-candc] [--legacy-wrs3] in out | d in out\n"
+                "       (single-stream c defaults to WRS6 profile 4: candC + M4b role + Order1-off + markup SSE3; --no-candc selects WRS4; --profile 0..4 explicit profile; --no-wrt NEI9 p3d; --legacy-wrs3 legacy WRS3 encode)\n";
         return 2;
     }
     const string& cmd = pos[0];

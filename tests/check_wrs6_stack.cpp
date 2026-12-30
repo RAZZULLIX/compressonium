@@ -47,7 +47,7 @@ int main() {
     check(!mcmcomm::decode_wrt_payload(bad, out, pat, prime),
           "WRS6 missing body rejected");
     bad = payload;
-    bad[12] = 4;
+    bad[12] = 5;
     check(!mcmcomm::decode_wrt_payload(bad, out, pat, prime),
           "WRS6 unknown profile rejected");
 

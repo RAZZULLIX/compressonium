@@ -44,8 +44,8 @@ copyright notices retained in the source headers.
     `02b4e7d50a39f94d17ab3bf3d49a597a10b1f4a1`, with its `COPYING`).
   - `src/third_party/mcm084/mcm-text` — MCM 0.84 max helper, statically linked
     x86-64, built with `-march=native -fno-stack-protector`, UPX-packed
-    (890,616 B), SHA-256
-    `e1ed04e060c0ee0741d0e751e370a33f16252277c6a3a801768392a0da37d863`.
+    (890,960 B), SHA-256
+    `87e19c24a70b98ac779a49768435abbb0ec78db0e4cb3a851da8e8c3fc6ab617`.
     Corresponding modified source is `src/third_party/mcm/`;
     build recipe: `src/third_party/mcm084/build.sh` (rebuild on another host
     when using a non-matching instruction set). This helper adds the
@@ -55,10 +55,11 @@ copyright notices retained in the source headers.
     page-boundary reset profile (`kTypeCMQzS3`, dirty-list QzInd1 clear and
     literal `</page>\n` dictionary bypass), plus the WRS3/page-pattern helper
     modes, WRS4/WRS5 unified profile headers, M4b RoleModel/Order1-off profile
-    support, the candC code-byte transform, and the WRS6 STACK profile
+    support, the candC code-byte transform, the WRS6 STACK profile
     (13-bit precision mode, warm-start dictionary prime, and dictionary-packed
-    WRT materialization) used by default single-stream `c` (WRS6) and
-    `--no-candc` (WRS4 profile 3).
+    WRT materialization), and the WRS6 profile-4 markup-aware SSE3 option used
+    by default single-stream `c` (WRS6 profile 4) and `--no-candc` (WRS4
+    profile 3).
 - Compressonium modifications in `src/third_party/mcm/`:
   - `BracketModel.hpp` — FLZ-inspired tabular line/column/above-byte context,
     gated to tabular lines.

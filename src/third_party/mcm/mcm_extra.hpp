@@ -230,6 +230,7 @@ static inline cm::CM<13, true>* mcm_make_body_cm(const std::vector<uint8_t>& pri
     cm->setRoleDictStream(mcm_env_flag("MCM_BODY_ROLE_DICT"));
     cm->setRoleWrt(mcm_env_flag("MCM_BODY_ROLE_WRT"));
   }
+  if (mcm_env_flag("MCM_BODY_MARKUP")) cm->setMarkupMixer(true);
   uint32_t ui = 0;
   if (mcm_env_u32("MCM_BODY_SSE3_BLEND", ui)) {
     if (ui > 32) ui = 32;
