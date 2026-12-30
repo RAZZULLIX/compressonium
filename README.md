@@ -15,17 +15,6 @@ research project: a from-scratch testing ground for text transforms, context
 mixers, entropy coders, and full-enwik9 engineering. It keeps the experiments,
 the benchmark harness, the negative results, and the winning path in one place.
 
-The **best full-enwik9 archive** is **WRS6 profile 6** (`c --profile 6`):
-profile 5's online log-bilinear word-label model plus active 14-input mixer
-initialization and a 64K content-addressed word induction cache. It turns the
-1,000,000,000-byte `enwik9` benchmark into a **123,458,285-byte archive** —
-**12.3458%** of the input, or about **0.9877 bits per byte** — encoding in
-**577.16 s** and decoding in **517.50 s**, restoring enwik9 byte-exact. Profile
-5 (`c --profile 5`, word-label only) produces **123,581,139 bytes** in
-**564.18 s** encode / **502.34 s** decode, also exact.
-
-The full table of profiles, split modes, timings, RAM, and assets is in [At a glance](#at-a-glance).
-
 ## At a glance
 
 Only the best-ratio and fastest configurations for Max path and Fast path are
