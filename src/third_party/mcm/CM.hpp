@@ -50,6 +50,7 @@
 #include "WordModel.hpp"
 #include "WordLabelModel.h"
 #include "DmcModel.hpp"
+#include "P7OnlineMemory.hpp"
 #include "SSE.hpp"
 
 // Selected gating variant: skip the text-profile Order7 hash lookup on
@@ -97,6 +98,7 @@ namespace cm {
     kModelQzInd1,
     kModelQzW1O2,
     kModelInd0,
+    kModelP7CTX,
 
     kModelCount,
   };
@@ -328,8 +330,8 @@ namespace cm {
     uint64_t interval_mask_ = 0;
     uint64_t interval2_mask_ = 0;
 
-    // Mixers (extra weight slot p14 is the optional DMC input)
-    typedef Mixer<int, kInputs + 2> CMMixer;
+    // Mixers (p14 DMC, p15 optional extra context)
+    typedef Mixer<int, kInputs + 3> CMMixer;
     static constexpr size_t kNumMixers = 1;
     // Per-mixer learn rate kept beside the 64-byte mixer arrays.
     std::vector<uint8_t> mixer_learn_;
@@ -455,6 +457,17 @@ namespace cm {
     uint64_t interval_model_ = 0;
     uint64_t interval_model2_ = 0;
     uint64_t small_interval_model_ = 0;
+    uint32_t p7_word_case_ = 0;
+    bool p7_word_upper_[256] = {};
+    uint32_t p7_field_hash_ = 0;
+    bool p7_field_reset_[256] = {};
+    int p7_ctx_mode_ = 0;
+    uint32_t p7_base_slot_ = 0;
+    bool p7_ctx_active_ = false;
+    P7OnlineMemory p7_mem_;
+    int p7_mem_mode_ = 0;
+    int p7_mem_slot_ = 0;
+    bool p7_mem_priming_ = false;
 
     // LZP
     bool lzp_enabled_;
@@ -538,6 +551,19 @@ namespace cm {
 
     void setPrimeBytes(const std::vector<uint8_t>& b) {
       prime_bytes_ = b;
+    }
+    ALWAYS_INLINE uint32_t p7_mem_context_hash() const {
+      return p7_mem_.ContextHash(word_model_.getHash(),
+                                 static_cast<uint32_t>(word_model_.getLength()));
+    }
+    ALWAYS_INLINE bool p7_mem_context_active() const {
+      return p7_mem_mode_ != 0 && p7_mem_.ContextActive();
+    }
+    ALWAYS_INLINE void p7_mem_end_prime() {
+      if (p7_mem_mode_ != 0) {
+        p7_mem_priming_ = false;
+        p7_mem_.ResetAll();
+      }
     }
     void setBodyTuned(bool v) {
       body_tuned_ = v;
@@ -774,6 +800,7 @@ namespace cm {
                 } else {
                   for (size_t i = 0; i < kInputs; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ next2_off));
                 }
+                if (p7_ctx_active_) Prefetch(hash_table_ + (p7_base_slot_ ^ next2_off));
               }
             }
           }
@@ -863,6 +890,11 @@ namespace cm {
         if (kDmc && kBits == kBitsPerByte && kBitType != kBitTypeLZP) {
           p14 = table_.st(static_cast<uint32_t>(dmc_.PredictP()));
         }
+        if (p7_ctx_active_) {
+          sp15 = &ht[p7_base_slot_ ^ ctx_xor];
+          s15 = *sp15;
+          p15 = stp_maps[13][s15];
+        }
 				int m0p, m1p, m2p, stage2p;
 				CMMixer* m0 = mixer_base + mixer_ctx;
 				m0p = m0->template P<kDmc>(kMixerBits, p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15);
@@ -944,6 +976,7 @@ namespace cm {
 							} else {
 								for (size_t i = 0; i < kInputs; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ r0));
 							}
+							if (p7_ctx_active_) Prefetch(hash_table_ + (p7_base_slot_ ^ r0));
 						} else if (cnt >= 2) {
 							const size_t r0 = pf2_r0_[s], r1 = pf2_r1_[s];
 							if (kDropSlot10) {
@@ -960,6 +993,10 @@ namespace cm {
 									Prefetch(hash_table_ + (base_contexts[i] ^ r0));
 									Prefetch(hash_table_ + (base_contexts[i] ^ r1));
 								}
+							}
+							if (p7_ctx_active_) {
+								Prefetch(hash_table_ + (p7_base_slot_ ^ r0));
+								Prefetch(hash_table_ + (p7_base_slot_ ^ r1));
 							}
 						}
 					}
@@ -1019,6 +1056,7 @@ namespace cm {
 					if (kInputs > 13) *sp13 = NextState(prob_maps[13], stp_maps[13], learned[13], trans, s13, updater, kOptP ? opts_[13] : 9);
 					if (kInputs > 14) *sp14 = NextState(prob_maps[14], stp_maps[14], learned[14], trans, s14, updater, kOptP ? opts_[14] : 9);
 					if (kInputs > 15) *sp15 = NextState(prob_maps[15], stp_maps[15], learned[15], trans, s15, updater, kOptP ? opts_[15] : 9);
+					if (p7_ctx_active_) *sp15 = NextState(prob_maps[13], stp_maps[13], learned[13], trans, s15, updater, kOptP ? opts_[13] : 9);
 				}
 				if (kUseLZP) {
 					if (kUseLZPSSE) {
@@ -1099,6 +1137,33 @@ namespace cm {
       }
     }
 
+    ALWAYS_INLINE uint32_t ComputeP7Hash() const {
+      if (p7_ctx_mode_ == 2) {
+        return hashify(bracket_.GetPrevLineHash() + 0x71C3A5Bu);
+      }
+      if (p7_ctx_mode_ >= 5 && p7_ctx_mode_ <= 8) {
+        return hashify(bracket_.GetPrevLineHashVariant(p7_ctx_mode_) + 0x71C3A5Bu);
+      }
+      if (p7_ctx_mode_ == 9) {
+        uint32_t wh = (static_cast<uint32_t>(word_model_.getLength()) << 24) ^
+                      (p7_word_case_ << 8) ^
+                      (static_cast<uint8_t>(last_bytes_) + 1u);
+        uint32_t pl = bracket_.GetPrevLineHashVariant(6);
+        return hashify((static_cast<uint64_t>(wh) * 1000003ULL) ^ pl);
+      }
+      if (p7_ctx_mode_ == 4) {
+        return hashify(p7_field_hash_ + 0x2D17B93u);
+      }
+      uint32_t wh = (static_cast<uint32_t>(word_model_.getLength()) << 24) ^
+                    (p7_word_case_ << 8) ^
+                    (static_cast<uint8_t>(last_bytes_) + 1u);
+      if (p7_ctx_mode_ == 3) {
+        uint32_t pl = bracket_.GetPrevLineHash();
+        return hashify((static_cast<uint64_t>(wh) * 1000003ULL) ^ pl);
+      }
+      return hashify(wh + 0x51A3F19u);
+    }
+
     ALWAYS_INLINE void GetHashes(uint32_t& h, const CMProfile& cur, size_t* ctx_ptr, ModelType* enabled, bool do_prefetch = true) {
       const size_t
         p0 = static_cast<uint8_t>(last_bytes_ >> 0),
@@ -1158,7 +1223,14 @@ namespace cm {
         }
       }
       if (cur.ModelEnabled(kModelWord1, enabled)) {
-        *(ctx_ptr++) = HashLookup(word_model_.getMixedHash() + 99912312, do_prefetch);
+        if (p7_mem_mode_ != 0 && p7_mem_slot_ == 1 && p7_mem_context_active()) {
+          *(ctx_ptr++) = HashLookup(
+              HashFunc(word_model_.getMixedHash() + 99912312,
+                       p7_mem_context_hash() * 0x9E3779B1u + 0x1234u),
+              do_prefetch);
+        } else {
+          *(ctx_ptr++) = HashLookup(word_model_.getMixedHash() + 99912312, do_prefetch);
+        }
       }
       if (cur.ModelEnabled(kModelWord2, enabled)) {
         *(ctx_ptr++) = HashLookup(word_model_.getPrevHash() + 111992, false);
@@ -1207,7 +1279,15 @@ namespace cm {
       }
       if (cur.ModelEnabled(kModelInd0, enabled)) {
         const uint32_t lb = static_cast<uint8_t>(last_bytes_ & 0xFF);
-        *(ctx_ptr++) = HashLookup(HashFunc((static_cast<uint64_t>(lb) << 16) | ind0_[lb], 0x7F4A7C15), do_prefetch);
+        uint64_t hv = (static_cast<uint64_t>(lb) << 16) | ind0_[lb];
+        uint64_t salt = 0x7F4A7C15;
+        if (p7_mem_mode_ != 0 && p7_mem_slot_ == 3 && p7_mem_context_active()) {
+          salt ^= static_cast<uint64_t>(p7_mem_context_hash()) * 0x9E3779B1u;
+        }
+        *(ctx_ptr++) = HashLookup(HashFunc(hv, salt), do_prefetch);
+      }
+      if (cur.ModelEnabled(kModelP7CTX, enabled)) {
+        *(ctx_ptr++) = HashLookup(ComputeP7Hash(), do_prefetch);
       }
     }
 
@@ -1242,7 +1322,14 @@ namespace cm {
         if (need(static_cast<ModelType>(kModelOrder0 + order))) HashLookup(h, true);
       }
       if (need(kModelSpecialChar)) HashLookup(special_char_model_.GetHash(), true);
-      if (need(kModelWord1)) HashLookup(word_model_.getMixedHash() + 99912312, true);
+      if (need(kModelWord1)) {
+        if (p7_mem_mode_ != 0 && p7_mem_slot_ == 1 && p7_mem_context_active()) {
+          HashLookup(HashFunc(word_model_.getMixedHash() + 99912312,
+                              p7_mem_context_hash() * 0x9E3779B1u + 0x1234u), true);
+        } else {
+          HashLookup(word_model_.getMixedHash() + 99912312, true);
+        }
+      }
       if (need(kModelWord2)) HashLookup(word_model_.getPrevHash() + 111992, true);
       if (need(kModelWord12)) HashLookup(word_model_.get01Hash() + 5111321, true);
       if (need(kModelInterval)) {
@@ -1280,7 +1367,16 @@ namespace cm {
       }
       if (need(kModelInd0)) {
         const uint32_t lb = static_cast<uint8_t>(lb64 & 0xFF);
-        HashLookup(HashFunc((static_cast<uint64_t>(lb) << 16) | ind0_[lb], 0x7F4A7C15), true);
+        uint64_t hv = (static_cast<uint64_t>(lb) << 16) | ind0_[lb];
+        uint64_t salt = 0x7F4A7C15;
+        if (p7_mem_mode_ != 0 && p7_mem_slot_ == 3 && p7_mem_context_active()) {
+          salt ^= static_cast<uint64_t>(p7_mem_context_hash()) * 0x9E3779B1u;
+        }
+        HashLookup(HashFunc(hv, salt), true);
+      }
+      if (p7_ctx_active_) HashLookup(ComputeP7Hash(), true);
+      if (p7_mem_mode_ != 0 && p7_mem_slot_ == 0 && p7_mem_context_active()) {
+        HashLookup(hashify(p7_mem_context_hash() + 0x51A3F19u), true);
       }
     }
 
@@ -1460,6 +1556,17 @@ namespace cm {
       const CMProfile& cur = (mm_len != 0) ? cur_match_profile_ : cur_profile_;
       prob_ctx_add_ = (mm_len != 0) ? kProbCtxPer : 0;
       GetHashes(h, cur, ctx_ptr, nullptr, !decode);
+      if (p7_ctx_active_) {
+        p7_base_slot_ = HashLookup(ComputeP7Hash(), !decode);
+        Prefetch(hash_table_ + p7_base_slot_);
+      }
+      if (kInputs == 13 && p7_mem_mode_ != 0 && p7_mem_slot_ == 0) {
+        if (p7_mem_context_active()) {
+          base_contexts[12] = HashLookup(hashify(p7_mem_context_hash() + 0x51A3F19u), !decode);
+        } else {
+          base_contexts[12] = 0;
+        }
+      }
       match_model_.setHash(h);
       dcheck(ctx_ptr - base_contexts <= kInputs + 1);
       sse_ctx_ = 0;
@@ -1562,6 +1669,8 @@ namespace cm {
       }
       interval_model_ = 0;
       small_interval_model_ = 0;
+      p7_word_case_ = 0;
+      p7_field_hash_ = 0;
       word_model_.reset();
       current_interval_map_ = binary_interval_map_;
       current_interval_map2_ = binary_interval_map_;
@@ -1652,6 +1761,7 @@ namespace cm {
         qz_ctx_valid_ = false;
       }
       if (role_gating_) role_model_.ResetPage();
+      if (p7_mem_mode_ != 0) p7_mem_.ResetPage();
     }
 
     static ALWAYS_INLINE uint8_t WlUndoCandC(uint8_t b) {
@@ -1683,6 +1793,13 @@ namespace cm {
       }
       if (c == reorder_['\n']) markup_depth_ = 0;
       word_model_.update(c);
+      if (word_model_.getLength() > 0) {
+        p7_word_case_ = ((p7_word_case_ << 1) | (p7_word_upper_[c] ? 1u : 0u)) & 0xFFu;
+      } else {
+        p7_word_case_ = 0;
+      }
+      if (p7_field_reset_[c]) p7_field_hash_ = 0;
+      else p7_field_hash_ = p7_field_hash_ * 257u + c + 1u;
       if (kPrefetchWordModel && word_model_.getLength() > 2) {
         HashLookup(word_model_.getHash(), true);
       }
@@ -1711,6 +1828,9 @@ namespace cm {
       }
       bracket_.Update(c);
       special_char_model_.Update(c);
+      if (p7_mem_mode_ != 0 && !p7_mem_priming_) {
+        p7_mem_.UpdateByte(static_cast<uint8_t>(reorder_.Backward(c)));
+      }
       if (page_reset_enabled_ && ((last_bytes_ & page_pat_mask_) == page_pat64_)) {
         applyPageReset();
       }

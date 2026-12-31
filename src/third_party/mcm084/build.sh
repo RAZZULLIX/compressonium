@@ -7,10 +7,11 @@
 # published by the Free Software Foundation, either version 3 of the License,
 # or (at your option) any later version. Distributed WITHOUT ANY WARRANTY;
 # see LICENSE for the full terms.
-# Rebuild the pinned MCM 0.84 text-only helper.
-# Source is the vendored 0.84 tree at src/third_party/mcm. Detector.hpp already
-# emits one forced text segment (same policy used by the top-44 MCM 0.83 helper),
-# so no source patching is performed here.
+# Rebuild the pinned MCM 0.85 profile-7/profile-8 text-only helper.
+# Source is the vendored tree at src/third_party/mcm (profile-7 word-label +
+# DMC + induction cache, plus profile-8 previous-line context and online
+# number memory). Detector.hpp already emits one forced text segment, so no
+# source patching is performed here.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 src="$here/../mcm"

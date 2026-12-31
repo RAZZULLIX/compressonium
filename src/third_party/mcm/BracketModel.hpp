@@ -148,6 +148,30 @@ public:
     opts_ = opts;
   }
 
+  uint32_t GetPrevLineHash() const {
+    const uint32_t above = (col_ < prev_len_) ? prev_line_[col_] : 0;
+    const uint32_t above_left = (col_ > 0 && col_ - 1 < prev_len_) ? prev_line_[col_ - 1] : 0;
+    uint32_t hash = last_char_;
+    hash = hash * 16777619u ^ (above + 1u);
+    hash = hash * 16777619u ^ (above_left + 1u);
+    hash = hash * 16777619u ^ std::min<uint32_t>((uint32_t)col_, 255u);
+    return hash;
+  }
+
+  uint32_t GetPrevLineHashVariant(int mode) const {
+    const uint32_t above = (col_ < prev_len_) ? prev_line_[col_] : 0;
+    const uint32_t above_left = (col_ > 0 && col_ - 1 < prev_len_) ? prev_line_[col_ - 1] : 0;
+    const uint32_t above_right = (col_ + 1 < prev_len_) ? prev_line_[col_ + 1] : 0;
+    uint32_t hash = (mode == 5 || mode == 7) ? 0u : last_char_;
+    hash = hash * 16777619u ^ (above + 1u);
+    hash = hash * 16777619u ^ (above_left + 1u);
+    if (mode == 5 || mode == 6) hash = hash * 16777619u ^ (above_right + 1u);
+    if (mode == 8) hash = hash * 16777619u ^ (std::min<uint32_t>((uint32_t)col_, 255u) |
+                                              (std::min<uint32_t>((uint32_t)prev_len_, 255u) << 8));
+    else hash = hash * 16777619u ^ std::min<uint32_t>((uint32_t)col_, 255u);
+    return hash;
+  }
+
   uint32_t GetHash() const {
     uint32_t hash = last_char_;
     hash = (hash << 8) | StackTop();

@@ -37,6 +37,11 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
     prec13_ = (pe != nullptr && *pe != '\0' && *pe != '0');
   }
   {
+    p7_ctx_mode_ = 0;
+    if (const char* pm = getenv("MCM_P7_CTX_MODE")) p7_ctx_mode_ = atoi(pm);
+    if (p7_ctx_mode_ < 0 || p7_ctx_mode_ > 9) p7_ctx_mode_ = 0;
+  }
+  {
     const char* wl = getenv("MCM_WORD_LABEL");
     if (wl == nullptr) wl = getenv("MCM_WORDLABEL");
     wl_enabled_ = (wl != nullptr && *wl != '\0' && *wl != '0');
@@ -64,6 +69,19 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
     if (dmc_enabled_) {
       dmc_.Configure(DmcHistModel::kDefaultNodeBits,
                      DmcHistModel::kDefaultThreshold);
+    }
+  }
+  {
+    p7_mem_mode_ = 0;
+    if (const char* pm = getenv("MCM_P7_MEM_MODE")) p7_mem_mode_ = atoi(pm);
+    if (p7_mem_mode_ < 0) p7_mem_mode_ = 0;
+    p7_mem_slot_ = 0;
+    if (const char* ps = getenv("MCM_P7_MEM_SLOT")) p7_mem_slot_ = atoi(ps);
+    if (p7_mem_slot_ < 0 || p7_mem_slot_ > 3) p7_mem_slot_ = 0;
+    p7_mem_priming_ = false;
+    if (p7_mem_mode_ != 0) {
+      p7_mem_.Init(prime_bytes_, p7_mem_mode_);
+      p7_mem_priming_ = (force_profile_ && !prime_bytes_.empty());
     }
   }
   // Simple model.
@@ -198,6 +216,27 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
   if (qz_v2_ && wl_v3_) {
     drop_match_w1o2_ = true;
     qz_need_w1o2_ = false;
+  }
+  if (wl_v3_ && dmc_enabled_) {
+    if (const char* dm = getenv("MCM_P7_DROP")) {
+      const int drop_model = atoi(dm);
+      if (drop_model >= 0 && drop_model < static_cast<int>(kModelCount)) {
+        const ModelType mt = static_cast<ModelType>(drop_model);
+        text_profile_.DisableModel(mt);
+        text_match_profile_.DisableModel(mt);
+      }
+    }
+    p7_ctx_active_ = (p7_ctx_mode_ > 0);
+  }
+  if (getenv("MCM_P7_DEBUG")) {
+    int c0 = 0, c1 = 0;
+    for (int m = 0; m < kModelCount; ++m) {
+      ModelType mt = static_cast<ModelType>(m);
+      if (text_profile_.ModelEnabled(mt)) ++c0;
+      if (text_match_profile_.ModelEnabled(mt)) ++c1;
+    }
+    fprintf(stderr, "P7_DEBUG mode=%d text_models=%d match_models=%d wl_v3=%d dmc=%d\n",
+            p7_ctx_mode_, c0, c1, wl_v3_ ? 1 : 0, dmc_enabled_ ? 1 : 0);
   }
   if (qz_ind_on_) {
     memset(qz_ind1_, 0, sizeof(qz_ind1_));
@@ -346,6 +385,15 @@ inline void CM<kInputs, kUseSSE, HistoryType>::init() {
     // them.  Make the coded symbol equal the raw WRT byte in this half so the
     // bit-tree predictor aligns directly with word_label's codeword trie.
     for (int i = 128; i < 256; ++i) text_reorder_[i] = static_cast<uint8_t>(i);
+  }
+  std::fill_n(p7_word_upper_, 256, false);
+  for (int ch = 'A'; ch <= 'Z'; ++ch) p7_word_upper_[text_reorder_[ch]] = true;
+  std::fill_n(p7_field_reset_, 256, false);
+  {
+    const unsigned char delims[] = { '\n', '|', '=', '<', '>', ';', ',' };
+    for (size_t di = 0; di < sizeof(delims) / sizeof(delims[0]); ++di) {
+      p7_field_reset_[text_reorder_[delims[di]]] = true;
+    }
   }
   uint8_t binary_mask_map[] = { 15,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,6,12,12,12,12,12,13,12,12,12,12,12,12,12,12,12,12,12,12,12,12,10,12,12,12,12,12,12,12,12,12,12,12,12,12,9,9,9,12,9,9,9,9,9,9,9,12,9,9,9,9,9,9,9,12,9,9,9,12,9,9,9,12,9,9,9,12,7,7,8,12,7,11,7,7,7,14,7,12,7,7,7,12,7,7,7,7,7,7,7,12,7,7,7,12,7,7,7,1,5,5,14,5,5,5,5,5,4,5,3,1,2,5,5,1,5,1,1,1,5,5,5,1,1,1,1,1,1,1,1,1,7,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,5,1,1,10,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,7,1,1,10,10,1,1,1,1,1,1,0,1,1,1,1,1,1,1,1,0, };
   uint8_t small_text_mask[] = { 7,7,7,1,4,7,3,7,7,6,7,6,6,6,6,3,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,4,6,5,5,0,2,5,7,2,5,5,7,5,4,3,3,3,3,3,3,3,3,3,3,3,3,5,7,4,1,4,0,2,2,2,2,2,2,2,2,2,2,0,2,2,2,2,2,2,2,2,2,2,2,2,1,2,2,2,2,2,2,5,6,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,7,7,7,5,7,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, };
@@ -781,6 +829,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::compress_body(Stream* in_stream, 
       processByte<false>(pdummy, pc);
       update(pc);
     }
+    p7_mem_end_prime();
     ent = Range7();
   }
   for (uint64_t i = 0; i < max_count; ++i) {
@@ -807,6 +856,7 @@ inline void CM<kInputs, kUseSSE, HistoryType>::compress_body_prime_only() {
       processByte<false>(pdummy, pc);
       update(pc);
     }
+    p7_mem_end_prime();
     ent = Range7();
   }
 }
@@ -842,6 +892,9 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body(Stream* prefix_st
       processByte<false>(pdummy, pc);
       update(pc);
     }
+    p7_mem_end_prime();
+  } else {
+    p7_mem_end_prime();
   }
   if (prefix_stream != nullptr && prefix_count > 0) {
     BufferedStreamReader<4 * KB> psin(prefix_stream);
@@ -877,6 +930,9 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_prime_one(
       processByte<false>(pdummy, pc);
       update(pc);
     }
+    p7_mem_end_prime();
+  } else {
+    p7_mem_end_prime();
   }
   if (prefix_stream != nullptr && prefix_count > 0) {
     BufferedStreamReader<4 * KB> psin(prefix_stream);
@@ -915,6 +971,9 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_chain_prime(
       processByte<false>(pdummy, pc);
       update(pc);
     }
+    p7_mem_end_prime();
+  } else {
+    p7_mem_end_prime();
   }
   auto decode_prefix = [&](Stream* ps, uint64_t count, Stream* outs) {
     if (ps == nullptr || count == 0) return;
@@ -971,6 +1030,9 @@ inline void CM<kInputs, kUseSSE, HistoryType>::decompress_body_chain(
       processByte<false>(pdummy, pc);
       update(pc);
     }
+    p7_mem_end_prime();
+  } else {
+    p7_mem_end_prime();
   }
   auto decode_prefix = [&](Stream* ps, uint64_t count) {
     if (ps == nullptr || count == 0) return;

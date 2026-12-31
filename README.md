@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
-  <img src="https://img.shields.io/badge/enwik9-123%2C255%2C132%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/max%20path-606.44%20s%20encode%20%2F%20548.85%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
+  <img src="https://img.shields.io/badge/enwik9-123%2C087%2C404%20B-0b7285?style=flat-square" alt="enwik9 archive size">
+  <img src="https://img.shields.io/badge/max%20path-642.79%20s%20encode%20%2F%20570.17%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
 </p>
 
 # Compressonium
@@ -25,7 +25,8 @@ enwik9 byte-exact: SHA-256
 
 | Target | Arguments | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---|---:|---:|---:|---:|
-| **Max path best ratio** | `--profile 7` | **123,255,132 B** | **606.44 s** | **548.85 s** | **8.03 / 8.03 GB** |
+| Max path best ratio | `--profile 8` | 123,087,404 B | 642.79 s | 570.17 s | 8.09 / 8.09 GB |
+| Max path previous ratio | `--profile 7` | 123,255,132 B | 606.44 s | 548.85 s | 8.03 / 8.03 GB |
 | **Max path fastest** | `--splits 2` | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
 | **Fast path best ratio** | `--splits 1` | 157,318,364 B | 21.77 s | 5.90 s | 5.36 / 4.52 GB |
 | **Fast path fastest** | `--splits 8` | 172,759,280 B | 16.17 s | 5.18 s | 6.41 / 4.21 GB |
@@ -35,10 +36,10 @@ arguments are passed to `build/compressonium c`. Both `--splits` values are
 built-in program arguments.
 
 Compressed size excludes decompressor assets. Current Max shipped assets are the
-packed NEI9 wrapper with embedded profile 7 helper (**1,022,048 B**), the helper
+packed NEI9 wrapper with embedded profile 8 helper (**1,028,280 B**), the helper
 dispatch script (**203 B**), and the MCM-packed WRT dictionary (**163,880 B**) =
-**1,186,131 B**; the Fast path binary is **1,926,696 B**. Best-ratio Max archive
-plus assets is **124,441,263 B**. Max best-ratio RAM is wrapper/helper maxrss in
+**1,192,363 B**; the Fast path binary is **1,926,696 B**. Best-ratio Max archive
+plus assets is **124,279,767 B**. Max best-ratio RAM is wrapper/helper maxrss in
 GB; Max path fastest and Fast path rows use peak process-tree RSS.
 
 **Timing convention.** **Encode** is the complete end-to-end wall time from the
@@ -60,7 +61,7 @@ General build and runtime requirements:
   `liblzma.so.5` at runtime; `python3` for the benchmark harness.
 - Max path preprocessing helper: the bundled `cmix_stream` requires AVX2 + FMA
   and glibc >= 2.34; rebuild it from `src/third_party/cmixneif/upstream/` on
-  older systems. The current MCM profile 7 helper is built with
+  older systems. The current MCM profile 8 helper is built with
   `-march=native -fno-stack-protector`; rebuild it with
   `src/third_party/mcm084/build.sh` on another x86-64 host.
 - Fast path: `build/compressonium` uses libbsc BWT/QLFC with OpenMP.
@@ -80,7 +81,7 @@ src/third_party/mcm084/build.sh
 
 ```bash
 # Max path, best ratio
-./build/compressonium.neif c --profile 7 /path/to/enwik9 archive.neif
+./build/compressonium.neif c --profile 8 /path/to/enwik9 archive.neif
 ./build/compressonium.neif d archive.neif restored.enwik9
 
 # Max path, fastest
@@ -128,14 +129,14 @@ enwik9 (1,000,000,000 B)
         combined transformed stream
                         │
                         ▼
-        WRT + candC + WRS6 profile 7 stack
+        WRT + candC + WRS6 profile 8 stack
                         │
                         ▼
-        MCM profile 7 helper — -q12
-        13 text contexts + word_label + DMC, memory level 12, SSE3
+        MCM profile 8 helper — -q12
+        13 text contexts + p15 previous-line + word_label + DMC + online number memory
                         │
                         ▼
-        WRS6 profile 7 archive → 123,255,132 B
+        WRS6 profile 8 archive → 123,087,404 B
 ```
 
 ### 1. NEIF/NEI9 preprocessing
@@ -166,9 +167,9 @@ The preprocessing assets (`src/third_party/cmixneif/pre/cmix_stream`, its
 dictionary and article-order files) are needed for encoding. Decoding an
 existing archive needs only the wrapper, the MCM helper, and the inverse chain.
 
-### 2. MCM profile 7 backend (MCM 0.85)
+### 2. MCM profile 8 backend (MCM 0.85)
 
-The transformed combined stream is compressed by the pinned MCM profile 7 helper:
+The transformed combined stream is compressed by the pinned MCM profile 8 helper:
 
 ```text
 mcm-text -q12 data.bin archive.mcm
@@ -177,6 +178,12 @@ mcm-text -q12 data.bin archive.mcm
 Current `-q12` profile:
 
 - memory level 12 (multi-GB context hash tables, `MADV_HUGEPAGE` huge pages)
+- profile-8 additions:
+  - p15 general previous-line context through a 16-weight mixer input: byte at
+    the same column of the previous line plus left/right neighbors, last byte,
+    and capped column index; profile 7 remains bit-identical and decodable
+  - online number-memory fast path folded into the existing Word1 context
+    during digit runs (no extra mixer weight) from the decoded WRT stream
 - 13 layer-0 context inputs, including Order-4/2/3/5, Bracket, Interval,
   Word-1, Interval-2, Order-1, QzInd1, QzWordSkip, and Order-7
   (plus `Ind0` in the current tuned profile)
@@ -199,6 +206,8 @@ Current `-q12` profile:
   two-bit-ahead predicted-path prefetch
 - lossless profile 7 speed work: compile-time DMC specialization, fused
   induction-cache lookup/early exit, prefetch, THP, and 64 B mixer layout
+- profile 7 (`--profile 7`) remains available for legacy archive compatibility;
+  profile 8 (`--profile 8`) adds the previous-line and number-memory inputs
 - helper built with `-march=native -fno-stack-protector` for the build host
 
 The MCM helper is standalone, deterministic at decode time, has no external

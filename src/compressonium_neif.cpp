@@ -121,7 +121,7 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
         wrt_encode(comb, wcomb);
         bool wrt_ok = false;
         vector<uint8_t> page_pat = wrt_page_boundary_pattern();
-        const bool stack = (splits == 1 && (profile_id == 3 || profile_id == 4 || profile_id == 5 || profile_id == 6 || profile_id == 7) && use_candc);
+        const bool stack = (splits == 1 && (profile_id == 3 || profile_id == 4 || profile_id == 5 || profile_id == 6 || profile_id == 7 || profile_id == 8) && use_candc);
         string prime_path;
         if (stack) prime_path = wrt_dict_cached_path();
         if (splits == 1) {
@@ -354,7 +354,7 @@ int main(int argc, char** argv) {
              << "  --splits N           encoder split count 1..64 (default 1)\n"
              << "  --primer-mb MB       communicating-split primer size in MB (default auto; 0 classic chunks)\n"
              << "  --wrt | --no-wrt      force/skip WRT preprocessing\n"
-             << "  --profile 0..7       explicit WRS/WRS6 profile (default single-stream profile 4; 5 word-label; 6 induction cache; 7 MCM 0.85 word-label + DMC)\n"
+             << "  --profile 0..8       explicit WRS/WRS6 profile (default single-stream profile 4; 5 word-label; 6 induction cache; 7 MCM 0.85 word-label + DMC; 8 profile 7 + previous-line context + online number memory)\n"
              << "  --role | --no-role    M4b role context toggle\n"
              << "  --order1-off | --no-order1-off  order-1 toggle\n"
              << "  --candc | --no-candc  reversible candC transform toggle\n"
@@ -464,8 +464,8 @@ int main(int argc, char** argv) {
             if (i + 1 >= argc) { cerr << "missing value for --profile\n"; return 2; }
             char* end = nullptr;
             long v = strtol(argv[++i], &end, 10);
-            if (!end || *end || v < 0 || v > 7) {
-                cerr << "invalid --profile (expected 0..7)\n";
+            if (!end || *end || v < 0 || v > 8) {
+                cerr << "invalid --profile (expected 0..8)\n";
                 return 2;
             }
             profile_id = (int)v;
@@ -473,8 +473,8 @@ int main(int argc, char** argv) {
         } else if (a.rfind("--profile=", 0) == 0) {
             char* end = nullptr;
             long v = strtol(a.substr(10).c_str(), &end, 10);
-            if (!end || *end || v < 0 || v > 7) {
-                cerr << "invalid --profile (expected 0..7)\n";
+            if (!end || *end || v < 0 || v > 8) {
+                cerr << "invalid --profile (expected 0..8)\n";
                 return 2;
             }
             profile_id = (int)v;
@@ -500,9 +500,10 @@ int main(int argc, char** argv) {
     int eff_profile = legacy_wrs3 ? -1 : (profile_cli ? profile_id : ((use_role ? 2 : 0) + (order1_off ? 1 : 0)));
     // Default single-stream ratio-first path upgrades WRS6 stack profile 3
     // to profile 4 (markup-aware SSE3). Profile 5 (word-label), profile 6
-    // (word-label + active mixer init + induction cache) and profile 7
-    // (MCM 0.85: upgraded induction cache + DMC state-graph input) are explicit
-    // opt-ins; --no-candc stays on WRS4.
+    // (word-label + active mixer init + induction cache), profile 7
+    // (MCM 0.85: upgraded induction cache + DMC state-graph input) and
+    // profile 8 (profile 7 + previous-line context + online number memory)
+    // are explicit opt-ins; --no-candc stays on WRS4.
     if (!legacy_wrs3 && !profile_cli && eff_profile == 3 && use_candc && splits == 1 && use_wrt)
         eff_profile = 4;
     bool eff_candc = legacy_wrs3 ? false : use_candc;
@@ -535,8 +536,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (pos.size() != 3) {
-        cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] [--wrt|--no-wrt] [--profile 0..7] [--role|--no-role] [--order1-off|--no-order1-off] [--candc|--no-candc] [--legacy-wrs3] in out | d in out\n"
-                "       (single-stream c defaults to WRS6 profile 4: candC + M4b role + Order1-off + markup SSE3; --profile 5 opts into the word-label model; --profile 6 adds active mixer init + word induction cache; --profile 7 (MCM 0.85) upgrades the cache and adds the DMC state-graph input; --profile 5|6 with --splits N requires --wrt; --no-candc selects WRS4; --profile 0..7 explicit profile; --no-wrt NEI9 p3d; --legacy-wrs3 legacy WRS3 encode)\n";
+        cerr << "usage: compressonium.neif c [--splits N] [--primer-mb MB] [--wrt|--no-wrt] [--profile 0..8] [--role|--no-role] [--order1-off|--no-order1-off] [--candc|--no-candc] [--legacy-wrs3] in out | d in out\n"
+                "       (single-stream c defaults to WRS6 profile 4: candC + M4b role + Order1-off + markup SSE3; --profile 5 opts into the word-label model; --profile 6 adds active mixer init + word induction cache; --profile 7 (MCM 0.85) upgrades the cache and adds the DMC state-graph input; --profile 8 adds the previous-line context and online number-memory fast path to profile 7; --profile 5|6 with --splits N requires --wrt; --no-candc selects WRS4; --profile 0..8 explicit profile; --no-wrt NEI9 p3d; --legacy-wrs3 legacy WRS3 encode)\n";
         return 2;
     }
     const string& cmd = pos[0];
