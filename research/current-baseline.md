@@ -17,7 +17,7 @@ enwik9 byte-exact (SHA-256
 
 | Configuration | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---:|---:|---:|---:|
-| Max path - `N=1` (`--profile 8`: profile 7 + previous-line p15 context + online number memory) | 123,087,404 B | 586.54 s | 524.91 s | 8.09 / 8.09 GB |
+| Max path - `N=1` (`--profile 8`: profile 7 + previous-line p15 context + online number memory, PGO/ICF helper) | 123,087,404 B | 587.20 s | 513.92 s | 8.09 / 8.09 GB |
 | **Max path — `N=1` (`--profile 7` optimized MCM 0.85: DMC + V3 cache + QzW1O2 drop)** | **123,255,132 B** | **606.44 s** | **548.85 s** | **8.03 / 8.03 GB** |
 | Max path — `N=1` (`--profile 6`: WRS6 word-label + active mixer init + induction cache) | 123,458,285 B | 577.16 s | 517.50 s | ~7.97 / ~7.97 GB |
 | Max path — `N=1` (`--profile 5`: WRS6 word-label model) | 123,581,139 B | 564.18 s | 502.34 s | ~7.97 / ~7.97 GB |
@@ -99,11 +99,12 @@ enwik9 byte-exact (SHA-256
      plus left/right neighbors, last byte, capped column index) through a
      16-weight mixer input, and an online number-memory fast path folded into
      the existing Word1 context during digit runs (no extra mixer weight).
- Profile 7 remains bit-identical and decodable. Profile 8 archive:
- 123,087,404 B, encode 586.54 s, decode 524.91 s, exact; Clang-17 LTO plus
- cached p15-slot and compile-time profile-8 ProcessBits specialization make
- the archive bit-identical to the prior profile-8 build while cutting time;
- see the table above and `experiment-log.tsv`.
+Profile 7 remains bit-identical and decodable. The current PGO/ICF/WordLabel-L1
+helper build for profile 8 was verified on full enwik9 at 123,087,404 B,
+encode 587.20 s, decode 513.92 s, exact; Clang-17 PGO, LLD ICF, cached p15-slot,
+WordLabel L1 prefetch, and compile-time profile-8 ProcessBits specialization
+keep the archive bit-identical to the prior profile-8 build; see the table
+above and `experiment-log.tsv`.
 6. **Fast mode 40:** page-ID delta, extended title echo with disambiguation
    base markers, normalized link-relation coding, title-word echo (CAP/UPPER
    variants), numeric tokenizer (URL tokens disabled after full-enwik9
@@ -113,13 +114,13 @@ enwik9 byte-exact (SHA-256
 
 ## Program sizes (decompressor-side assets)
 
-- Packed max wrapper + embedded helper: `build/compressonium.neif` - **1,011,640 B** (xz+BCJ dual payload; profiles up to 8; wrapper 659,080 B stripped payload + helper 3,100,872 B payload)
+- Packed max wrapper + embedded helper: `build/compressonium.neif` - **986,608 B** (xz+BCJ dual payload; profiles up to 8; wrapper 659,080 B stripped payload + helper 2,500,944 B payload)
 - Packed helper dispatch script: `build/mcm084/mcm-text` - **203 B** (invokes the embedded helper payload)
-- Development MCM helper binary: `src/third_party/mcm084/mcm-text` - **958,284 B** (retained for source builds/tests and used as packer input; not required by the packed runtime wrapper)
+- Development MCM helper binary: `src/third_party/mcm084/mcm-text` - **917,992 B** (retained for source builds/tests and used as packer input; not required by the packed runtime wrapper)
 - WRT dictionary asset: `src/third_party/fx2wrt/english.dic.mcm` — **163,880 B**
 - Fast binary: `build/compressonium` — **1,926,696 B** (built-in `--splits N` fast chunking; CMP4 container for N>1)
 
-Accounting: current shipped max runtime assets = 1,175,723 B (packed wrapper 1,011,640 + dispatch 203 + dictionary 163,880). Best profile 8 archive+assets = **124,263,127 B** vs profile 7 archive+assets 124,441,263 B = **-178,136 B**. Relative to profile 7: archive -167,728 B and runtime assets -10,408 B. Relative to the previous profile-8 build: packed wrapper -16,640 B (Clang LTO helper build plus cached/specialized profile-8 hot path). Profile 7 remains available and decodable. Profile 5 archive+current-runtime-assets total = 124,767,270 B. Profile 6 WRT split archive+assets totals with current runtime assets: N=4 + primer224 125,375,577 B, N=4 125,683,343 B, N=8 125,886,404 B, N=2 126,001,054 B.
+Accounting: current shipped max runtime assets = 1,150,691 B (packed wrapper 986,608 + dispatch 203 + dictionary 163,880). Best profile 8 archive+assets = **124,238,095 B** vs profile 7 archive+assets 124,441,263 B = **-203,168 B**. Relative to profile 7: archive -167,728 B and runtime assets -35,440 B. Relative to the previous profile-8 build: packed wrapper -25,032 B (Clang PGO profile, LLD ICF, reduced unwind tables, and WordLabel L1 prefetch alongside the earlier LTO/cached-slot/profile-8 specialization). Profile 7 remains available and decodable. Profile 5 archive+current-runtime-assets total = 124,767,270 B. Profile 6 WRT split archive+assets totals with current runtime assets: N=4 + primer224 125,375,577 B, N=4 125,683,343 B, N=8 125,886,404 B, N=2 126,001,054 B.
 
 For profile 5/6/7/8 rows, RAM values in the table are `/usr/bin/time` observed
 wrapper/helper maxrss converted to GB (KB/1e6, same convention as the table);
@@ -139,6 +140,6 @@ Note: single-stream `c` defaults to **WRS6 profile 4** (WRS5 profile 3 base + SC
 - Do not regress default speed or ratio without an explicit user decision.
 - Official table timings are measured locally on the reference machine, one
   configuration at a time (no concurrent heavy jobs).
-- Keep decode under 600 s; profile 8 single-stream is at 524.91 s and profile 7 remains at 548.85 s.
+- Keep decode under 600 s; profile 8 single-stream is at 513.92 s and profile 7 remains at 548.85 s.
 - Keep legacy archive decoding working (`NEIF`, `NEI2`–`NEI8`, WRS3–WRS6,
   CWR1–CWR3, fast modes 13–15 and 36–39; WRS6 profile 7 archives remain decodable).

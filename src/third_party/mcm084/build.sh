@@ -28,8 +28,15 @@ if [ -z "${CXX:-}" ]; then
     CXX=g++
   fi
 fi
-flags=(-w -O3 -std=gnu++11 -march=native -msse2 -fno-stack-protector -DNDEBUG -D_FILE_OFFSET_BITS=64 -fpermissive
-       -ffunction-sections -fdata-sections -flto)
+arch="${MCM_ARCH:--march=native}"
+flags=(-w -O3 -std=gnu++11 "$arch" -msse2 -fno-stack-protector -DNDEBUG -D_FILE_OFFSET_BITS=64 -fpermissive
+       -ffunction-sections -fdata-sections -flto -fno-unwind-tables -fno-asynchronous-unwind-tables
+       -fno-exceptions -fno-rtti)
+pgo=()
+if [ -f "$here/mcm-text.profdata" ] && "$CXX" --version 2>/dev/null | grep -q 'clang version 17\.'; then
+  pgo=(-fprofile-instr-use="$here/mcm-text.profdata")
+  flags+=("${pgo[@]}")
+fi
 # word_label: strict FP translation unit (same policy as upstream cmix-neif).
 # Default enables the AVX2 intrinsic path and low-byte fast advance (guarded by
 # __AVX2__ in the source). WORDLABEL_AVX2/WORDLABEL_LOWBYTE=0 select the scalar
@@ -37,18 +44,29 @@ flags=(-w -O3 -std=gnu++11 -march=native -msse2 -fno-stack-protector -DNDEBUG -D
 # produce identical profile5 archives (cross-build test: tests/check_wordlabel_cross.sh).
 WL_AVX2="${WORDLABEL_AVX2:-1}"
 WL_LOWBYTE="${WORDLABEL_LOWBYTE:-1}"
-"$CXX" -w -O3 -std=gnu++11 -march=native -msse2 -fno-stack-protector -DNDEBUG -D_FILE_OFFSET_BITS=64 \
-  -ffunction-sections -fdata-sections -flto -ffp-contract=off -fno-math-errno -fno-builtin \
+"$CXX" -w -O3 -std=gnu++11 "$arch" -msse2 -fno-stack-protector -DNDEBUG -D_FILE_OFFSET_BITS=64 \
+  -ffunction-sections -fdata-sections -flto -fno-unwind-tables -fno-asynchronous-unwind-tables \
+  -fno-exceptions -fno-rtti "${pgo[@]}" -ffp-contract=off -fno-math-errno -fno-builtin \
   -DWL_AVX2="$WL_AVX2" -DWL_LOWBYTE="$WL_LOWBYTE" \
   -c WordLabelModel.cpp -o WordLabelModel.o
 for u in Archive Huffman MCM Memory Util Compressor File LZ Tests; do
   "$CXX" "${flags[@]}" -c "$u.cpp" -o "$u.o"
 done
 # Prefer a statically linked helper so the shipped binary is not tied to the
-# build host's glibc/libstdc++. Fall back to dynamic linking if static libs
-# are unavailable.
-if ! "$CXX" -static -s -Wl,--gc-sections -flto -o "$here/mcm-text" ./*.o -lpthread 2>/dev/null; then
-  "$CXX" -s -Wl,--gc-sections -flto -o "$here/mcm-text" ./*.o -lpthread
+# build host's glibc/libstdc++. Use LLD ICF when available for code-size and
+# instruction-cache wins. Fall back to dynamic linking if static libs are
+# unavailable.
+link_flags=(-s -flto)
+if command -v ld.lld-17 >/dev/null 2>&1; then
+  link_flags+=(-fuse-ld=lld-17 -Wl,--gc-sections,-O2,--icf=all)
+elif command -v ld.lld >/dev/null 2>&1; then
+  link_flags+=(-fuse-ld=lld -Wl,--gc-sections,-O2,--icf=all)
+else
+  link_flags+=(-Wl,--gc-sections)
+fi
+if [ "${#pgo[@]}" -gt 0 ]; then link_flags+=("${pgo[@]}"); fi
+if ! "$CXX" -static "${link_flags[@]}" -o "$here/mcm-text" ./*.o -lpthread 2>/dev/null; then
+  "$CXX" "${link_flags[@]}" -o "$here/mcm-text" ./*.o -lpthread
 fi
 if command -v upx >/dev/null 2>&1; then
   upx --best -q "$here/mcm-text" >/dev/null

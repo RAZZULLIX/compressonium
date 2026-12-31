@@ -5,7 +5,7 @@
 <p align="center">
   <a href="#license"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
   <img src="https://img.shields.io/badge/enwik9-123%2C087%2C404%20B-0b7285?style=flat-square" alt="enwik9 archive size">
-  <img src="https://img.shields.io/badge/max%20path-586.54%20s%20encode%20%2F%20524.91%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
+  <img src="https://img.shields.io/badge/max%20path-587.20%20s%20encode%20%2F%20513.92%20s%20decode-2b8a3e?style=flat-square" alt="Max path full-pipeline timing">
 </p>
 
 # Compressonium
@@ -25,7 +25,7 @@ enwik9 byte-exact: SHA-256
 
 | Target | Arguments | Compressed size | Encode | Decode | Max RAM (enc / dec) |
 |---|---|---:|---:|---:|---:|
-| Max path best ratio | `--profile 8` | 123,087,404 B | 586.54 s | 524.91 s | 8.09 / 8.09 GB |
+| Max path best ratio | `--profile 8` | 123,087,404 B | 587.20 s | 513.92 s | 8.09 / 8.09 GB |
 | Max path previous ratio | `--profile 7` | 123,255,132 B | 606.44 s | 548.85 s | 8.03 / 8.03 GB |
 | **Max path fastest** | `--splits 2` | 127,316,599 B | 276.04 s | 210.92 s | 17.61 / 15.47 GB |
 | **Fast path best ratio** | `--splits 1` | 157,318,364 B | 21.77 s | 5.90 s | 5.36 / 4.52 GB |
@@ -36,10 +36,10 @@ arguments are passed to `build/compressonium c`. Both `--splits` values are
 built-in program arguments.
 
 Compressed size excludes decompressor assets. Current Max shipped assets are the
-packed NEI9 wrapper with embedded profile 8 helper (**1,011,640 B**), the helper
+packed NEI9 wrapper with embedded profile 8 helper (**986,608 B**), the helper
 dispatch script (**203 B**), and the MCM-packed WRT dictionary (**163,880 B**) =
-**1,175,723 B**; the Fast path binary is **1,926,696 B**. Best-ratio Max archive
-plus assets is **124,263,127 B**. Max best-ratio RAM is wrapper/helper maxrss in
+**1,150,691 B**; the Fast path binary is **1,926,696 B**. Best-ratio Max archive
+plus assets is **124,238,095 B**. Max best-ratio RAM is wrapper/helper maxrss in
 GB; Max path fastest and Fast path rows use peak process-tree RSS.
 
 **Timing convention.** **Encode** is the complete end-to-end wall time from the
@@ -63,8 +63,9 @@ General build and runtime requirements:
 - Max path preprocessing helper: the bundled `cmix_stream` requires AVX2 + FMA
   and glibc >= 2.34; rebuild it from `src/third_party/cmixneif/upstream/` on
   older systems. The current MCM profile 8 helper is built with Clang-17
-  full LTO, `-march=native`, and `-fno-stack-protector`; rebuild it with
-  `src/third_party/mcm084/build.sh` on another x86-64 host (clang++-17 is preferred; g++ fallback supported).
+  full LTO, PGO profile (`mcm-text.profdata`), LLD ICF, `-march=native`, and
+  `-fno-stack-protector`; rebuild it with `src/third_party/mcm084/build.sh` on
+  another x86-64 host (clang++-17 is preferred; g++ fallback supported).
 - Fast path: `build/compressonium` uses libbsc BWT/QLFC with OpenMP.
   `OMP_NUM_THREADS` controls the thread budget; built-in `--splits N` divides
   that budget across workers.
@@ -208,11 +209,13 @@ Current `-q12` profile:
 - lossless profile 7 speed work: compile-time DMC specialization, fused
   induction-cache lookup/early exit, prefetch, THP, and 64 B mixer layout
 - profile 8 speed work: Clang-17 full LTO helper build, cached previous-line
-  context slot across byte prefetch, and compile-time specialization of the
-  active profile-8 bit loop
+  context slot across byte prefetch, compile-time specialization of the active
+  profile-8 bit loop, LLD ICF link, Clang PGO profile, L1 locality for WordLabel
+  node-row prefetch, and `-fno-exceptions`/`-fno-unwind-tables` build flags
 - profile 7 (`--profile 7`) remains available for legacy archive compatibility;
   profile 8 (`--profile 8`) adds the previous-line and number-memory inputs
-- helper built with `-march=native -fno-stack-protector` for the build host
+- helper built with Clang-17 LTO/PGO, LLD ICF, `-march=native`, and
+  `-fno-stack-protector` for the build host
 
 The MCM helper is standalone, deterministic at decode time, has no external
 model asset, and does not use a GPU. Its source lives in

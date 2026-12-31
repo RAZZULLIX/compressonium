@@ -817,8 +817,8 @@ void Perceive(State* s, int bit) {
     if (!s->escape_next && !(s->expecting == 0 && s->first_bit == 0)) {
       const uint32_t nid = NodeId(s->expecting, s->pfx0, s->pfx1, s->nodeix);
       const float* nv = s->nd + (size_t)nid * kD;
-      for (int k = 0; k < kD; k += 16) __builtin_prefetch(nv + k, 0, 1);
-      __builtin_prefetch(&s->nb[nid], 0, 1);
+      for (int k = 0; k < kD; k += 16) __builtin_prefetch(nv + k, 0, 3);
+      __builtin_prefetch(&s->nb[nid], 0, 3);
     }
     return;
   }
