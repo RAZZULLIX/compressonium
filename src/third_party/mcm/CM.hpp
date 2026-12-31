@@ -464,6 +464,7 @@ namespace cm {
     int p7_ctx_mode_ = 0;
     uint32_t p7_base_slot_ = 0;
     bool p7_ctx_active_ = false;
+    bool p7_slot_valid_ = false;
     P7OnlineMemory p7_mem_;
     int p7_mem_mode_ = 0;
     int p7_mem_slot_ = 0;
@@ -718,7 +719,7 @@ namespace cm {
 			return p * 2u;
 		}
 
-		template <const bool kDecode, BitType kBitType, size_t kBits, bool kSkipOrder7 = false, bool kDmc = false, bool kDropSlot10 = false, typename TStream>
+		template <const bool kDecode, BitType kBitType, size_t kBits, bool kSkipOrder7 = false, bool kDmc = false, bool kDropSlot10 = false, bool kP7Ctx = false, typename TStream>
 		size_t ProcessBits(TStream& stream, const size_t c, size_t* base_contexts, size_t ctx_add) {
 			uint32_t code = 0;
 			if (!kDecode) {
@@ -800,7 +801,7 @@ namespace cm {
                 } else {
                   for (size_t i = 0; i < kInputs; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ next2_off));
                 }
-                if (p7_ctx_active_) Prefetch(hash_table_ + (p7_base_slot_ ^ next2_off));
+                if (kP7Ctx) Prefetch(hash_table_ + (p7_base_slot_ ^ next2_off));
               }
             }
           }
@@ -890,7 +891,7 @@ namespace cm {
         if (kDmc && kBits == kBitsPerByte && kBitType != kBitTypeLZP) {
           p14 = table_.st(static_cast<uint32_t>(dmc_.PredictP()));
         }
-        if (p7_ctx_active_) {
+        if (kP7Ctx) {
           sp15 = &ht[p7_base_slot_ ^ ctx_xor];
           s15 = *sp15;
           p15 = stp_maps[13][s15];
@@ -976,7 +977,7 @@ namespace cm {
 							} else {
 								for (size_t i = 0; i < kInputs; ++i) Prefetch(hash_table_ + (base_contexts[i] ^ r0));
 							}
-							if (p7_ctx_active_) Prefetch(hash_table_ + (p7_base_slot_ ^ r0));
+							if (kP7Ctx) Prefetch(hash_table_ + (p7_base_slot_ ^ r0));
 						} else if (cnt >= 2) {
 							const size_t r0 = pf2_r0_[s], r1 = pf2_r1_[s];
 							if (kDropSlot10) {
@@ -994,7 +995,7 @@ namespace cm {
 									Prefetch(hash_table_ + (base_contexts[i] ^ r1));
 								}
 							}
-							if (p7_ctx_active_) {
+							if (kP7Ctx) {
 								Prefetch(hash_table_ + (p7_base_slot_ ^ r0));
 								Prefetch(hash_table_ + (p7_base_slot_ ^ r1));
 							}
@@ -1056,7 +1057,7 @@ namespace cm {
 					if (kInputs > 13) *sp13 = NextState(prob_maps[13], stp_maps[13], learned[13], trans, s13, updater, kOptP ? opts_[13] : 9);
 					if (kInputs > 14) *sp14 = NextState(prob_maps[14], stp_maps[14], learned[14], trans, s14, updater, kOptP ? opts_[14] : 9);
 					if (kInputs > 15) *sp15 = NextState(prob_maps[15], stp_maps[15], learned[15], trans, s15, updater, kOptP ? opts_[15] : 9);
-					if (p7_ctx_active_) *sp15 = NextState(prob_maps[13], stp_maps[13], learned[13], trans, s15, updater, kOptP ? opts_[13] : 9);
+					if (kP7Ctx) *sp15 = NextState(prob_maps[13], stp_maps[13], learned[13], trans, s15, updater, kOptP ? opts_[13] : 9);
 				}
 				if (kUseLZP) {
 					if (kUseLZPSSE) {
@@ -1374,13 +1375,17 @@ namespace cm {
         }
         HashLookup(HashFunc(hv, salt), true);
       }
-      if (p7_ctx_active_) HashLookup(ComputeP7Hash(), true);
+      if (p7_ctx_active_) {
+        p7_base_slot_ = HashLookup(ComputeP7Hash(), true);
+        p7_slot_valid_ = true;
+      }
       if (p7_mem_mode_ != 0 && p7_mem_slot_ == 0 && p7_mem_context_active()) {
         HashLookup(hashify(p7_mem_context_hash() + 0x51A3F19u), true);
       }
     }
 
     // Optimal leaf algorithm.
+    uint64_t DPOptimalLeaves(const uint64_t*, int64_t*, int, int) const { return 0; }
      uint64_t SolveOptimalLeaves(const uint64_t* cost) {
       // DP array [node][remain] = max leaf values
       static const size_t kCount = 1 << 16;
@@ -1444,6 +1449,14 @@ namespace cm {
         slot = std::max(slot, cur);
       }
       return slot;
+    }
+
+    template <const bool kDecode, BitType kBitType, size_t kBits, bool kSkipOrder7 = false, bool kDmc = false, bool kDropSlot10 = false, typename TStream>
+    ALWAYS_INLINE size_t ProcessBitsDispatch(TStream& stream, const size_t c, size_t* base_contexts, size_t ctx_add) {
+      if (p7_ctx_active_) {
+        return ProcessBits<kDecode, kBitType, kBits, kSkipOrder7, kDmc, kDropSlot10, true>(stream, c, base_contexts, ctx_add);
+      }
+      return ProcessBits<kDecode, kBitType, kBits, kSkipOrder7, kDmc, kDropSlot10, false>(stream, c, base_contexts, ctx_add);
     }
 
     template <const bool decode, typename TStream>
@@ -1557,7 +1570,8 @@ namespace cm {
       prob_ctx_add_ = (mm_len != 0) ? kProbCtxPer : 0;
       GetHashes(h, cur, ctx_ptr, nullptr, !decode);
       if (p7_ctx_active_) {
-        p7_base_slot_ = HashLookup(ComputeP7Hash(), !decode);
+        if (!p7_slot_valid_) p7_base_slot_ = HashLookup(ComputeP7Hash(), !decode);
+        p7_slot_valid_ = false;
         Prefetch(hash_table_ + p7_base_slot_);
       }
       if (kInputs == 13 && p7_mem_mode_ != 0 && p7_mem_slot_ == 0) {
@@ -1586,8 +1600,8 @@ namespace cm {
           sse_ctx_ = 256 * (1 + expected_char);
           const bool drop_lzp = drop_match_w1o2_ && (mm_len != 0);
           bit = drop_lzp ?
-            ProcessBits<decode, kBitTypeLZP, 1u, false, false, true>(stream, bit, base_contexts, expected_char ^ 256) :
-            ProcessBits<decode, kBitTypeLZP, 1u, false, false, false>(stream, bit, base_contexts, expected_char ^ 256);
+            ProcessBitsDispatch<decode, kBitTypeLZP, 1u, false, false, true>(stream, bit, base_contexts, expected_char ^ 256) :
+            ProcessBitsDispatch<decode, kBitTypeLZP, 1u, false, false, false>(stream, bit, base_contexts, expected_char ^ 256);
           // CalcMixerBase(false);
           if (kStatistics) {
             const uint64_t after_pos = kStatistics ? stream.tell() : 0;
@@ -1613,23 +1627,23 @@ namespace cm {
       if (dmc_enabled_) {
         if (drop10) {
           n = (sse_ctx_ != 0) ?
-            ProcessBits<decode, kBitTypeNormalSSE, kBitsPerByte, false, true, true>(stream, c, base_contexts, 0) :
+            ProcessBitsDispatch<decode, kBitTypeNormalSSE, kBitsPerByte, false, true, true>(stream, c, base_contexts, 0) :
             (skip_text_order7 ?
-              ProcessBits<decode, kBitTypeNormal, kBitsPerByte, true, true, true>(stream, c, base_contexts, 0) :
-              ProcessBits<decode, kBitTypeNormal, kBitsPerByte, false, true, true>(stream, c, base_contexts, 0));
+              ProcessBitsDispatch<decode, kBitTypeNormal, kBitsPerByte, true, true, true>(stream, c, base_contexts, 0) :
+              ProcessBitsDispatch<decode, kBitTypeNormal, kBitsPerByte, false, true, true>(stream, c, base_contexts, 0));
         } else {
           n = (sse_ctx_ != 0) ?
-            ProcessBits<decode, kBitTypeNormalSSE, kBitsPerByte, false, true, false>(stream, c, base_contexts, 0) :
+            ProcessBitsDispatch<decode, kBitTypeNormalSSE, kBitsPerByte, false, true, false>(stream, c, base_contexts, 0) :
             (skip_text_order7 ?
-              ProcessBits<decode, kBitTypeNormal, kBitsPerByte, true, true, false>(stream, c, base_contexts, 0) :
-              ProcessBits<decode, kBitTypeNormal, kBitsPerByte, false, true, false>(stream, c, base_contexts, 0));
+              ProcessBitsDispatch<decode, kBitTypeNormal, kBitsPerByte, true, true, false>(stream, c, base_contexts, 0) :
+              ProcessBitsDispatch<decode, kBitTypeNormal, kBitsPerByte, false, true, false>(stream, c, base_contexts, 0));
         }
       } else {
         n = (sse_ctx_ != 0) ?
-          ProcessBits<decode, kBitTypeNormalSSE, kBitsPerByte, false, false, false>(stream, c, base_contexts, 0) :
+          ProcessBitsDispatch<decode, kBitTypeNormalSSE, kBitsPerByte, false, false, false>(stream, c, base_contexts, 0) :
           (skip_text_order7 ?
-            ProcessBits<decode, kBitTypeNormal, kBitsPerByte, true, false, false>(stream, c, base_contexts, 0) :
-            ProcessBits<decode, kBitTypeNormal, kBitsPerByte, false, false, false>(stream, c, base_contexts, 0));
+            ProcessBitsDispatch<decode, kBitTypeNormal, kBitsPerByte, true, false, false>(stream, c, base_contexts, 0) :
+            ProcessBitsDispatch<decode, kBitTypeNormal, kBitsPerByte, false, false, false>(stream, c, base_contexts, 0));
       }
       if (decode) {
 				c = n;
@@ -1775,6 +1789,7 @@ namespace cm {
     }
 
     void update(uint32_t c) {
+      p7_slot_valid_ = false;
       if (wl_enabled_ && !wl_advanced_) {
                 const uint8_t raw_in = static_cast<uint8_t>(reorder_.Backward(c));
                 const uint8_t wrt = WlUndoCandC(raw_in);
