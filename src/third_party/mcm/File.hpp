@@ -69,6 +69,23 @@ public:
   const std::string getFullName() const {
     return prefix_ == nullptr ? name_ : *prefix_ + name_;
   }
+  static bool IsSafeRelativePath(const std::string& p) {
+    if (p.empty() || p[0] == '/' || p[0] == '\\' ||
+        p.find('\0') != std::string::npos) {
+      return false;
+    }
+    size_t start = 0;
+    while (start <= p.size()) {
+      size_t end = p.find_first_of("/\\", start);
+      if (end == std::string::npos) end = p.size();
+      if (end - start == 2 && p[start] == '.' && p[start + 1] == '.') {
+        return false;
+      }
+      if (end == p.size()) break;
+      start = end + 1;
+    }
+    return true;
+  }
   AttributeType getAttributes() const {
     return attributes_;
   }

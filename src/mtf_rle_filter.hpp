@@ -11,16 +11,6 @@
 namespace mtf_rle_filter {
 using namespace std;
 
-static vector<uint8_t> read_all(const string &path) {
-    ifstream f(path, ios::binary);
-    if (!f) { cerr << "cannot open " << path << "\n"; exit(1); }
-    return vector<uint8_t>((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
-}
-static void write_all(const string &path, const vector<uint8_t> &v) {
-    ofstream f(path, ios::binary);
-    if (!f) { cerr << "cannot write " << path << "\n"; exit(1); }
-    f.write(reinterpret_cast<const char*>(v.data()), (streamsize)v.size());
-}
 static void put_u64(vector<uint8_t> &o, uint64_t v) { for (int i = 0; i < 8; ++i) o.push_back((uint8_t)(v >> (8 * i))); }
 static uint64_t get_u64(const vector<uint8_t> &b, size_t &p) {
     uint64_t v = 0; for (int i = 0; i < 8; ++i) { if (p >= b.size()) exit(1); v |= ((uint64_t)b[p++] << (8 * i)); } return v;
@@ -169,17 +159,17 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     if (in.size() < 12 || memcmp(in.data(), "MTF4", 4) != 0) { cerr << "bad magic\n"; exit(1); }
     size_t p = 4;
     uint64_t n = get_u64(in, p);
-    if (n > (uint64_t)1 << 34) exit(1);
+    if (n > (uint64_t)1 << 32) exit(1);
     uint32_t nLit = get_varint(in, p);
     uint32_t nRun = get_varint(in, p);
-    if (p + nLit > in.size()) exit(1);
+    if (nLit > in.size() - p) exit(1);
+    if ((uint64_t)nRun > (uint64_t)nLit + 1 || (uint64_t)nRun > (uint64_t)in.size()) exit(1);
     const uint8_t *lit = in.data() + p;
     p += nLit;
     vector<uint32_t> runs;
     runs.reserve(nRun);
     for (uint32_t k = 0; k < nRun; ++k) runs.push_back(get_varint(in, p));
 
-    out.reserve((size_t)n);
     uint8_t mtf[256];
     for (int i = 0; i < 256; ++i) mtf[i] = (uint8_t)i;
 

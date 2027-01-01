@@ -25,6 +25,7 @@
 #include <atomic>
 #include "mcm084_par.hpp"
 #include "wrt_candc.hpp"
+#include "process_util.hpp"
 
 namespace mcmcomm {
 
@@ -323,26 +324,33 @@ static inline bool decode_wfork(const vector<uint8_t>& payload, vector<uint8_t>&
 }
 
 static inline bool run_helper(const string& helper, const string& dir, const vector<string>& args, bool qz, bool p3, bool lite, const string& page_pat_file, bool order1_off, bool role, bool role_wrt, bool prec13, bool markup, bool wordlabel, bool wordlabel_v2, bool wordlabel_v3, bool dmc, bool p7ctx, bool p7mem) {
-    string cmd = "cd \"" + dir + "\" && env -u MCM_WORDLABEL -u MCM_WORD_LABEL -u MCM_WORDLABEL_V2 -u MCM_WORDLABEL_V3 -u MCM_DMC -u MCM_P7_CTX_MODE -u MCM_P7_MEM_MODE -u MCM_P7_MEM_SLOT -u MCM_P7_DROP -u MCM_P7_DEBUG GLIBC_TUNABLES=glibc.malloc.hugetlb=1 ";
-    if (qz || p3 || lite) cmd += "MCM_BODY_QZ=1 ";
-    if (p3) cmd += "MCM_BODY_P3=1 ";
-    if (lite) cmd += "MCM_BODY_SPLIT_LITE=1 ";
-    if (order1_off) cmd += "MCM_BODY_ORDER1_OFF=1 ";
-    if (role) cmd += "MCM_BODY_ROLE=1 ";
-    if (role_wrt) cmd += "MCM_BODY_ROLE_WRT=1 ";
-    if (prec13) cmd += "MCM_PREC13=1 ";
-    if (markup) cmd += "MCM_BODY_MARKUP=1 ";
-    if (wordlabel) cmd += "MCM_WORDLABEL=1 MCM_WORD_LABEL=1 ";
-    if (wordlabel_v2) cmd += "MCM_WORDLABEL_V2=1 ";
-    if (wordlabel_v3) cmd += "MCM_WORDLABEL_V3=1 ";
-    if (dmc) cmd += "MCM_DMC=1 ";
-    if (p7ctx) cmd += "MCM_P7_CTX_MODE=6 ";
-    if (p7mem) cmd += "MCM_P7_MEM_MODE=1 MCM_P7_MEM_SLOT=1 ";
-    if (!page_pat_file.empty()) cmd += "MCM_PAGE_PATTERN_FILE=\"" + page_pat_file + "\" ";
-    cmd += "\"" + helper + "\"";
-    for (const auto& a : args) cmd += " \"" + a + "\"";
-    cmd += " >/dev/null 2>&1";
-    int rc = system(cmd.c_str());
+    const vector<string> unset_env = {
+        "MCM_WORDLABEL", "MCM_WORD_LABEL", "MCM_WORDLABEL_V2", "MCM_WORDLABEL_V3",
+        "MCM_DMC", "MCM_P7_CTX_MODE", "MCM_P7_MEM_MODE", "MCM_P7_MEM_SLOT",
+        "MCM_P7_DROP", "MCM_P7_DEBUG"};
+    vector<pair<string, string>> set_env = {{"GLIBC_TUNABLES", "glibc.malloc.hugetlb=1"}};
+    if (qz || p3 || lite) set_env.push_back({"MCM_BODY_QZ", "1"});
+    if (p3) set_env.push_back({"MCM_BODY_P3", "1"});
+    if (lite) set_env.push_back({"MCM_BODY_SPLIT_LITE", "1"});
+    if (order1_off) set_env.push_back({"MCM_BODY_ORDER1_OFF", "1"});
+    if (role) set_env.push_back({"MCM_BODY_ROLE", "1"});
+    if (role_wrt) set_env.push_back({"MCM_BODY_ROLE_WRT", "1"});
+    if (prec13) set_env.push_back({"MCM_PREC13", "1"});
+    if (markup) set_env.push_back({"MCM_BODY_MARKUP", "1"});
+    if (wordlabel) {
+        set_env.push_back({"MCM_WORDLABEL", "1"});
+        set_env.push_back({"MCM_WORD_LABEL", "1"});
+    }
+    if (wordlabel_v2) set_env.push_back({"MCM_WORDLABEL_V2", "1"});
+    if (wordlabel_v3) set_env.push_back({"MCM_WORDLABEL_V3", "1"});
+    if (dmc) set_env.push_back({"MCM_DMC", "1"});
+    if (p7ctx) set_env.push_back({"MCM_P7_CTX_MODE", "6"});
+    if (p7mem) {
+        set_env.push_back({"MCM_P7_MEM_MODE", "1"});
+        set_env.push_back({"MCM_P7_MEM_SLOT", "1"});
+    }
+    if (!page_pat_file.empty()) set_env.push_back({"MCM_PAGE_PATTERN_FILE", page_pat_file});
+    const int rc = process_util::run(helper, args, dir, unset_env, set_env, true);
     return rc == 0;
 }
 
@@ -590,11 +598,14 @@ static inline bool decode_comm(const vector<uint8_t>& payload, vector<uint8_t>& 
         total += body_arc_len[i];
     }
     if (total != (uint64_t)(payload.size() - p)) return false;
+    if (a0_len > UINT64_MAX - W) return false;
     const uint64_t L = a0_len + W;
     uint64_t sum_c = 0;
-    for (auto x : c_lens) sum_c += x;
+    for (auto x : c_lens) {
+        if (sum_c > UINT64_MAX - x) return false;
+        sum_c += x;
+    }
     if (L > UINT64_MAX - sum_c) return false;
-    if (L + sum_c != a0_len + W + sum_c) return false;
     if (a0_len == 0 || W == 0) return false;
     if (hdr_len == 0 || hdr_len > (1ull << 30) || hdr_arc_len == 0) return false;
 
@@ -647,9 +658,9 @@ static inline bool decode_comm(const vector<uint8_t>& payload, vector<uint8_t>& 
     // Reassemble original stream: A0 | T | C1 | ... | C_{K-1}.
     vector<uint8_t> r0;
     if (!read_file_vec(H("r0.raw"), r0)) { cleanup(); return false; }
-    if (r0.size() != W + a0_len) { cleanup(); return false; }
+    if (r0.size() != L || W > r0.size()) { cleanup(); return false; }
     out.clear();
-    uint64_t out_len = a0_len + W + sum_c;
+    const uint64_t out_len = L + sum_c;
     if (out_len > (uint64_t)SIZE_MAX) { cleanup(); return false; }
     out.reserve((size_t)out_len);
     // r0 is T||A0

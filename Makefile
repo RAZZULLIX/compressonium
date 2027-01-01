@@ -13,7 +13,6 @@ CXXFLAGS ?= -O3 -march=native -std=c++17 -pipe
 CFLAGS ?= -O3 -march=native -std=c11 -pipe
 BUILD := build
 BIN := $(BUILD)/compressonium
-MAXBIN := $(BUILD)/compressonium.max
 NEIFBIN := $(BUILD)/compressonium.neif
 RAWBIN := $(BUILD)/compressonium.neif.raw
 XZLAUNCH := $(BUILD)/xzlaunch
@@ -57,7 +56,7 @@ FX2WRT_OBJS := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(FX2WRT_SRCS))
 CPPFLAGS_LIBBSC := -I$(LIBBSC) -I$(LIBSAIS) -fopenmp -DLIBBSC_OPENMP_SUPPORT -DLIBSAIS_OPENMP
 CFLAGS_LIBBSC := -I$(LIBBSC)/platform -I$(LIBSAIS) -fopenmp -DLIBSAIS_OPENMP
 
-.PHONY: all max neif clean test test-legacy test-wrs6 test-wordlabel-cross
+.PHONY: all release neif clean test test-legacy test-wrs6 test-wordlabel-cross
 
 all: $(BIN)
 
@@ -66,22 +65,21 @@ release: $(BIN)
 	strip -s $(BUILD)/compressonium.release
 	@if command -v upx >/dev/null 2>&1; then upx --best -q $(BUILD)/compressonium.release >/dev/null; else echo "upx not found; leaving $@ uncompressed"; fi
 
-max: $(MAXBIN)
-
 neif: $(NEIFBIN) $(PACK_DISPATCH)
 
-NEIF_FLAGS := -O2 -march=native -ffp-contract=off -fno-exceptions -fno-rtti -fno-math-errno -fno-builtin -std=c++17 -w -I src -I src/third_party/cmixneif -I src/third_party/cmixneif/readalike_prepr -I src/third_party/cmixneif/preprocess
+NEIF_FLAGS := -O2 -march=native -ffp-contract=off -fno-exceptions -fno-rtti -fno-math-errno -fno-builtin -std=c++17 -w -MMD -MP -I src -I src/third_party/cmixneif -I src/third_party/cmixneif/readalike_prepr -I src/third_party/cmixneif/preprocess
 
 $(RAWBIN): src/compressonium_neif.cpp src/preproc_transforms.hpp src/mcm084_par.hpp src/mcm_comm.hpp src/wrt_preproc.hpp src/wrt_candc.hpp src/repo_paths.hpp src/third_party/cmixneif/preprocess/dict_derive.cpp src/third_party/cmixneif/detmath.cpp $(SFS_OBJ) $(FX2WRT_OBJS) | $(BUILD)
 	$(NEIF_CXX) $(NEIF_FLAGS) -c src/compressonium_neif.cpp -o $(BUILD)/neif_wrap.o
 	$(NEIF_CXX) $(NEIF_FLAGS) -c src/third_party/cmixneif/preprocess/dict_derive.cpp -o $(BUILD)/neif_dictderive.o
-	$(NEIF_CXX) -O2 -march=native -ffp-contract=off -fno-math-errno -fno-builtin -std=c++17 -w -c src/third_party/cmixneif/detmath.cpp -o $(BUILD)/neif_detmath.o
+	$(NEIF_CXX) -O2 -march=native -ffp-contract=off -fno-math-errno -fno-builtin -std=c++17 -w -MMD -MP -c src/third_party/cmixneif/detmath.cpp -o $(BUILD)/neif_detmath.o
 	$(NEIF_CXX) -o $@ $(BUILD)/neif_wrap.o $(BUILD)/neif_dictderive.o $(BUILD)/neif_detmath.o $(SFS_OBJ) $(FX2WRT_OBJS) -lpthread -lz
 
 $(XZLAUNCH): scripts/asset_pack/xzlaunch.c | $(BUILD)
-	gcc -Os -s -fno-asynchronous-unwind-tables -fno-stack-protector -fno-ident -Wl,--build-id=none -Wl,--gc-sections -o $@ $< -llzma
+	$(CC) -Os -s -fno-asynchronous-unwind-tables -fno-stack-protector -fno-ident -Wl,--build-id=none -Wl,--gc-sections -o $@ $< -llzma
 
 $(HELPER_RAW): $(HELPER) | $(BUILD)
+	@rm -f $@
 	@if command -v upx >/dev/null 2>&1 && upx -t $(HELPER) >/dev/null 2>&1; then upx -d -q -o $@ $(HELPER) >/dev/null; else cp -a $(HELPER) $@; fi
 
 $(NEIFBIN): $(RAWBIN) $(HELPER_RAW) $(XZLAUNCH) scripts/asset_pack/pack_dual.sh | $(BUILD)
@@ -93,10 +91,6 @@ $(PACK_DISPATCH): scripts/asset_pack/mcm-text.dispatch.sh | $(BUILD)
 	@mkdir -p $(BUILD)/mcm084
 	@cp scripts/asset_pack/mcm-text.dispatch.sh $@
 	@chmod +x $@
-
-$(MAXBIN): src/compressonium_max.cpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/mcm084_par.hpp src/repo_paths.hpp | $(BUILD)
-	$(CXX) -O2 -std=c++17 -s src/compressonium_max.cpp -o $@ -lpthread
-	@if command -v upx >/dev/null 2>&1; then upx --best -q $@ >/dev/null; else echo "upx not found; leaving $@ uncompressed"; fi
 
 $(BIN): src/compressonium.cpp src/bwt_codec.hpp src/filters.hpp src/libbsc_backend.hpp src/range_codec.hpp src/lzp_filter.hpp src/dedup_filter.hpp src/word_transform.hpp src/ppmd_codec.hpp src/ctxmix_codec.hpp src/logmix_codec.hpp src/mtf_rle_filter.hpp src/mcm_backend.hpp src/wiki_title_echo.hpp src/wiki_link_echo.hpp src/wiki_word_echo.hpp src/numeric_url_filter.hpp src/census_filter.hpp src/identity_fields_filter.hpp src/wiki_echo_ref.hpp src/mcm084_par.hpp src/repo_paths.hpp src/third_party/census/readalike_prepr/census_transform.h src/third_party/census/readalike_prepr/page_stream.h src/wrt_preproc.hpp src/header_tokenize.hpp src/third_party/fx2wrt/vocab_frozen.h src/third_party/fx2wrt/isbn_check.h src/third_party/fx2wrt/attributes.h $(FX2WRT_OBJS) $(LIBBSC_OBJS) $(MCM_OBJS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS_LIBBSC) -fopenmp src/compressonium.cpp $(FX2WRT_OBJS) $(LIBBSC_OBJS) $(MCM_OBJS) -o $@ -lpthread -fopenmp -lz
@@ -137,6 +131,8 @@ $(BUILD):
 
 clean:
 	rm -rf $(BUILD)
+
+-include $(wildcard $(BUILD)/*.d)
 
 $(LEGACYBIN): tests/check_legacy_fixtures.cpp tests/legacy_fixtures.hpp src/mcm_comm.hpp src/mcm084_par.hpp src/wrt_preproc.hpp src/repo_paths.hpp $(FX2WRT_OBJS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -Isrc -I$(FX2WRT) tests/check_legacy_fixtures.cpp $(FX2WRT_OBJS) -o $@ -lpthread -lz

@@ -63,6 +63,7 @@
 #include "mcm084_par.hpp"
 #include "wrt_preproc.hpp"
 #include "header_tokenize.hpp"
+#include "process_util.hpp"
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -130,29 +131,32 @@ static string mcm083_path() {
         "src/third_party/mcm083/mcm-text");
 }
 static bool mcm083_run(const vector<uint8_t> &in, vector<uint8_t> &out, bool decompress) {
-    static atomic_uint64_t seq{0};
-    string base = "/tmp/cmpmcm083_" + to_string((long)getpid()) + "_" + to_string(seq.fetch_add(1));
-    string ip = base + ".in", op = base + ".out";
+    char tmpl[] = "/tmp/cmpmcm083_XXXXXX";
+    char* td = mkdtemp(tmpl);
+    if (!td) return false;
+    const string dir(td);
+    struct Cleanup {
+        string d;
+        ~Cleanup() { std::error_code ec; std::filesystem::remove_all(d, ec); }
+    } cleanup{dir};
+    const string ip = dir + "/in.bin", op = dir + "/out.bin";
     {
         ofstream f(ip, ios::binary);
         if (!f) { cerr << "mcm083: cannot write temp input\n"; return false; }
         f.write(reinterpret_cast<const char*>(in.data()), (streamsize)in.size());
+        if (!f.good()) { cerr << "mcm083: temp input write failed\n"; return false; }
     }
-    string cmd = "\"" + mcm083_path() + "\" ";
-    if (!decompress) cmd += "-x11 ";
-    else cmd += "d ";
-    cmd += "\"" + ip + "\" \"" + op + "\" >/dev/null 2>&1";
-    int rc = system(cmd.c_str());
+    vector<string> args;
+    if (!decompress) args = {"-x11", ip, op};
+    else args = {"d", ip, op};
+    const int rc = process_util::run(mcm083_path(), args, dir, {}, {}, true);
     if (rc != 0) {
         cerr << "mcm083: helper failed rc=" << rc << "\n";
-        ::unlink(ip.c_str()); ::unlink(op.c_str());
         return false;
     }
     ifstream f(op, ios::binary);
-    if (!f) { ::unlink(ip.c_str()); ::unlink(op.c_str()); return false; }
+    if (!f) return false;
     out.assign((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
-    f.close();
-    ::unlink(ip.c_str()); ::unlink(op.c_str());
     return true;
 }
 
@@ -288,10 +292,11 @@ static bool decode(const vector<uint8_t>& in, vector<uint8_t>& out) {
             acc = acc * 10 + dig;
             p++;
         }
-        long long delta = (long long)acc;
-        if (neg) delta = -delta;
         if (p + 5 > txpos || memcmp(d + p, "</id>", 5) != 0) return false;
-        long long v = prev + delta;
+        if (acc > (unsigned long long)LLONG_MAX) return false;
+        const long long delta = neg ? -(long long)acc : (long long)acc;
+        long long v = 0;
+        if (__builtin_add_overflow(prev, delta, &v) || v < 0) return false;
         prev = v;
         out.insert(out.end(), d + i, d + ds);
         char nb[24];
@@ -314,6 +319,13 @@ static void encode(vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, 
         if (record_filter_like(in)) mode = 3;
         else if (wiki_like(in)) mode = 40;
         else mode = 2;
+    }
+    if (in.empty() && (mode == 11 || mode == 12 || mode == 31 || mode == 33 || mode == 35)) {
+        mode = 0;
+    }
+    if (mode == 10 && in.size() > (size_t)INT32_MAX) {
+        cerr << "mtf/BWT input exceeds 2 GiB position limit\n";
+        exit(1);
     }
     vector<uint8_t> work, payload;
     if (mode == 0 || mode == 1) {
@@ -497,6 +509,9 @@ static void encode(vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, 
     out.insert(out.end(), payload.begin(), payload.end());
 }
 
+static void reserve_output_hint(vector<uint8_t>& out, uint64_t orig) {
+    if (orig <= (uint64_t)(1ull << 32)) out.reserve((size_t)orig);
+}
 static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
     if (in.size() < 13 || memcmp(in.data(), "CMP3", 4) != 0) {
         cerr << "bad magic\n";
@@ -545,6 +560,7 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
         vector<uint8_t> trans, U;
         rc_decode_stream(rcs, trans);
         mtf_rle_filter::decode(trans, U);
+        if (orig > (uint64_t)INT32_MAX) { cerr << "mtf size too large\n"; exit(1); }
         const size_t n = (size_t)orig;
         if (U.size() != n) { cerr << "mtf size mismatch\n"; exit(1); }
         int32_t freq[256] = {0};
@@ -577,7 +593,7 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
         vector<uint8_t>().swap(wordw);
         wiki_title_echo::decode(dt, idt);
         vector<uint8_t>().swap(dt);
-        out.reserve((size_t)orig);
+        reserve_output_hint(out, orig);
         if (!pageid_delta::decode(idt, out)) { cerr << "page-id decode failed\n"; exit(1); }
         vector<uint8_t>().swap(idt);
     } else if (mode == 37) {
@@ -590,7 +606,7 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
         vector<uint8_t>().swap(numw);
         wiki_title_echo::decode(dt, idt);
         vector<uint8_t>().swap(dt);
-        out.reserve((size_t)orig);
+        reserve_output_hint(out, orig);
         if (!pageid_delta::decode(idt, out)) { cerr << "page-id decode failed\n"; exit(1); }
         vector<uint8_t>().swap(idt);
     } else if (mode == 36) {
@@ -601,7 +617,7 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
         vector<uint8_t>().swap(work);
         wiki_title_echo::decode(dt, idt);
         vector<uint8_t>().swap(dt);
-        out.reserve((size_t)orig);
+        reserve_output_hint(out, orig);
         if (!pageid_delta::decode(idt, out)) { cerr << "page-id decode failed\n"; exit(1); }
         vector<uint8_t>().swap(idt);
     } else if (mode >= 13 && mode <= 15) {

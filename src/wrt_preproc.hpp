@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include "repo_paths.hpp"
 #include "mcm084_par.hpp"
+#include "process_util.hpp"
 #include "third_party/fx2wrt/preprocessor.h"
 #include "third_party/fx2wrt/dictionary.h"
 #include <zlib.h>
@@ -81,10 +82,10 @@ static inline string wrt_materialize_raw_dict() {
             bf.write(reinterpret_cast<const char*>(comp.data() + 8), (streamsize)(comp.size() - 8));
             if (!bf) { ::unlink(bodypath.c_str()); ::unlink(outpath.c_str()); cerr << "fx2 mcm body write failed\n"; exit(1); }
         }
-        string helper = mcm084p::path();
-        string cmd = "GLIBC_TUNABLES=glibc.malloc.hugetlb=1 \"" + helper + "\" bodydec_qz - - 0 \"" +
-                     bodypath + "\" \"" + outpath + "\" " + to_string(raw_len) + " >/dev/null 2>&1";
-        int rc = system(cmd.c_str());
+        const string helper = mcm084p::path();
+        const int rc = process_util::run(helper,
+            {"bodydec_qz", "-", "-", "0", bodypath, outpath, to_string(raw_len)},
+            {}, {}, {{"GLIBC_TUNABLES", "glibc.malloc.hugetlb=1"}}, true);
         ::unlink(bodypath.c_str());
         if (rc != 0) { ::unlink(outpath.c_str()); cerr << "fx2 mcm dictionary decode failed rc=" << rc << "\n"; exit(1); }
     }
@@ -159,10 +160,15 @@ static inline void wrt_encode(const vector<uint8_t>& in, vector<uint8_t>& out) {
     FILE* fin = tmpfile();
     FILE* fout = tmpfile();
     if (!fin || !fout) { cerr << "wrt tmpfile failed\n"; exit(1); }
-    if (!in.empty()) fwrite(in.data(), 1, in.size(), fin);
+    if (!in.empty() && fwrite(in.data(), 1, in.size(), fin) != in.size()) {
+        cerr << "wrt input write failed\n"; exit(1);
+    }
     rewind(fin);
     // 5-byte storage header expected by preprocessor::Decode (skipped on restore)
-    fputc(0x80, fout); fputc(0, fout); fputc(0, fout); fputc(0, fout); fputc(0, fout);
+    if (fputc(0x80, fout) == EOF || fputc(0, fout) == EOF || fputc(0, fout) == EOF ||
+        fputc(0, fout) == EOF || fputc(0, fout) == EOF) {
+        cerr << "wrt header write failed\n"; exit(1);
+    }
     FILE* dict = wrt_open_dict();
     preprocessor::Encode(fin, fout, (unsigned long long)in.size(), dict);
     fclose(dict);
@@ -174,10 +180,12 @@ static inline void wrt_decode(const vector<uint8_t>& in, vector<uint8_t>& out) {
     FILE* fin = tmpfile();
     FILE* fout = tmpfile();
     if (!fin || !fout) { cerr << "wrt tmpfile failed\n"; exit(1); }
-    if (!in.empty()) fwrite(in.data(), 1, in.size(), fin);
-    fflush(fin);
+    if (!in.empty() && fwrite(in.data(), 1, in.size(), fin) != in.size()) {
+        cerr << "wrt input write failed\n"; exit(1);
+    }
+    if (fflush(fin) != 0) { cerr << "wrt input flush failed\n"; exit(1); }
     if (in.size() < 5) { cerr << "wrt stream too short\n"; exit(1); }
-    fseek(fin, 5, SEEK_SET);
+    if (fseek(fin, 5, SEEK_SET) != 0) { cerr << "wrt input seek failed\n"; exit(1); }
     FILE* dict = wrt_open_dict();
     preprocessor::Decode(fin, fout, dict);
     fclose(dict);

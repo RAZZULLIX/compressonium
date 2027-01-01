@@ -66,18 +66,7 @@ static inline uint32_t hash_ctx(const uint8_t *p) {
     return x & (HASH_SIZE - 1);
 }
 
-static vector<uint8_t> read_all(const string &path) {
-    ifstream f(path, ios::binary);
-    if (!f) { cerr << "cannot open " << path << "\n"; exit(1); }
-    return vector<uint8_t>((istreambuf_iterator<char>(f)),
-                           istreambuf_iterator<char>());
-}
 
-static void write_all(const string &path, const vector<uint8_t> &v) {
-    ofstream f(path, ios::binary);
-    if (!f) { cerr << "cannot write " << path << "\n"; exit(1); }
-    f.write(reinterpret_cast<const char*>(v.data()), (streamsize)v.size());
-}
 
 static inline void put_varint(vector<uint8_t> &o, uint32_t v) {
     while (v >= 128) {
@@ -201,7 +190,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                 len = (size_t)MIN_MATCH + 2 + (size_t)idx;
             }
 
-            if (pred < 0 || (size_t)pred >= pos || len > ((size_t)1 << 32)) exit(1);
+            if (pred < 0 || (size_t)pred >= pos || len > (size_t)MAX_MATCH) exit(1);
 
             size_t start = pos;
             for (size_t k = 0; k < len; ++k) {

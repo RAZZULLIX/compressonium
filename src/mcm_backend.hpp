@@ -33,7 +33,11 @@ static void mcm_codec(const vector<uint8_t> &in, vector<uint8_t> &out, bool deco
     char tmpl[] = "/tmp/cmpmcmXXXXXX";
     char *dirp = mkdtemp(tmpl);
     if (!dirp) { cerr << "mcm: mkdtemp failed\n"; exit(1); }
-    string dir(dirp);
+    const string dir(dirp);
+    struct Cleanup {
+        string d;
+        ~Cleanup() { std::error_code ec; std::filesystem::remove_all(d, ec); }
+    } cleanup{dir};
     char oldcwd[PATH_MAX];
     if (!getcwd(oldcwd, sizeof(oldcwd))) { cerr << "mcm: getcwd failed\n"; exit(1); }
 
@@ -46,11 +50,9 @@ static void mcm_codec(const vector<uint8_t> &in, vector<uint8_t> &out, bool deco
     else args_s = {string("compressonium"), string("d"), string("archive.mcm"), string("unused")};
     vector<char*> args;
     for (auto &s : args_s) args.push_back(s.data());
-    int rc = mcm_main((int)args.size(), args.data());
+    const int rc = mcm_main((int)args.size(), args.data());
     if (chdir(oldcwd) != 0) { cerr << "mcm: restore cwd failed\n"; exit(1); }
     if (rc != 0) { cerr << "mcm: backend failed rc=" << rc << "\n"; exit(1); }
     if (!decompress) out = mcm_read_file(dir + "/archive.mcm");
     else out = mcm_read_file(dir + "/data.bin");
-    error_code ec;
-    filesystem::remove_all(dir, ec);
 }

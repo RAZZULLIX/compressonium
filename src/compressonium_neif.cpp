@@ -14,6 +14,7 @@ using namespace std;
 #include "mcm084_par.hpp"
 #include "mcm_comm.hpp"
 #include "wrt_preproc.hpp"
+#include "process_util.hpp"
 #include "readalike_prepr/misc.h"
 #include "readalike_prepr/phda9_preprocess.h"
 #include "readalike_prepr/censblock_seite.h"
@@ -28,11 +29,21 @@ static bool copy_isbn_unpack(const char* inpath, const char* outpath) {
     return true;
 }
 static bool copy_file(const char* a, const char* b) {
-    FILE* in = fopen(a, "rb"); FILE* out = fopen(b, "wb");
-    if (!in || !out) return false;
-    char buf[1<<20]; size_t n;
-    while ((n = fread(buf, 1, sizeof buf, in)) > 0) if (fwrite(buf, 1, n, out) != n) return false;
-    fclose(in); fclose(out); return true;
+    FILE* in = fopen(a, "rb");
+    if (!in) return false;
+    FILE* out = fopen(b, "wb");
+    if (!out) { fclose(in); return false; }
+    char buf[1 << 20];
+    bool ok = true;
+    for (;;) {
+        const size_t n = fread(buf, 1, sizeof buf, in);
+        if (n == 0) { if (ferror(in)) ok = false; break; }
+        if (fwrite(buf, 1, n, out) != n) { ok = false; break; }
+    }
+    if (fclose(out) != 0) ok = false;
+    fclose(in);
+    if (!ok) ::unlink(b);
+    return ok;
 }
 static bool post_process(const char* ready, const char* side, const char* out) {
     if (!copy_isbn_unpack(ready, ".input_decomp")) return false;
@@ -42,6 +53,34 @@ static bool post_process(const char* ready, const char* side, const char* out) {
     if (!census_block::Setze(".main_decomp_restored", ".censblock", comment_form::DekodiereCb)) return false;
     sort();
     if (!census_file_chained(".intro_decomp", ".main_decomp_restored_sorted", ".coda_decomp", out)) return false;
+    return true;
+}
+struct TempDir {
+    string path;
+    ~TempDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+};
+static bool parse_ll_range(const string& s, long long lo, long long hi, long long& out) {
+    if (s.empty()) return false;
+    errno = 0;
+    char* end = nullptr;
+    const long long v = strtoll(s.c_str(), &end, 10);
+    if (errno || end == s.c_str() || *end != '\0' || v < lo || v > hi) return false;
+    out = v;
+    return true;
+}
+static bool parse_u64_strict(const string& s, uint64_t& out) {
+    if (s.empty()) return false;
+    for (char c : s) if (c < '0' || c > '9') return false;
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long v = strtoull(s.c_str(), &end, 10);
+    if (errno || end == s.c_str() || *end != '\0') return false;
+    out = (uint64_t)v;
     return true;
 }
 static inline void put_u64(vector<uint8_t>& o, uint64_t v) { for (int i=0;i<8;++i) o.push_back((uint8_t)(v>>(8*i))); }
@@ -85,11 +124,11 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
     char* td = mkdtemp(tmpl);
     if (!td) return false;
     string dir(td);
-    char cwd[PATH_MAX]; if (!getcwd(cwd, sizeof cwd)) return false;
+    TempDir tmp_guard{dir};
     if (!copy_file((pre + "/.dict").c_str(), (dir + "/.dict").c_str())) return false;
     if (!copy_file((pre + "/.new_article_order").c_str(), (dir + "/.new_article_order").c_str())) return false;
-    string cmd = "cd \"" + dir + "\" && NEIF_STOP_READY=1 \"" + pre + "/cmix_stream\" -e \"" + input + "\" out >/dev/null 2>&1";
-    int rc = system(cmd.c_str());
+    const int rc = process_util::run(pre + "/cmix_stream", {"-e", input, "out"}, dir, {},
+                                     {{"NEIF_STOP_READY", "1"}}, true);
     if (rc != 0) { cerr << "cmix_stream preprocessor failed rc=" << rc << "\n"; return false; }
     vector<uint8_t> ready, side1, side2;
     if (!read_file((dir + "/.ready4cmix").c_str(), ready)) return false;
@@ -102,12 +141,10 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
     vector<uint8_t> ready_t, side_t;
     if (!preproc_tf::wave7_ready_encode(ready, ready_t, false, false)) {
         cerr << "wave7 ready transform failed\n";
-        system(("rm -rf \"" + dir + "\"").c_str());
         return false;
     }
     if (!preproc_tf::wave2_side_encode(side, side_t)) {
         cerr << "wave2 side transform failed\n";
-        system(("rm -rf \"" + dir + "\"").c_str());
         return false;
     }
     vector<uint8_t> comb;
@@ -139,7 +176,6 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
         }
         if (!wrt_ok) {
             cerr << "WRT compression failed (split count=" << splits << ")\n";
-            system(("rm -rf \"" + dir + "\"").c_str());
             return false;
         }
     } else {
@@ -149,7 +185,6 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
                 comm_done = true;
             } else {
                 cerr << "CMS5 communicating split encode failed\n";
-                system(("rm -rf \"" + dir + "\"").c_str());
                 return false;
             }
         }
@@ -159,7 +194,6 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
             } else {
                 cerr << "communicating split encode failed (split count=" << splits
                      << "); refusing silent fallback to classic chunks\n";
-                system(("rm -rf \"" + dir + "\"").c_str());
                 return false;
             }
         }
@@ -173,9 +207,7 @@ static bool encode_neif(const string& input, const string& output, uint32_t spli
     arc.insert(arc.end(), {'N','E','I','9'});
     put_u64(arc, side_len);
     arc.insert(arc.end(), payload.begin(), payload.end());
-    bool ok = write_file(output.c_str(), arc);
-    system(("rm -rf \"" + dir + "\"").c_str());
-    return ok;
+    return write_file(output.c_str(), arc);
 }
 static bool decode_neif(const string& input, const string& output) {
     vector<uint8_t> arc;
@@ -253,98 +285,17 @@ static bool decode_neif(const string& input, const string& output) {
     char* td = mkdtemp(tmpl);
     if (!td) return false;
     string dir(td);
+    TempDir tmp_guard{dir};
     char cwd[PATH_MAX]; if (!getcwd(cwd, sizeof cwd)) return false;
     string out_abs = abs_path(output);
     if (!write_file((dir + "/ready.bin").c_str(), ready)) return false;
     if (!write_file((dir + "/side.bin").c_str(), side)) return false;
     if (chdir(dir.c_str()) != 0) return false;
-    bool ok = post_process("ready.bin", "side.bin", out_abs.c_str());
+    const bool ok = post_process("ready.bin", "side.bin", out_abs.c_str());
     if (chdir(cwd) != 0) return false;
-    system(("rm -rf \"" + dir + "\"").c_str());
     return ok;
 }
 
-static bool encode_comb_proto(const string& input, const string& output, uint64_t side_len, uint32_t splits) {
-    vector<uint8_t> comb;
-    if (!read_file(input.c_str(), comb)) return false;
-    if (side_len > comb.size()) return false;
-    size_t ready_len = comb.size() - (size_t)side_len;
-    vector<uint8_t> ready(comb.begin(), comb.begin() + ready_len);
-    vector<uint8_t> side(comb.begin() + ready_len, comb.end());
-    vector<uint8_t> ready_t, side_t;
-    if (!preproc_tf::wave7_ready_encode(ready, ready_t, false, false)) return false;
-    if (!preproc_tf::wave2_side_encode(side, side_t)) return false;
-    vector<uint8_t> tcomb;
-    tcomb.reserve(ready_t.size() + side_t.size());
-    tcomb.insert(tcomb.end(), ready_t.begin(), ready_t.end());
-    tcomb.insert(tcomb.end(), side_t.begin(), side_t.end());
-    vector<uint8_t> payload;
-    if (!mcm084p::encode_parallel(tcomb, payload, splits)) return false;
-    vector<uint8_t> arc;
-    arc.reserve(12 + payload.size());
-    arc.insert(arc.end(), {'N', 'E', 'I', '9'});
-    put_u64(arc, (uint64_t)side_t.size());
-    arc.insert(arc.end(), payload.begin(), payload.end());
-    return write_file(output.c_str(), arc);
-}
-static bool decode_comb_proto(const string& input, const string& output) {
-    vector<uint8_t> arc;
-    if (!read_file(input.c_str(), arc)) return false;
-    if (arc.size() < 12) return false;
-    string magic((char*)arc.data(), 4);
-    bool nei9 = magic == "NEI9";
-    bool wave7 = magic == "NEI8";
-    bool wave6 = magic == "NEI7";
-    bool wave5 = magic == "NEI6";
-    bool wave4 = magic == "NEI5";
-    bool wave3 = magic == "NEI4";
-    bool wave2 = magic == "NEI3";
-    bool transformed = nei9 || wave7 || wave6 || wave5 || wave4 || wave3 || wave2 || magic == "NEI2";
-    if (!transformed && magic != "NEIF") return false;
-    size_t p = 4; uint64_t side_len = 0;
-    if (!get_u64(arc, p, side_len)) return false;
-    vector<uint8_t> payload(arc.begin() + p, arc.end());
-    vector<uint8_t> comb;
-    if (!mcm084p::decode_parallel(payload, comb)) return false;
-    if (!transformed) return write_file(output.c_str(), comb);
-    if (side_len > comb.size()) return false;
-    size_t ready_len = comb.size() - (size_t)side_len;
-    vector<uint8_t> ready_t(comb.begin(), comb.begin() + ready_len);
-    vector<uint8_t> side_t(comb.begin() + ready_len, comb.end());
-    vector<uint8_t> ready, side;
-    bool ok_inv = true;
-    if (nei9) {
-        ok_inv = preproc_tf::wave7_ready_decode(ready_t, ready, false, false) &&
-                 preproc_tf::wave2_side_decode(side_t, side);
-    } else if (wave7) {
-        ok_inv = preproc_tf::wave7_ready_decode(ready_t, ready) &&
-                 preproc_tf::wave2_side_decode(side_t, side);
-    } else if (wave6) {
-        ok_inv = preproc_tf::wave6_ready_decode(ready_t, ready) &&
-                 preproc_tf::wave2_side_decode(side_t, side);
-    } else if (wave5) {
-        ok_inv = preproc_tf::wave5_ready_decode(ready_t, ready) &&
-                 preproc_tf::wave2_side_decode(side_t, side);
-    } else if (wave4) {
-        ok_inv = preproc_tf::wave4_ready_decode(ready_t, ready) &&
-                 preproc_tf::wave2_side_decode(side_t, side);
-    } else if (wave3) {
-        ok_inv = preproc_tf::wave3_ready_decode(ready_t, ready) &&
-                 preproc_tf::wave2_side_decode(side_t, side);
-    } else if (wave2) {
-        ok_inv = preproc_tf::wave2_ready_decode(ready_t, ready) &&
-                 preproc_tf::wave2_side_decode(side_t, side);
-    } else {
-        preproc_tf::titledup_decode(ready_t, ready);
-        preproc_tf::rle_side_decode(side_t, side);
-    }
-    if (!ok_inv) return false;
-    vector<uint8_t> out;
-    out.reserve(ready.size() + side.size());
-    out.insert(out.end(), ready.begin(), ready.end());
-    out.insert(out.end(), side.begin(), side.end());
-    return write_file(output.c_str(), out);
-}
 int main(int argc, char** argv) {
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         cout << "usage: compressonium.neif c [options] in out | d in out\n"
@@ -360,8 +311,7 @@ int main(int argc, char** argv) {
              << "  --candc | --no-candc  reversible candC transform toggle\n"
              << "  --legacy-wrs3         emit legacy WRS3 format\n"
              << "  --profile 5|6 with --splits N requires --wrt (CWR3)\n"
-             << "  env: COMPRESSONIUM_SPLITS, COMPRESSONIUM_ORDER1_OFF, COMPRESSONIUM_ROLE, COMPRESSONIUM_CANDC, COMPRESSONIUM_WRT\n"
-             << "  subcommands: comb-c <side_len> <combined_in> <archive_out> | comb-d <archive_in> <combined_out>\n";
+             << "  env: COMPRESSONIUM_SPLITS, COMPRESSONIUM_ORDER1_OFF, COMPRESSONIUM_ROLE, COMPRESSONIUM_CANDC, COMPRESSONIUM_WRT\n";
         return 0;
     }
     vector<string> pos;
@@ -398,8 +348,11 @@ int main(int argc, char** argv) {
     bool profile_cli = false;
     bool legacy_cli = false;
     bool legacy_wrs3 = false;
+    bool end_opts = false;
     for (int i = 1; i < argc; ++i) {
         string a = argv[i];
+        if (end_opts) { pos.push_back(a); continue; }
+        if (a == "--") { end_opts = true; continue; }
         if (a == "--splits" || a == "-splits") {
             if (i + 1 >= argc) { cerr << "missing value for --splits\n"; return 2; }
             uint32_t v = 0;
@@ -419,18 +372,16 @@ int main(int argc, char** argv) {
             splits_cli = true;
         } else if (a == "--primer-mb" || a == "-primer-mb") {
             if (i + 1 >= argc) { cerr << "missing value for --primer-mb\n"; return 2; }
-            char* end = nullptr;
-            long long v = strtoll(argv[++i], &end, 10);
-            if (!end || *end || v < 0 || v > 100000) {
+            long long v = 0;
+            if (!parse_ll_range(argv[++i], 0, 100000, v)) {
                 cerr << "invalid --primer-mb (expected 0..100000)\n";
                 return 2;
             }
             primer_mb = (int64_t)v;
             primer_cli = true;
         } else if (a.rfind("--primer-mb=", 0) == 0) {
-            char* end = nullptr;
-            long long v = strtoll(a.substr(12).c_str(), &end, 10);
-            if (!end || *end || v < 0 || v > 100000) {
+            long long v = 0;
+            if (!parse_ll_range(a.substr(12), 0, 100000, v)) {
                 cerr << "invalid --primer-mb (expected 0..100000)\n";
                 return 2;
             }
@@ -462,18 +413,16 @@ int main(int argc, char** argv) {
             candc_cli = true;
         } else if (a == "--profile") {
             if (i + 1 >= argc) { cerr << "missing value for --profile\n"; return 2; }
-            char* end = nullptr;
-            long v = strtol(argv[++i], &end, 10);
-            if (!end || *end || v < 0 || v > 8) {
+            long long v = 0;
+            if (!parse_ll_range(argv[++i], 0, 8, v)) {
                 cerr << "invalid --profile (expected 0..8)\n";
                 return 2;
             }
             profile_id = (int)v;
             profile_cli = true;
         } else if (a.rfind("--profile=", 0) == 0) {
-            char* end = nullptr;
-            long v = strtol(a.substr(10).c_str(), &end, 10);
-            if (!end || *end || v < 0 || v > 8) {
+            long long v = 0;
+            if (!parse_ll_range(a.substr(10), 0, 8, v)) {
                 cerr << "invalid --profile (expected 0..8)\n";
                 return 2;
             }
@@ -482,6 +431,9 @@ int main(int argc, char** argv) {
         } else if (a == "--legacy-wrs3") {
             legacy_wrs3 = true;
             legacy_cli = true;
+        } else if (!a.empty() && a[0] == '-' && a.size() > 1) {
+            cerr << "unknown option: " << a << "\n";
+            return 2;
         } else {
             pos.push_back(a);
         }
@@ -516,23 +468,6 @@ int main(int argc, char** argv) {
                                    (profile_id == 5 || profile_id == 6));
     if (splits != 1 && any_profile_cli && !split_wl_profile) {
         cerr << "profile/profile flags require --splits 1, except --profile 5|6 with --splits N --wrt (WRS6 word-label split)\n";
-        return 2;
-    }
-    if (!pos.empty() && (pos[0] == "comb-c" || pos[0] == "comb-d")) {
-        if (any_profile_cli) {
-            cerr << "--profile/--role/--candc/--order1-off/--legacy-wrs3 apply only to WRT wrapper encodes\n";
-            return 2;
-        }
-        if (pos[0] == "comb-c" && pos.size() == 4) {
-            char* end = nullptr;
-            unsigned long long sl = strtoull(pos[1].c_str(), &end, 10);
-            if (!end || *end) { cerr << "invalid side_len\n"; return 2; }
-            return encode_comb_proto(abs_path(pos[2]), pos[3], (uint64_t)sl, splits) ? 0 : 1;
-        }
-        if (pos[0] == "comb-d" && pos.size() == 3) {
-            return decode_comb_proto(abs_path(pos[1]), pos[2]) ? 0 : 1;
-        }
-        cerr << "usage: compressonium.neif comb-c <side_len> <combined_in> <archive_out> | comb-d <archive_in> <combined_out>\n";
         return 2;
     }
     if (pos.size() != 3) {

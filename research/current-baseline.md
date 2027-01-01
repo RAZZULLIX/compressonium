@@ -114,13 +114,13 @@ above and `experiment-log.tsv`.
 
 ## Program sizes (decompressor-side assets)
 
-- Packed max wrapper + embedded helper: `build/compressonium.neif` - **986,608 B** (xz+BCJ dual payload; profiles up to 8; wrapper 659,080 B stripped payload + helper 2,500,944 B payload)
-- Packed helper dispatch script: `build/mcm084/mcm-text` - **203 B** (invokes the embedded helper payload)
-- Development MCM helper binary: `src/third_party/mcm084/mcm-text` - **917,992 B** (retained for source builds/tests and used as packer input; not required by the packed runtime wrapper)
+- Packed max wrapper + embedded helper: `build/compressonium.neif` - **988,432 B** (xz+BCJ dual payload; profiles up to 8; wrapper 671,480 B stripped payload + helper 2,501,680 B payload)
+- Packed helper dispatch script: `build/mcm084/mcm-text` - **352 B** (invokes the embedded helper payload)
+- Development MCM helper binary: `src/third_party/mcm084/mcm-text` - **918,352 B** (retained for source builds/tests and used as packer input; not required by the packed runtime wrapper)
 - WRT dictionary asset: `src/third_party/fx2wrt/english.dic.mcm` — **163,880 B**
-- Fast binary: `build/compressonium` — **1,926,696 B** (built-in `--splits N` fast chunking; CMP4 container for N>1)
+- Fast binary: `build/compressonium` — **1,940,928 B** (built-in `--splits N` fast chunking; CMP4 container for N>1)
 
-Accounting: current shipped max runtime assets = 1,150,691 B (packed wrapper 986,608 + dispatch 203 + dictionary 163,880). Best profile 8 archive+assets = **124,238,095 B** vs profile 7 archive+assets 124,441,263 B = **-203,168 B**. Relative to profile 7: archive -167,728 B and runtime assets -35,440 B. Relative to the previous profile-8 build: packed wrapper -25,032 B (Clang PGO profile, LLD ICF, reduced unwind tables, and WordLabel L1 prefetch alongside the earlier LTO/cached-slot/profile-8 specialization). Profile 7 remains available and decodable. Profile 5 archive+current-runtime-assets total = 124,767,270 B. Profile 6 WRT split archive+assets totals with current runtime assets: N=4 + primer224 125,375,577 B, N=4 125,683,343 B, N=8 125,886,404 B, N=2 126,001,054 B.
+Accounting: current shipped max runtime assets = 1,152,664 B (packed wrapper 988,432 + dispatch 352 + dictionary 163,880). Best profile 8 archive+assets = **124,240,068 B** vs profile 7 archive+assets 124,441,263 B = **-201,195 B**. Relative to profile 7: archive -167,728 B and runtime assets -33,467 B. Relative to the prior profile-8 build: packed wrapper +1,824 B (archive path-validation hardening, safe subprocess execution, dispatch path fix, and helper rebuild). Profile 7 remains available and decodable. Profile 5 archive+current-runtime-assets total = 124,769,243 B. Profile 6 WRT split archive+assets totals with current runtime assets: N=4 + primer224 125,377,550 B, N=4 125,685,316 B, N=8 125,888,377 B, N=2 126,003,027 B.
 
 For profile 5/6/7/8 rows, RAM values in the table are `/usr/bin/time` observed
 wrapper/helper maxrss converted to GB (KB/1e6, same convention as the table);

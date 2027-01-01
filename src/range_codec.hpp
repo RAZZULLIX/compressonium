@@ -32,7 +32,7 @@ static void rc_decode_stream(const vector<uint8_t> &in, vector<uint8_t> &out) {
     if (in.size() < 8) { cerr << "truncated range-coded stream\n"; exit(1); }
     size_t p = 0;
     uint64_t n = get_u64(in, p);
-    if (n > (uint64_t)1 << 34) { cerr << "range stream too large\n"; exit(1); }
+    if (n > (uint64_t)1 << 32) { cerr << "range stream too large\n"; exit(1); }
     RangeDecoder rc(in, p);
     FenwickModel model;
     out.resize((size_t)n);

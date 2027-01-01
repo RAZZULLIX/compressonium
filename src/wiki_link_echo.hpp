@@ -179,10 +179,10 @@ static inline bool read_varint(const vector<uint8_t> &in, size_t &pos, size_t &v
     v = 0; int shift = 0;
     while (pos < in.size()) {
         uint8_t b = in[pos++];
+        if (shift >= 64 || (shift == 63 && (b & 0x7F) > 1)) return false;
         v |= (size_t)(b & 0x7F) << shift;
         if (b < 0x80) return true;
         shift += 7;
-        if (shift > 63) return false;
     }
     return false;
 }
@@ -516,7 +516,7 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
                             size_t tpos, klen;
                             if (!read_varint(in, pos, tpos)) break;
                             if (!read_varint(in, pos, klen)) break;
-                            if (tpos + klen > target.size() || klen == 0) break;
+                            if (tpos > target.size() || klen == 0 || klen > target.size() - tpos) break;
                             size_t endpos = 0;
                             if (read_suffix(pos, endpos)) {
                                 emit_open();
@@ -961,7 +961,7 @@ static void decode_norm(const vector<uint8_t> &in, vector<uint8_t> &out) {
                             size_t pos = m + 2, tpos, klen;
                             if (!read_varint(in, pos, tpos)) break;
                             if (!read_varint(in, pos, klen)) break;
-                            if (tpos + klen > Tlen || klen == 0) break;
+                            if (tpos > Tlen || klen == 0 || klen > Tlen - tpos) break;
                             size_t endpos = 0;
                             if (read_suffix(pos, endpos)) {
                                 emit_begin();

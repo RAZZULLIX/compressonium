@@ -101,18 +101,20 @@ static void bsc_decode_span(const uint8_t *data, size_t len, vector<uint8_t> &ou
     if (len < 12) { cerr << "truncated libbsc stream\n"; exit(1); }
     size_t p = 0;
     uint32_t block = lb_get_u32p(data, len, p);
-    if (block == 0) { cerr << "invalid libbsc block size\n"; exit(1); }
+    if (block == 0 || block > CMP_BSC_BLOCK) { cerr << "invalid libbsc block size\n"; exit(1); }
     uint64_t orig = lb_get_u64p(data, len, p);
-    out.resize((size_t)orig);
+    if (orig > (1ull << 34)) { cerr << "libbsc output too large\n"; exit(1); }
+    out.clear();
     size_t pos = 0;
     while (pos < (size_t)orig) {
         if (p >= len) { cerr << "truncated libbsc block\n"; exit(1); }
         uint8_t stored = data[p++];
         uint32_t clen = lb_get_u32p(data, len, p);
-        if (p + clen > len) { cerr << "truncated libbsc block payload\n"; exit(1); }
+        if (clen > len - p) { cerr << "truncated libbsc block payload\n"; exit(1); }
         size_t want = (size_t)min((uint64_t)block, (uint64_t)orig - (uint64_t)pos);
         if (stored == 1) {
             if (clen != want) { cerr << "bad stored block size\n"; exit(1); }
+            out.resize(pos + want);
             memcpy(out.data() + pos, data + p, clen);
         } else if (stored == 0) {
             int bsz = 0, dsz = 0;
@@ -121,6 +123,7 @@ static void bsc_decode_span(const uint8_t *data, size_t len, vector<uint8_t> &ou
                 cerr << "bad libbsc block info\n";
                 exit(1);
             }
+            out.resize(pos + want);
             int drc = bsc_decompress(data + p, (int)clen, out.data() + pos, (int)want, lb_features);
             if (drc != LIBBSC_NO_ERROR) { cerr << "libbsc decompress failed: " << drc << "\n"; exit(1); }
         } else {
@@ -131,8 +134,5 @@ static void bsc_decode_span(const uint8_t *data, size_t len, vector<uint8_t> &ou
         pos += want;
     }
     if (p != len) { cerr << "trailing bytes in libbsc stream\n"; exit(1); }
-}
-
-static void bsc_decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
-    bsc_decode_span(in.data(), in.size(), out);
+    if (out.size() != (size_t)orig) { cerr << "bad libbsc output size\n"; exit(1); }
 }

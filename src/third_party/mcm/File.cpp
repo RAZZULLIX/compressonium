@@ -38,6 +38,12 @@ void FileList::read(Stream* stream) {
       at(i).name_ = at(i - 1).name_.substr(0, lens[i]) + at(i).name_;
     }
   }
+    for (const auto& f : *this) {
+        if (!FileInfo::IsSafeRelativePath(f.name_)) {
+            std::cerr << "Error: unsafe archive path: " << f.name_ << std::endl;
+            std::exit(1);
+        }
+    }
   // Encode attributes.
   for (auto& f : *this) {
     f.attributes_ = stream->get();

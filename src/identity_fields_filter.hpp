@@ -90,16 +90,21 @@ static inline bool seconds_of(const string &t, long long *out) {
     *out = (days - epoch) * 86400LL + hh * 3600LL + mi * 60LL + ss;
     return true;
 }
-static inline string format_seconds(long long secs) {
-    long long t = 946684800LL + secs;
+static inline bool format_seconds(long long secs, string& out) {
+    long long t = 0;
+    if (__builtin_add_overflow(946684800LL, secs, &t)) return false;
     time_t tt = (time_t)t;
+    if ((long long)tt != t) return false;
     struct tm tmv {};
-    gmtime_r(&tt, &tmv);
-    char buf[32];
+    if (!gmtime_r(&tt, &tmv)) return false;
+    const int year = tmv.tm_year + 1900;
+    if (year < 1 || year > 9999) return false;
+    char buf[64];
     snprintf(buf, sizeof buf, "%04d-%02d-%02dT%02d:%02d:%02dZ",
-             tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+             year, tmv.tm_mon + 1, tmv.tm_mday,
              tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
-    return string(buf);
+    out = string(buf);
+    return true;
 }
 struct Times {
     vector<long long> ordered;
@@ -113,11 +118,14 @@ struct Times {
         if (pos == ordered.size()) { *out = ts.at(ordered[ordered.size() - 1]); return true; }
         long long l = ordered[pos - 1], r = ordered[pos];
         long long tl = ts.at(l), tr = ts.at(r);
-        long long num = (revision - l) * (tr - tl);
-        long long den = r - l;
-        long long q = num / den;
+        if (r <= l) return false;
+        __int128 num = (__int128)(revision - l) * (__int128)(tr - tl);
+        __int128 den = (__int128)(r - l);
+        __int128 q = num / den;
         if (num % den != 0 && num < 0) --q;
-        *out = tl + q;
+        __int128 val = (__int128)tl + q;
+        if (val < INT64_MIN || val > INT64_MAX) return false;
+        *out = (long long)val;
         return true;
     }
     void remember(long long revision, long long stamp) {
@@ -231,9 +239,13 @@ static inline bool decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
             } else if (starts_with(line, "^t") && have_rev) {
                 long long d = 0;
                 try { d = stoll(line.substr(2)); } catch (...) { return false; }
-                long long estimate;
+                long long estimate = 0;
                 if (!times.prediction(revision, &estimate)) return false;
-                original = xml_node(STAMP, STAMP_END, format_seconds(estimate + d));
+                long long stamp = 0;
+                if (__builtin_add_overflow(estimate, d, &stamp)) return false;
+                string stamp_text;
+                if (!format_seconds(stamp, stamp_text)) return false;
+                original = xml_node(STAMP, STAMP_END, stamp_text);
             } else {
                 return false;
             }

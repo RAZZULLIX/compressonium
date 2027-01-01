@@ -17,22 +17,21 @@ static const uint32_t TSIZE = (1u << 20);
 
 struct ArithmeticEncoder {
     uint32_t x1 = 0, x2 = 0xFFFFFFFFu;
-    uint8_t *out;
-    size_t outpos;
-    size_t outcap;
+    vector<uint8_t> *out = nullptr;
+    inline void put_byte(uint8_t b) { out->push_back(b); }
     inline void encode(int y, uint32_t p) {
         uint32_t xmid = x1 + (uint32_t)(((uint64_t)(x2 - x1) * p) >> 16);
         if (y) x2 = xmid; else x1 = xmid + 1;
         if (((x1 ^ x2) & 0xFF000000u) == 0) {
             do {
-                if (outpos < outcap) out[outpos++] = (uint8_t)(x2 >> 24);
+                put_byte((uint8_t)(x2 >> 24));
                 x1 <<= 8; x2 = (x2 << 8) | 255u;
             } while (((x1 ^ x2) & 0xFF000000u) == 0);
         }
     }
     void flush() {
         for (int i = 0; i < 4; ++i) {
-            if (outpos < outcap) out[outpos++] = (uint8_t)(x1 >> 24);
+            put_byte((uint8_t)(x1 >> 24));
             x1 <<= 8;
         }
     }
@@ -225,21 +224,6 @@ struct LogisticMixModel {
     }
 };
 
-static vector<uint8_t> read_all(const string &path) {
-    ifstream f(path, ios::binary);
-    if (!f) { cerr << "cannot open " << path << "\n"; exit(1); }
-    f.seekg(0, ios::end);
-    streamsize sz = f.tellg();
-    f.seekg(0, ios::beg);
-    vector<uint8_t> v((size_t)sz);
-    if (sz > 0) f.read(reinterpret_cast<char*>(v.data()), sz);
-    return v;
-}
-static void write_all(const string &path, const vector<uint8_t> &v) {
-    ofstream f(path, ios::binary);
-    if (!f) { cerr << "cannot write " << path << "\n"; exit(1); }
-    f.write(reinterpret_cast<const char*>(v.data()), (streamsize)v.size());
-}
 static void put_u64(vector<uint8_t> &o, uint64_t v) { for (int i = 0; i < 8; ++i) o.push_back((uint8_t)(v >> (8 * i))); }
 static uint64_t get_u64(const vector<uint8_t> &b, size_t &p) {
     uint64_t v = 0; for (int i = 0; i < 8; ++i) { if (p >= b.size()) exit(1); v |= ((uint64_t)b[p++] << (8 * i)); } return v;
@@ -279,24 +263,21 @@ static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     put_u64(out, (uint64_t)in.size());
     LogisticMixModel model;
     vector<uint8_t> rcbuf;
-    rcbuf.resize(in.size() + 64);
+    rcbuf.reserve(in.size() / 2 + 64);
     ArithmeticEncoder rc;
-    rc.out = rcbuf.data();
-    rc.outpos = 0;
-    rc.outcap = rcbuf.size();
+    rc.out = &rcbuf;
     uint32_t hist = 0;
     for (uint8_t b : in) {
         process_byte_enc(model, rc, hist, b);
     }
     rc.flush();
-    out.insert(out.end(), rcbuf.begin(), rcbuf.begin() + rc.outpos);
+    out.insert(out.end(), rcbuf.begin(), rcbuf.end());
 }
 static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
     init_tables();
     if (in.size() < 12 || memcmp(in.data(), "MIX3", 4) != 0) { cerr << "bad magic\n"; exit(1); }
     size_t p = 4; uint64_t n = get_u64(in, p);
     if (n > (uint64_t)1 << 30) exit(1);
-    out.reserve((size_t)n);
     LogisticMixModel model;
     ArithmeticDecoder rc(in.data(), 12, in.size());
     uint32_t hist = 0;

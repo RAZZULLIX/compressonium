@@ -393,21 +393,6 @@ struct Order3Table {
     }
 };
 
-static vector<uint8_t> read_all(const string &path) {
-    ifstream f(path, ios::binary);
-    if (!f) { cerr << "cannot open " << path << "\n"; exit(1); }
-    f.seekg(0, ios::end);
-    streamoff sz = f.tellg();
-    f.seekg(0, ios::beg);
-    vector<uint8_t> v((size_t)sz);
-    if (sz > 0) f.read(reinterpret_cast<char*>(v.data()), sz);
-    return v;
-}
-static void write_all(const string &path, const vector<uint8_t> &v) {
-    ofstream f(path, ios::binary);
-    if (!f) { cerr << "cannot write " << path << "\n"; exit(1); }
-    f.write(reinterpret_cast<const char*>(v.data()), (streamsize)v.size());
-}
 static void put_u64(vector<uint8_t> &o, uint64_t v) { for (int i = 0; i < 8; ++i) o.push_back((uint8_t)(v >> (8 * i))); }
 static uint64_t get_u64(const vector<uint8_t> &b, size_t &p) {
     uint64_t v = 0; for (int i = 0; i < 8; ++i) { if (p >= b.size()) exit(1); v |= ((uint64_t)b[p++] << (8 * i)); } return v;

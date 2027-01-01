@@ -12,6 +12,7 @@
 // Byte-exact match with the Python reference functions in make_transforms.py.
 #pragma once
 #include <cstdint>
+#include <climits>
 #include <cstring>
 #include <vector>
 #include <algorithm>
@@ -595,7 +596,7 @@ static inline bool header_id_delta_decode(const std::vector<uint8_t>& in,
     pos = next;
   }
   if (!found) return false;
-  out.reserve((size_t)orig_len + (in.size() - 16 - (size_t)elen) + 64);
+  out.reserve(body.size() + (in.size() - 16 - (size_t)elen));
   out.insert(out.end(), body.begin(), body.begin() + contrib_start);
   pos = contrib_start;
   int64_t prev = 0;
@@ -612,7 +613,8 @@ static inline bool header_id_delta_decode(const std::vector<uint8_t>& in,
     if (!colon || colon == lp || colon + 1 == tab) return false;
     int64_t delta = 0;
     if (!w2_parse_int64(colon + 1, (size_t)(tab - colon - 1), delta)) return false;
-    const int64_t id = prev + delta;
+    int64_t id = 0;
+    if (__builtin_add_overflow(prev, delta, &id) || id < 0) return false;
     prev = id;
     out.insert(out.end(), lp, colon);
     out.push_back(':');
@@ -1001,26 +1003,42 @@ static inline bool side_coltrans_decode(const std::vector<uint8_t>& in,
   if (head_len > in.size() - p) return false;
   const size_t head_off = p;
   p += (size_t)head_len;
+  if (nrec > in.size() - p) return false;
   std::vector<int> codes;
   codes.reserve(nrec);
   for (uint32_t i = 0; i < nrec; ++i) {
     uint64_t c = 0;
-    if (!w2_get_varint(in, p, c)) return false;
+    if (!w2_get_varint(in, p, c) || c > (uint64_t)INT_MAX) return false;
     codes.push_back((int)c);
   }
   uint64_t ng = 0;
   if (!w2_get_varint(in, p, ng)) return false;
+  if (ng > (uint64_t)(in.size() - p) / 2 || ng > 65536u) return false;
   std::vector<W2ColGroup> groups;
   groups.reserve((size_t)ng);
+  uint64_t total_pres = 0;
+  uint64_t total_cols = 0;
   for (uint64_t gi = 0; gi < ng; ++gi) {
     uint64_t c = 0, cnt = 0;
     if (!w2_get_varint(in, p, c) || !w2_get_varint(in, p, cnt)) return false;
+    if (c > (uint64_t)INT_MAX || c > (uint64_t)in.size() + 1) return false;
+    if (cnt > (uint64_t)in.size()) return false;
+    if (cnt == 0 && c > 1) return false;
+    if (total_pres > UINT64_MAX - cnt) return false;
+    total_pres += cnt;
+    if (c > 1 && cnt > 0) {
+      const uint64_t nf = c - 1;
+      if (nf > (UINT64_MAX - total_cols) / cnt) return false;
+      total_cols += nf * cnt;
+    }
     W2ColGroup g;
     g.code = (int)c;
     g.cnt = (size_t)cnt;
     groups.push_back(std::move(g));
   }
+  if (total_pres > (uint64_t)(in.size() - p)) return false;
   for (size_t gi = 0; gi < groups.size(); ++gi) {
+    if (groups[gi].cnt > in.size() - p) return false;
     groups[gi].pres.reserve(groups[gi].cnt);
     for (size_t k = 0; k < groups[gi].cnt; ++k) {
       W2Slice s;
@@ -1028,6 +1046,7 @@ static inline bool side_coltrans_decode(const std::vector<uint8_t>& in,
       groups[gi].pres.push_back(s);
     }
   }
+  if (total_cols > (uint64_t)(in.size() - p)) return false;
   int maxnf = 0;
   for (size_t gi = 0; gi < groups.size(); ++gi) {
     if (groups[gi].code > 0) maxnf = std::max(maxnf, groups[gi].code - 1);
@@ -1039,6 +1058,7 @@ static inline bool side_coltrans_decode(const std::vector<uint8_t>& in,
     for (size_t gi = 0; gi < groups.size(); ++gi) {
       W2ColGroup& g = groups[gi];
       if (g.code == 0 || g.code - 1 <= j) continue;
+      if (g.cnt > in.size() - p) return false;
       g.cols[(size_t)j].reserve(g.cnt);
       for (size_t k = 0; k < g.cnt; ++k) {
         W2Slice s;
@@ -2208,7 +2228,7 @@ static inline bool w4_header_encode(const std::vector<uint8_t>& in,
       const size_t f0_len = (size_t)(tab1 - lp);
       int64_t dp = 0;
       if (!w2_parse_int64(lp, f0_len, dp)) return false;
-      pid += dp;
+      if (__builtin_add_overflow(pid, dp, &pid)) return false;
       const uint8_t* f1 = tab1 + 1;
       const uint8_t* tab2 = static_cast<const uint8_t*>(
           std::memchr(f1, '\t', (size_t)((lp + ll) - f1)));
@@ -2273,7 +2293,7 @@ static inline bool w4_header_decode(const std::vector<uint8_t>& in,
       const size_t f0_len = (size_t)(tab1 - lp);
       int64_t dp = 0;
       if (!w2_parse_int64(lp, f0_len, dp)) return false;
-      pid += dp;
+      if (__builtin_add_overflow(pid, dp, &pid)) return false;
       const uint8_t* f1 = tab1 + 1;
       const uint8_t* tab2 = static_cast<const uint8_t*>(
           std::memchr(f1, '\t', (size_t)((lp + ll) - f1)));
@@ -2289,7 +2309,8 @@ static inline bool w4_header_decode(const std::vector<uint8_t>& in,
         }
         int64_t f = 0;
         if (!fc.get(pid, f)) return false;
-        const int64_t rv = f + res;
+        int64_t rv = 0;
+        if (__builtin_add_overflow(f, res, &rv)) return false;
         fc.put(pid, rv);
         w2_append_decimal(out, rv);
       } else {
@@ -3015,12 +3036,14 @@ static inline bool w6_header_ts_decode(const std::vector<uint8_t>& in,
       } else if (lp[0] == kW6MarkN) {
         int64_t mag = 0;
         if (!w2_parse_int64(lp + 1, f0 - 1, mag)) return false;
+        if (mag == INT64_MIN) return false;
         res = -mag;
       } else {
         return false;
       }
       const int64_t pred = sch.prognose(revs[ri]);
-      const int64_t t = pred + res;
+      int64_t t = 0;
+      if (__builtin_add_overflow(pred, res, &t)) return false;
       sch.beobachte(revs[ri], t);
       ++ri;
       int64_t yy = 0, mt = 0, sek = 0;
@@ -3030,7 +3053,8 @@ static inline bool w6_header_ts_decode(const std::vector<uint8_t>& in,
       if (yy < 10) p_act.push_back('0');
       w2_append_decimal(p_act, yy);
       w2_append_decimal(p_act, mt);
-      const int64_t delta = sek - prev_sec;
+      int64_t delta = 0;
+      if (__builtin_sub_overflow(sek, prev_sec, &delta)) return false;
       if (ri > 1 && p_act == prev_p) {
         out.push_back(0x02);
       } else {

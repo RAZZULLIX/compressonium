@@ -94,7 +94,7 @@ int main() {
         check(!mcmcomm::decode_comm(bad, out), "cmsa overflow hdr_arc_len rejected");
     }
     {
-        string tmp = "/tmp/fixpatcheck";
+        string tmp = "/tmp/fixpatcheck_" + to_string((long)getpid());
         filesystem::create_directories(tmp);
         vector<uint8_t> in(2048, 'a');
         write_file((tmp + "/in.raw").c_str(), in);

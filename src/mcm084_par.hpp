@@ -16,6 +16,7 @@
 #include <thread>
 #include <filesystem>
 #include "repo_paths.hpp"
+#include "process_util.hpp"
 
 namespace mcm084p {
 
@@ -36,7 +37,6 @@ static inline string path() {
 
 static inline bool run(const vector<uint8_t>& in, vector<uint8_t>& out, bool decompress,
                        const char* enc_args = "-q12 ") {
-    static atomic_uint64_t seq{0};
     char tmpl[] = "/tmp/cmpmcm084_XXXXXX";
     char* d = mkdtemp(tmpl);
     if (!d) return false;
@@ -47,15 +47,20 @@ static inline bool run(const vector<uint8_t>& in, vector<uint8_t>& out, bool dec
         ofstream f(put_path, ios::binary);
         if (!f) { filesystem::remove_all(dir); return false; }
         f.write(reinterpret_cast<const char*>(in.data()), (streamsize)in.size());
+        if (!f.good()) { filesystem::remove_all(dir); return false; }
     }
-    string hp = path();
-    char resolved[PATH_MAX];
-    if (realpath(hp.c_str(), resolved)) hp = resolved;
-    string cmd = "cd \"" + dir + "\" && GLIBC_TUNABLES=glibc.malloc.hugetlb=1 \"" + hp + "\" ";
-    if (!decompress) { cmd += enc_args; cmd += "data.bin archive.mcm "; }
-    else cmd += "d archive.mcm out ";
-    cmd += ">/dev/null 2>&1";
-    int rc = system(cmd.c_str());
+    const string hp = path();
+    vector<string> args;
+    if (!decompress) {
+        istringstream iss(enc_args ? enc_args : "");
+        string tok;
+        while (iss >> tok) args.push_back(tok);
+        args.push_back("data.bin");
+        args.push_back("archive.mcm");
+    } else {
+        args = {"d", "archive.mcm", "out"};
+    }
+    const int rc = process_util::run(hp, args, dir, {}, {{"GLIBC_TUNABLES", "glibc.malloc.hugetlb=1"}}, true);
     if (rc != 0) {
         cerr << "mcm084: helper failed rc=" << rc << "\n";
         filesystem::remove_all(dir);
@@ -190,7 +195,10 @@ static inline bool decode_parallel(const vector<uint8_t>& payload, vector<uint8_
     }
     out.clear();
     size_t out_size = 0;
-    for (const auto& o : outs) out_size += o.size();
+    for (const auto& o : outs) {
+        if (o.size() > SIZE_MAX - out_size) return false;
+        out_size += o.size();
+    }
     out.reserve(out_size);
     for (const auto& o : outs) out.insert(out.end(), o.begin(), o.end());
     return true;

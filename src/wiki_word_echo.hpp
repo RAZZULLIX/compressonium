@@ -307,12 +307,20 @@ struct WordDecodeScan {
             }
             return m;
         };
+        auto escaped_pair_second = [&](size_t pos) -> bool {
+            size_t k = pos;
+            bool odd = false;
+            while (k > 0 && p[k - 1] == ESC) { odd = !odd; --k; }
+            return odd;
+        };
         auto consume = [&](size_t base, unsigned m, size_t& out) -> bool {
             while (m) {
                 int off = __builtin_ctz(m);
                 size_t pos = base + (size_t)off;
                 if (p[pos] == '<') {
                     if (pos + TAG_OPEN_LEN <= n && memcmp(p + pos, TAG_OPEN, TAG_OPEN_LEN) == 0) { out = pos; return true; }
+                    m &= m - 1;
+                } else if (escaped_pair_second(pos)) {
                     m &= m - 1;
                 } else {
                     out = pos; return true;
@@ -347,12 +355,16 @@ struct WordDecodeScan {
             }
         }
 #endif
-        for (; i < n; ++i) {
+        while (i < n) {
             if (p[i] == '<') {
                 if (i + TAG_OPEN_LEN <= n && memcmp(p + i, TAG_OPEN, TAG_OPEN_LEN) == 0) return i;
-            } else if (np > 0 && p[i] == ESC && i + 1 < n &&
-                       (uint8_t)(p[i + 1] - WM_BASE) < (uint8_t)np) {
-                return i;
+                ++i;
+            } else if (p[i] == ESC && i + 1 < n) {
+                if (p[i + 1] == ESC) { i += 2; continue; }
+                if (np > 0 && (uint8_t)(p[i + 1] - WM_BASE) < (uint8_t)np) return i;
+                ++i;
+            } else {
+                ++i;
             }
         }
         return n;

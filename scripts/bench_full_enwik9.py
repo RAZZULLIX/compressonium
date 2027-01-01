@@ -22,8 +22,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -61,10 +63,10 @@ def sha256_file(path: Path) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", default="c")
-    ap.add_argument("--binary", default=str(Path(__file__).resolve().parent.parent / "build" / "compressonium"))
+    ap.add_argument("--binary", default=None)
     ap.add_argument("--dict", default=str(Path(__file__).resolve().parent.parent / "src" / "third_party" / "fx2wrt" / "english.dic.mcm"))
-    ap.add_argument("--archive", default="/tmp/compressonium_full_enwik9.cmp")
-    ap.add_argument("--restored", default="/tmp/compressonium_full_enwik9.out")
+    ap.add_argument("--archive", default=None)
+    ap.add_argument("--restored", default=None)
     ap.add_argument("--splits", type=int, default=None,
                     help="encoder split count for neif mode (decoder reads count from archive)")
     ap.add_argument("input")
@@ -72,16 +74,32 @@ def main() -> int:
     args = ap.parse_args()
 
     inp = Path(args.input)
-    arc = Path(args.archive)
-    out = Path(args.restored)
+    private_dir = None
+    if args.archive is None or args.restored is None:
+        private_dir = Path(tempfile.mkdtemp(prefix="compressonium_bench_"))
+    arc = Path(args.archive) if args.archive is not None else private_dir / "archive.cmp"
+    out = Path(args.restored) if args.restored is not None else private_dir / "restored.out"
+    binary = Path(args.binary) if args.binary is not None else (
+        Path(__file__).resolve().parent.parent / "build" /
+        ("compressonium.neif" if args.mode == "neif" else "compressonium"))
+    args.binary = str(binary)
     if not inp.is_file():
         print(f"missing input {inp}", file=sys.stderr)
+        return 2
+    if not binary.is_file():
+        print(f"missing binary {binary}", file=sys.stderr)
+        return 2
+    if arc.resolve() == inp.resolve() or out.resolve() == inp.resolve():
+        print("archive/restored path must not overwrite the input", file=sys.stderr)
+        return 2
+    if arc.resolve() == out.resolve():
+        print("archive and restored paths must differ", file=sys.stderr)
         return 2
     for p in (arc, out):
         if p.exists():
             p.unlink()
 
-    enc_cmd = [args.binary, args.mode]
+    enc_cmd = [args.binary, "c" if args.mode == "neif" else args.mode]
     if args.mode == "neif" and args.splits is not None:
         enc_cmd += ["--splits", str(args.splits)]
     enc_cmd += [str(inp), str(arc)]
@@ -139,20 +157,22 @@ def main() -> int:
         helper = Path(__file__).resolve().parent.parent / "src" / "third_party" / "mcm083" / "mcm-text"
         if helper.is_file():
             assets.append(helper)
-    if args.mode in ("cmcm084fl", "neif"):
+    if args.mode == "cmcm084fl":
         helper = Path(__file__).resolve().parent.parent / "src" / "third_party" / "mcm084" / "mcm-text"
         if helper.is_file():
             assets.append(helper)
-        if args.mode == "neif":
-            wdict = Path(args.dict)
-            if wdict.is_file():
-                assets.append(wdict)
+    if args.mode == "neif":
+        wdict = Path(args.dict)
+        if wdict.is_file():
+            assets.append(wdict)
     for p in assets:
         if p.is_file():
             decomp_files.append({"path": str(p), "bytes": p.stat().st_size})
     result["decompressor_files"] = decomp_files
     result["decompressor_overhead_bytes"] = sum(f["bytes"] for f in decomp_files)
     result["total_bytes_with_decompressor"] = archive_bytes + result["decompressor_overhead_bytes"]
+    if private_dir is not None:
+        shutil.rmtree(private_dir, ignore_errors=True)
     print(json.dumps(result, indent=2))
     return 0
 

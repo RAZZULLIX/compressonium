@@ -11,16 +11,6 @@
 namespace dedup_filter {
 using namespace std;
 
-static vector<uint8_t> read_all(const string &path) {
-    ifstream f(path, ios::binary);
-    if (!f) { cerr << "cannot open " << path << "\n"; exit(1); }
-    return vector<uint8_t>((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
-}
-static void write_all(const string &path, const vector<uint8_t> &v) {
-    ofstream f(path, ios::binary);
-    if (!f) { cerr << "cannot write " << path << "\n"; exit(1); }
-    f.write(reinterpret_cast<const char*>(v.data()), (streamsize)v.size());
-}
 static void put_u64(vector<uint8_t> &o, uint64_t v) {
     for (int i = 0; i < 8; ++i) o.push_back((uint8_t)(v >> (8 * i)));
 }
@@ -57,6 +47,10 @@ static inline uint32_t hash4(const uint8_t *p) {
 }
 
 static void encode(const vector<uint8_t> &in, vector<uint8_t> &out) {
+    if (in.size() > (size_t)INT32_MAX) {
+        cerr << "dedup filter input exceeds 2 GiB position limit\n";
+        exit(1);
+    }
     out.insert(out.end(), {'D', 'U', 'P', '2'});
     put_u64(out, (uint64_t)in.size());
     size_t n = in.size();
@@ -121,13 +115,13 @@ static void decode(const vector<uint8_t> &in, vector<uint8_t> &out) {
         uint8_t tag = in[p++];
         if (tag == 0) {
             uint64_t len = get_varint(in, p);
-            if (p + len > in.size() || out.size() + len > orig) exit(1);
+            if (len > in.size() - p || len > orig - out.size()) exit(1);
             out.insert(out.end(), in.begin() + p, in.begin() + p + len);
             p += len;
         } else if (tag == 1) {
             uint64_t len = get_varint(in, p);
             uint64_t off = get_varint(in, p);
-            if (off == 0 || off > out.size() || out.size() + len > orig) exit(1);
+            if (off == 0 || off > out.size() || len > orig - out.size()) exit(1);
             size_t start = out.size() - (size_t)off;
             for (uint64_t i = 0; i < len; ++i) out.push_back(out[start + i]);
         } else if (tag == 2) {

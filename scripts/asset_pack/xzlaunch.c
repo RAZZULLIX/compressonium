@@ -95,7 +95,7 @@ int main(int argc, char **argv, char **envp) {
         }
     }
     if (out < 0) {
-        out = (int)syscall(SYS_memfd_create, "xzasset", 0);
+        out = (int)syscall(SYS_memfd_create, "xzasset", 1u /* MFD_CLOEXEC */);
         if (out < 0) { perror("xzlaunch: memfd_create"); return 127; }
         (void)fchmod(out, 0700);
     }
