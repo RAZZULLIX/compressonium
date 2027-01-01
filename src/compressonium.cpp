@@ -15,7 +15,6 @@
 //   4: LZP goal winner -> adaptive order-0 range coder
 //   5: dedup goal winner -> adaptive order-0 range coder
 //   6: word transform goal winner -> adaptive order-0 range coder
-//   7: PPMd order-2 goal winner (full codec)
 //   8: context-mix goal winner (full codec)
 //   9: logistic-mixer goal winner (full codec)
 //  10: BWT -> MTF-RLE goal winner -> adaptive range coder
@@ -48,7 +47,6 @@
 #include "lzp_filter.hpp"
 #include "dedup_filter.hpp"
 #include "word_transform.hpp"
-#include "ppmd_codec.hpp"
 #include "ctxmix_codec.hpp"
 #include "logmix_codec.hpp"
 #include "mtf_rle_filter.hpp"
@@ -358,8 +356,6 @@ static void encode(vector<uint8_t> &in, vector<uint8_t> &out, uint8_t req_mode, 
     } else if (mode == 6) {
         word_transform::encode(in, work);
         rc_encode_stream(work, payload);
-    } else if (mode == 7) {
-        ppmd_codec::encode(in, payload);
     } else if (mode == 8) {
         ctxmix_codec::encode(in, payload);
     } else if (mode == 9) {
@@ -546,8 +542,6 @@ static void decode(vector<uint8_t> &in, vector<uint8_t> &out) {
     } else if (mode == 6) {
         rc_decode_stream(payload, work);
         word_transform::decode(work, out);
-    } else if (mode == 7) {
-        ppmd_codec::decode(payload, out);
     } else if (mode == 8) {
         ctxmix_codec::decode(payload, out);
     } else if (mode == 9) {
@@ -874,7 +868,7 @@ int main(int argc, char **argv) {
              << "  c: fast auto encoder (mode 40 for wiki-like input)\n"
              << "  --splits N: built-in fast chunking, N=1..64 (N=1 single CMP3 stream; N>1 CMP4 container)\n"
              << "  d: decode; reads mode and split count from the archive\n"
-             << "  legacy modes: cbwt clzp cdedup cword cppm ccm clogmix cmtf cmcm cmcmh cwiki cwiki-title cwiki-link\n"
+             << "  legacy modes: cbwt clzp cdedup cword ccm clogmix cmtf cmcm cmcmh cwiki cwiki-title cwiki-link\n"
              << "                cwrt cwrtwiki cwrtwikinumeric cwrtwikinumericcensus cwrtwikinumericcensusrev cmcm083 cmcm083fl cmcm084fl\n"
              << "  files: input output; OMP_NUM_THREADS controls the fast thread budget\n";
         return 0;
@@ -904,7 +898,7 @@ int main(int argc, char **argv) {
         fast_splits = (uint32_t)v;
         mode = "c"; in_path = argv[3]; out_path = argv[4];
     } else {
-        cerr << "usage: compressonium c [--splits N]|cbwt|clzp|cdedup|cword|cppm|ccm|clogmix|cmtf|cmcm|cmcmh|cwiki|cwiki-title|cwiki-link|d in out\n";
+        cerr << "usage: compressonium c [--splits N]|cbwt|clzp|cdedup|cword|ccm|clogmix|cmtf|cmcm|cmcmh|cwiki|cwiki-title|cwiki-link|d in out\n";
         return 2;
     }
     vector<uint8_t> in = read_all(in_path), out;
@@ -916,7 +910,6 @@ int main(int argc, char **argv) {
     else if (mode == "clzp") encode(in, out, 4, false);
     else if (mode == "cdedup") encode(in, out, 5, false);
     else if (mode == "cword") encode(in, out, 6, false);
-    else if (mode == "cppm") encode(in, out, 7, false);
     else if (mode == "ccm") encode(in, out, 8, false);
     else if (mode == "clogmix") encode(in, out, 9, false);
     else if (mode == "cmtf") encode(in, out, 10, false);

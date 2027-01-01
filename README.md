@@ -38,7 +38,7 @@ built-in program arguments.
 Compressed size excludes decompressor assets. Current Max shipped assets are the
 packed NEI9 wrapper with embedded profile 8 helper (**988,432 B**), the helper
 dispatch script (**352 B**), and the MCM-packed WRT dictionary (**163,880 B**) =
-**1,152,664 B**; the Fast path binary is **1,940,928 B**. Best-ratio Max archive
+**1,152,664 B**; the Fast path binary is **1,919,344 B**. Best-ratio Max archive
 plus assets is **124,240,068 B**. Max best-ratio RAM is wrapper/helper maxrss in
 GB; Max path fastest and Fast path rows use peak process-tree RSS.
 
